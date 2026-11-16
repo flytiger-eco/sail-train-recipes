@@ -64,7 +64,15 @@ MBS="${MBS:-1}"
 GA="${GA:-2}"
 
 ENABLE_SP="${ENABLE_SP:-1}"
-ENABLE_GRAD_OVERLAP="${ENABLE_GRAD_OVERLAP:-1}"
+# FSDP grad-reduce/param-gather overlap stalls at CP>1: the cp2/16k run hangs
+# in the first iteration with the watchdog on a coalesced DP_WITH_CP collective
+# (1548288 in / 99090432 out, 64 buckets) that never completes. CP cells only
+# need to finish, so the overlap stays off there.
+if [[ "$CP" == "1" ]]; then
+    ENABLE_GRAD_OVERLAP="${ENABLE_GRAD_OVERLAP:-1}"
+else
+    ENABLE_GRAD_OVERLAP="${ENABLE_GRAD_OVERLAP:-0}"
+fi
 # Auto-tune benchmarks 16 arms on the live buffer inside the first dispatch.
 # Keep it off for CP>1 until the fabric mapping is fixed: the cp2 failure above
 # happened on the first dispatch right after auto-tune and cannot be separated
@@ -78,12 +86,15 @@ fi
 # sized from deep_ep's Config hint, and 122B cp2/16k overflows it -- metadata
 # assert in internode_aot.cu:108 on the RDMA path, silent CPU recv timeout on
 # the fabric path -- while cp1 at the same dispatch shape passes and the same
-# cell passes on 2-node models. The NCCL all-to-all dispatcher has no such
-# buffer, so CP cells stay measurable until the image sizes it from tokens.
+# cell passes on 2-node models. The NCCL all-to-all dispatcher avoids that
+# buffer but the same cp2/16k cell then stalls on its first dispatch across the
+# 16-rank EP group. The allgather dispatcher only needs allgather/reduce-scatter
+# on the expert group; it costs extra activation memory (full token set on every
+# EP rank) but the CP cells only have to complete, not win on throughput.
 if [[ "$CP" == "1" ]]; then
     MOE_DISPATCHER_TYPE="${MOE_DISPATCHER_TYPE:-flex}"
 else
-    MOE_DISPATCHER_TYPE="${MOE_DISPATCHER_TYPE:-alltoall}"
+    MOE_DISPATCHER_TYPE="${MOE_DISPATCHER_TYPE:-allgather}"
 fi
 MOE_DISPATCHER_BACKEND="${MOE_DISPATCHER_BACKEND:-deepep}"
 # Vision activation offload matters once the images are large (1080p puts
