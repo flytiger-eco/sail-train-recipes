@@ -64,6 +64,16 @@ MBS="${MBS:-1}"
 GA="${GA:-2}"
 
 ENABLE_SP="${ENABLE_SP:-1}"
+# GDN linear-attention CP path. Megatron's default "chunkwise" (FLA cp_context plus
+# a GDN-internal CP all-to-all) deadlocks at the first GDN layer on 122B cp2/16k: two
+# ranks sit in build_cp_context (blocked on a D2H .item()) while the rest wait in the
+# MoE allgather, and the CP all-to-all watchdog fires on a 8192x3072 qkvzba transfer.
+# "legacy" is the recipe label for the validated zigzag + all-to-all Ulysses path.
+if [[ "$CP" == "1" ]]; then
+    LINEAR_CP_MODE="${LINEAR_CP_MODE:-chunkwise}"
+else
+    LINEAR_CP_MODE="${LINEAR_CP_MODE:-legacy}"
+fi
 # FSDP grad-reduce/param-gather overlap stalls at CP>1: the cp2/16k run hangs
 # in the first iteration with the watchdog on a coalesced DP_WITH_CP collective
 # (1548288 in / 99090432 out, 64 buckets) that never completes. CP cells only
@@ -182,4 +192,5 @@ run_exp "122ba10b_${SEQ_LEN}seq_${NUM_IMAGES}img_${IMAGE_SIZE_W}x${IMAGE_SIZE_H}
     ${DISPATCH_ARGS} ${OVERLAP_ARGS} \
     ${RECOMPUTE_ARGS} ${GRAPH_ARGS} ${AUTOTUNE_ARGS} \
     ${FORCE_LB_ARGS} --cross-entropy-fusion-impl te \
+    --linear-cp-mode "$LINEAR_CP_MODE" \
     ${FEATURE_ARGS} ${EXTRA_ARGS:-}
