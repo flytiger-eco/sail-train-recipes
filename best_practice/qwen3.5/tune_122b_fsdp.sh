@@ -74,15 +74,6 @@ if [[ "$CP" == "1" ]]; then
 else
     ENABLE_DEEPEP_AUTOTUNE="${ENABLE_DEEPEP_AUTOTUNE:-0}"
 fi
-# CP>1 dispatches more tokens per rank than the deep_ep Config hint sizes the
-# static NVL buffer for: 122B cp2/16k overflowed nvl_clean_meta on the RDMA
-# path (internode_aot.cu:108) and timed out before signalling on the fabric
-# path, while cp1 at the same dispatch shape passed. Scale the static buffer.
-if [[ "$CP" == "1" ]]; then
-    MOE_EXPERT_RANK_CAPACITY_FACTOR="${MOE_EXPERT_RANK_CAPACITY_FACTOR:-}"
-else
-    MOE_EXPERT_RANK_CAPACITY_FACTOR="${MOE_EXPERT_RANK_CAPACITY_FACTOR:-2}"
-fi
 MOE_DISPATCHER_TYPE="${MOE_DISPATCHER_TYPE:-flex}"
 MOE_DISPATCHER_BACKEND="${MOE_DISPATCHER_BACKEND:-deepep}"
 # Vision activation offload matters once the images are large (1080p puts
@@ -152,9 +143,6 @@ OVERLAP_ARGS=""
 AUTOTUNE_ARGS=""
 [[ "$ENABLE_DEEPEP_AUTOTUNE" == "1" && "$MOE_DISPATCHER_TYPE" == "flex" ]] && \
     AUTOTUNE_ARGS="--enable-deepep-autotune"
-CAPACITY_ARGS=""
-[[ -n "$MOE_EXPERT_RANK_CAPACITY_FACTOR" ]] && \
-    CAPACITY_ARGS="--moe-expert-rank-capacity-factor $MOE_EXPERT_RANK_CAPACITY_FACTOR"
 
 run_exp "122ba10b_${SEQ_LEN}seq_${NUM_IMAGES}img_${IMAGE_SIZE_W}x${IMAGE_SIZE_H}_${MBS}mbs_${GA}ga_${NNODES}n_fsdp_dp$((NPROC * NNODES / (TP * PP * CP)))${TAG_SUFFIX:-}" \
     --model-size 122b_a10b \
@@ -165,6 +153,6 @@ run_exp "122ba10b_${SEQ_LEN}seq_${NUM_IMAGES}img_${IMAGE_SIZE_W}x${IMAGE_SIZE_H}
     --image-size-w "$IMAGE_SIZE_W" --image-size-h "$IMAGE_SIZE_H" \
     --enable-fsdp \
     ${DISPATCH_ARGS} ${OVERLAP_ARGS} \
-    ${RECOMPUTE_ARGS} ${GRAPH_ARGS} ${AUTOTUNE_ARGS} ${CAPACITY_ARGS} \
+    ${RECOMPUTE_ARGS} ${GRAPH_ARGS} ${AUTOTUNE_ARGS} \
     --moe-force-load-balancing --cross-entropy-fusion-impl te \
     ${FEATURE_ARGS} ${EXTRA_ARGS:-}
