@@ -164,6 +164,12 @@ OVERLAP_ARGS=""
 AUTOTUNE_ARGS=""
 [[ "$ENABLE_DEEPEP_AUTOTUNE" == "1" && "$MOE_DISPATCHER_TYPE" == "flex" ]] && \
     AUTOTUNE_ARGS="--enable-deepep-autotune"
+# Forced routing is a benchmark shortcut for the CP=1 cells. Under CP>1 it makes
+# the router skip real routing while the GDN context-parallel path builds its
+# cu_seqlens from the same batch, and cp2/16k deadlocks in the first iteration
+# with ranks parked in GDN build_cp_context and MoEAllGatherTokenDispatcher.
+FORCE_LB_ARGS="--moe-force-load-balancing"
+[[ "$CP" != "1" ]] && FORCE_LB_ARGS=""
 
 run_exp "122ba10b_${SEQ_LEN}seq_${NUM_IMAGES}img_${IMAGE_SIZE_W}x${IMAGE_SIZE_H}_${MBS}mbs_${GA}ga_${NNODES}n_fsdp_dp$((NPROC * NNODES / (TP * PP * CP)))${TAG_SUFFIX:-}" \
     --model-size 122b_a10b \
@@ -175,5 +181,5 @@ run_exp "122ba10b_${SEQ_LEN}seq_${NUM_IMAGES}img_${IMAGE_SIZE_W}x${IMAGE_SIZE_H}
     --enable-fsdp \
     ${DISPATCH_ARGS} ${OVERLAP_ARGS} \
     ${RECOMPUTE_ARGS} ${GRAPH_ARGS} ${AUTOTUNE_ARGS} \
-    --moe-force-load-balancing --cross-entropy-fusion-impl te \
+    ${FORCE_LB_ARGS} --cross-entropy-fusion-impl te \
     ${FEATURE_ARGS} ${EXTRA_ARGS:-}
