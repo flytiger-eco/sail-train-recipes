@@ -45,7 +45,17 @@ ETP="${ETP:-1}"
 # one domain (num_rdma_ranks=1). Any other value falls back to the internode
 # RDMA path -- with EP=16 across 2 nodes that measured dispatch 14.8 / combine
 # 6.2 GB/s, against 174-243 GB/s on the fabric path (35B, same 2-node group).
-export DEEPEP_NUM_MAX_ICN_PEERS="${DEEPEP_NUM_MAX_ICN_PEERS:-$EP}"
+# CP>1 stays on the RDMA path: the fabric path completed auto-tune and then
+# every rank timed out on the first real dispatch of 122B cp2/16k on 8 nodes
+# (RuntimeError: DeepEP error: CPU recv timeout in intranode_dispatch), while
+# the same binary at cp1 with the identical dispatch shape passed. The fabric
+# peer mapping does not cover the CP rank layout yet.
+if [[ "$CP" == "1" ]]; then
+    DEEPEP_NUM_MAX_ICN_PEERS="${DEEPEP_NUM_MAX_ICN_PEERS:-$EP}"
+else
+    DEEPEP_NUM_MAX_ICN_PEERS="${DEEPEP_NUM_MAX_ICN_PEERS:-1}"
+fi
+export DEEPEP_NUM_MAX_ICN_PEERS
 IMAGE_SIZE_W="${IMAGE_SIZE_W:-256}"
 IMAGE_SIZE_H="${IMAGE_SIZE_H:-256}"
 NUM_IMAGES="${NUM_IMAGES:-1}"
@@ -55,7 +65,15 @@ GA="${GA:-2}"
 
 ENABLE_SP="${ENABLE_SP:-1}"
 ENABLE_GRAD_OVERLAP="${ENABLE_GRAD_OVERLAP:-1}"
-ENABLE_DEEPEP_AUTOTUNE="${ENABLE_DEEPEP_AUTOTUNE:-1}"
+# Auto-tune benchmarks 16 arms on the live buffer inside the first dispatch.
+# Keep it off for CP>1 until the fabric mapping is fixed: the cp2 failure above
+# happened on the first dispatch right after auto-tune and cannot be separated
+# from it, and the RDMA path needs no per-call chunk search.
+if [[ "$CP" == "1" ]]; then
+    ENABLE_DEEPEP_AUTOTUNE="${ENABLE_DEEPEP_AUTOTUNE:-1}"
+else
+    ENABLE_DEEPEP_AUTOTUNE="${ENABLE_DEEPEP_AUTOTUNE:-0}"
+fi
 MOE_DISPATCHER_TYPE="${MOE_DISPATCHER_TYPE:-flex}"
 MOE_DISPATCHER_BACKEND="${MOE_DISPATCHER_BACKEND:-deepep}"
 # Vision activation offload matters once the images are large (1080p puts
