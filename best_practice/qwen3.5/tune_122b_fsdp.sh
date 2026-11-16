@@ -74,7 +74,17 @@ if [[ "$CP" == "1" ]]; then
 else
     ENABLE_DEEPEP_AUTOTUNE="${ENABLE_DEEPEP_AUTOTUNE:-0}"
 fi
-MOE_DISPATCHER_TYPE="${MOE_DISPATCHER_TYPE:-flex}"
+# CP>1 cannot use the DeepEP flex dispatcher yet: its static NVL buffer is
+# sized from deep_ep's Config hint, and 122B cp2/16k overflows it -- metadata
+# assert in internode_aot.cu:108 on the RDMA path, silent CPU recv timeout on
+# the fabric path -- while cp1 at the same dispatch shape passes and the same
+# cell passes on 2-node models. The NCCL all-to-all dispatcher has no such
+# buffer, so CP cells stay measurable until the image sizes it from tokens.
+if [[ "$CP" == "1" ]]; then
+    MOE_DISPATCHER_TYPE="${MOE_DISPATCHER_TYPE:-flex}"
+else
+    MOE_DISPATCHER_TYPE="${MOE_DISPATCHER_TYPE:-alltoall}"
+fi
 MOE_DISPATCHER_BACKEND="${MOE_DISPATCHER_BACKEND:-deepep}"
 # Vision activation offload matters once the images are large (1080p puts
 # thousands of ViT tokens through 27 layers). The switch must be applied to
