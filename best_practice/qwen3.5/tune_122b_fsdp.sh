@@ -58,6 +58,11 @@ ENABLE_GRAD_OVERLAP="${ENABLE_GRAD_OVERLAP:-1}"
 ENABLE_DEEPEP_AUTOTUNE="${ENABLE_DEEPEP_AUTOTUNE:-1}"
 MOE_DISPATCHER_TYPE="${MOE_DISPATCHER_TYPE:-flex}"
 MOE_DISPATCHER_BACKEND="${MOE_DISPATCHER_BACKEND:-deepep}"
+# Vision activation offload matters once the images are large (1080p puts
+# thousands of ViT tokens through 27 layers). The switch must be applied to
+# the vision config before the model is built; images older than the fix in
+# dockers/patches/qwen35.patch crash with KeyError: 0 on the first group
+# commit whenever num_images>0, so keep IMAGE on a patched image.
 ENABLE_VISION_OFFLOAD="${ENABLE_VISION_OFFLOAD:-1}"
 # Recompute policy: none (default) | selective | full.
 # The 122b_a10b recipe hard-enables full recompute, so this must pass
