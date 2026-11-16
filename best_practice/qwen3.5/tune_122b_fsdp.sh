@@ -59,9 +59,13 @@ ENABLE_DEEPEP_AUTOTUNE="${ENABLE_DEEPEP_AUTOTUNE:-1}"
 MOE_DISPATCHER_TYPE="${MOE_DISPATCHER_TYPE:-flex}"
 MOE_DISPATCHER_BACKEND="${MOE_DISPATCHER_BACKEND:-deepep}"
 ENABLE_VISION_OFFLOAD="${ENABLE_VISION_OFFLOAD:-1}"
-# Recompute policy: full (default, +33% fwd re-run) | selective | none.
+# Recompute policy: none (default) | selective | full.
+# The 122b_a10b recipe hard-enables full recompute, so this must pass
+# --disable-recompute explicitly; without it every layer's forward -- FA
+# included -- is re-run. FSDP already shards the fp32 master copies that made
+# recompute necessary under DDP, so off is the default here.
 # selective frees ~9 GiB/mb of the ~24 GiB activation set at ~0.1 s cost.
-RECOMPUTE_MODE="${RECOMPUTE_MODE:-full}"
+RECOMPUTE_MODE="${RECOMPUTE_MODE:-none}"
 RECOMPUTE_MODULES="${RECOMPUTE_MODULES:-moe_act,layernorm,shared_experts}"
 # TE-scoped CUDA graph + fine-grained activation offload (both default off:
 # graph x FSDP x hybrid-GDN is an untested combination on PPU).
