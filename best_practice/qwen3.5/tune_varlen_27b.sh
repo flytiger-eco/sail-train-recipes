@@ -42,6 +42,8 @@ GA="${GA:-2}"
 
 # FSDP ZeRO-2 + grad/param overlap are the defaults for this sweep; append any
 # extra entrypoint flags through EXTRA_ARGS.
+TE_ARGS="--cross-entropy-fusion-impl te"
+EXTRA_ARGS="${EXTRA_ARGS:-$TE_ARGS}"
 source "${SCRIPT_DIR_LOCAL}/varlen_parallel_config.sh"
 
 # ENABLE_ASYS=1 wraps torchrun with prof.sh and sets MODEL_PROFILE_RANGE, which
