@@ -48,7 +48,9 @@ docker run --privileged --ipc=host --pid=host --network=host -v /etc/environment
   ppu-qwen35:M890 /bin/bash
 ```
 
-`dockers/Dockerfile.Qwen35` no longer builds the Megatron-Bridge stack: it installs Megatron-LM-for-sail at a pinned commit, and the scripts drive `examples/multimodal_dev/pretrain_multimodal.py` directly.
+`dockers/Dockerfile.Qwen35` no longer builds the Megatron-Bridge stack: it installs Megatron-LM-for-sail at a pinned commit. The tuning scripts use `pretrain_qwen35.py` to start the native training loop.
+
+To evaluate the native Core integration, set the Docker build args `MEGATRON_REF` to the validated Sail commit and `QWEN35_LEGACY_PATCHES=0`. With that image, pass `EXTRA_ARGS=--deterministic-mode` to a tuning script to select the strict-mode fallbacks.
 
 ## Performance Results
 
