@@ -258,7 +258,9 @@ def _apply_moe_config(
     if ep > 1:
         standard_provider.expert_model_parallel_size = ep
         logger.info(f"Set expert_model_parallel_size={ep} (from language component ep)")
-    etp = language_parallelism.resolved_expert_tensor_parallel_size if language_parallelism else 1
+    etp = getattr(language_parallelism, "resolved_expert_tensor_parallel_size", None) if language_parallelism else None
+    if etp is None:
+        etp = getattr(language_parallelism, "expert_tensor_parallel_size", 1) if language_parallelism else 1
     if etp != getattr(standard_provider, "expert_tensor_parallel_size", etp):
         standard_provider.expert_tensor_parallel_size = etp
         logger.info(f"Set expert_tensor_parallel_size={etp} (from language component etp)")
