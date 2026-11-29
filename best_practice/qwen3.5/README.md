@@ -176,6 +176,22 @@ NNODES=2 RANK=0 MASTER_ADDR=<MASTER_ADDR> MASTER_PORT=<MASTER_PORT> SEQ_LEN=8192
 
 `‡` = measured with EP overlap (`ENABLE_EP_OVERLAP=1`). Overlap requires pure text, language TP=CP=PP=1 and the DeepEP dispatcher without shared-expert overlap, so the image-heavy rows leave it off.
 
+#### MegaMoE (fused MoE megakernel)
+
+`ENABLE_MEGAMOE=1` (default `0`, so every row above is unchanged) replaces MoE dispatch, expert compute and combine with TransformerEngine's BF16 MegaMoE kernel through MCore's `moe_megakernel_backend="te_ppu_rtc"`. `MEGAMOE_BACKEND` defaults to `te_ppu_rtc`. The entrypoint writes `moe_megakernel_backend` and `moe_megakernel_backend_config={"shared_expert_mode": "native"}` onto the language `TransformerConfig`; every other switch (DeepEP flex + autotune + ICN peers, CUDA graph scopes, `--cross-entropy-fusion-impl te`, `--linear-cp-mode chunkwise --gdn-fused-pre-gdr`, recompute, force load balancing) is passed exactly as before.
+
+Constraints enforced by MCore and mirrored by the entrypoint — the run refuses (or, for the switches below, logs and drops) instead of silently training a different model:
+
+- BF16 only (no fp8/fp4/fp8-param/fp4-param), bias-free SwiGLU experts, `moe_grouped_gemm=True`, `moe_single_grouped_weight=False`, `transformer_impl=transformer_engine`.
+- Language TP=1 and ETP=1 (the baseline `TP=1 EP=16 ETP=1` layout qualifies; the 8192/4-img row at `TP=2` does not).
+- Not supported by `te_ppu_rtc` and dropped with a warning: `ENABLE_EP_OVERLAP`/`DELAY_WGRAD`, `--moe-shared-expert-overlap`, `--enable-fp8`, `--moe-expert-rank-capacity-factor`, `--enable-full-offload`, `--enable-fine-grained-offload`. Set `MEGAMOE_CONFLICT_OK=<switch,...>` to turn a drop into a hard error instead (useful in CI to pin the intent).
+- A `--cuda-graph-scope` that contains `moe`, `moe_postprocess`, `full` or `all` is rejected; the default `attn,moe_router,moe_preprocess` scope is fine.
+- `shared_expert_mode` must not be `fused`, and the dict must not carry kernel tuning options.
+
+`ENABLE_MEGAMOE=1` needs an MCore with `megatron/core/transformer/moe/megakernel/` and the `moe_megakernel_backend` field (flytiger-eco/Megatron-LM-for-sail `main`) plus TE with `transformer_engine.pytorch.mega_moe.bf16_mega_moe`; against the older MCore in the current image the entrypoint aborts at startup with that message.
+
+When comparing a MegaMoE run against the table above, use the same measurement rule: drop the CUDA-graph warmup iterations (and any profiler step) and take the median of the tail iterations — on the default `TRAIN_ITERS=20` / `CUDA_GRAPH_WARMUP_STEPS=5` that is the median of iterations 12–20. A mean over all 20 iterations, or a window that still contains the first iteration's RTC/autotune compiles, is not comparable and will understate or overstate the kernel change.
+
 > Multi-node runs: launch the same command on each node with the correct `RANK` and the same `MASTER_ADDR`/`MASTER_PORT`.
 > All tuning scripts share the same environment variables. Override them as needed.
 > Logs are written to `$OUTPUT_DIR/<tag>/train_node${RANK}.log`, with the tensorboard directory next to it; each run also writes `meta/run.env` (resolved profile mode, window and launch parameters), `meta/cmd.txt` (the exact command) and `meta/model_structure.json` (module tree and parameter inventory) under the same tag directory.
@@ -420,7 +436,9 @@ Graph and fine-grained offload off unless `ENABLE_TE_GRAPH=1` is set.
 | `RECOMPUTE_MODE` | Activation recompute policy for `tune_122b_fsdp.sh`: `full`, `selective` or `none`. Defaults to `full` at `SEQ_LEN>=8192` and `none` below (8k at `none` OOMs the first forward); an explicit value always wins. |
 | `EXTRA_ARGS` | Additional entrypoint flags appended to the training command. The 2B/4B/9B/27B/35B-A3B scripts already pass `--linear-cp-mode chunkwise --gdn-fused-pre-gdr`, so this is only needed for extra overrides. |
 | `ENABLE_CUDA_GRAPH` | CUDA Graph toggle, `1` by default; set `0` for CP>1 chunkwise runs (the `†` configurations). |
-| `ENABLE_EP_OVERLAP` | MIMO EP-overlap schedule (`tune_35b_a3b.sh`), `0` by default. Requires pure text, language TP=CP=PP=1 and the DeepEP dispatcher (`‡` rows). |
+| `ENABLE_EP_OVERLAP` | MIMO EP-overlap schedule (`tune_35b_a3b.sh`), `0` by default. Requires pure text, language TP=CP=PP=1 and the DeepEP dispatcher (`‡` rows). Dropped when `ENABLE_MEGAMOE=1`. |
+| `ENABLE_MEGAMOE` / `MEGAMOE_BACKEND` | `tune_35b_a3b.sh`: fused TE MoE megakernel (`te_ppu_rtc`), `0` by default. See the MegaMoE paragraph under MoE Models for the constraints. |
+| `MEGAMOE_CONFLICT_OK` | `tune_35b_a3b.sh`: comma-separated switches (`ep_overlap`, `delay_wgrad`, `shared_expert_overlap`, `fp8`, `moe_expert_rank_capacity_factor`, `full_offload`, `fine_grained_offload`) that abort the run instead of being dropped when MegaMoE is on. |
 | `FLA_CACHE_MODE` | FLA kernel cache mode, defaults to `default`. |
 | `MEGATRON_SWIGLU_USE_CUDAC` | SwiGLU CUDA-C kernel toggle, defaults to `1`. |
 | `ENABLE_COPY_ENGINE` | PCCL copy-engine mode; `0` (default) sets `PCCL_CTA_POLICY=0x1`, `1` sets `PCCL_CTA_POLICY=2` and enables the CE reduce-scatter. The 35B-A3B rows above run with it off. |

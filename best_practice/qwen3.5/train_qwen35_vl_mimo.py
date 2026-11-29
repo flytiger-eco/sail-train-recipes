@@ -303,11 +303,133 @@ def _apply_moe_config(
         standard_provider.moe_deepep_autotune = True
         standard_provider.moe_flex_dispatcher_backend = args.moe_dispatcher_backend
 
+    # MegaMoE last: it owns dispatch/combine and pins every field the te_ppu_rtc
+    # validation checks, overriding whatever the switches above set.
+    _apply_megamoe_config(standard_provider, language_parallelism, args)
+
     topk = getattr(standard_provider, "moe_router_topk", None)
     logger.info(
         f"MoE config applied: num_experts={num_experts}, topk={topk}, ep={etp}, "
         f"dispatcher={args.moe_dispatcher_type}, backend={args.moe_dispatcher_backend}, "
         f"grouped_gemm={args.moe_grouped_gemm}, force_load_balancing={args.moe_force_load_balancing}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# MegaMoE (fused MoE megakernel)
+# ---------------------------------------------------------------------------
+
+# MCore rejects these outright for moe_megakernel_backend="te_ppu_rtc"
+# (transformer_config.py validation). They are dropped with a log line when
+# MegaMoE is on; the run never proceeds in a silently different configuration.
+MEGAMOE_DROPPED_SWITCHES = (
+    "ep_overlap",
+    "delay_wgrad",
+    "shared_expert_overlap",
+    "fp8",
+    "moe_expert_rank_capacity_factor",
+    "full_offload",
+    "fine_grained_offload",
+)
+
+# CUDA-graph scopes the TE megakernel leaves top-level. moe_router and
+# moe_preprocess stay captureable: the router runs outside the megakernel and
+# preprocess (permute/split) is skipped for megakernel backends in MCore.
+MEGAMOE_UNSUPPORTED_CUDA_GRAPH_SCOPES = ("moe", "moe_postprocess", "full", "all")
+
+
+def _parse_conflict_list(raw: str) -> tuple[str, ...]:
+    """Parse --megamoe-conflicts; abort on unknown switch names."""
+    names = tuple(s.strip() for s in (raw or "").split(",") if s.strip())
+    unknown = [n for n in names if n not in MEGAMOE_DROPPED_SWITCHES]
+    if unknown:
+        raise SystemExit(
+            f"--megamoe-conflicts: unknown switch(es) {','.join(unknown)}; "
+            f"choose from {','.join(MEGAMOE_DROPPED_SWITCHES)}"
+        )
+    return names
+
+
+def _resolve_megamoe_args(args: argparse.Namespace) -> None:
+    """Validate the MegaMoE switch set once, before any model is built."""
+    if not args.moe_megakernel_backend:
+        return
+    conflicts = _parse_conflict_list(getattr(args, "megamoe_conflicts", ""))
+    for name in MEGAMOE_DROPPED_SWITCHES:
+        if not getattr(args, name, False):
+            continue
+        if name in conflicts:
+            raise SystemExit(
+                f"--{name.replace('_', '-')} is listed in MEGAMOE_CONFLICT_OK but "
+                f"moe_megakernel_backend={args.moe_megakernel_backend} cannot honour it. "
+                "Drop the conflicting switch or disable MegaMoE."
+            )
+        setattr(args, name, False)
+        logger.warning(
+            "MegaMoE (%s): disabling %s, which the megakernel does not support",
+            args.moe_megakernel_backend,
+            name,
+        )
+    if args.cuda_graph_scope:
+        scope = [s.strip() for s in args.cuda_graph_scope.split(",") if s.strip()]
+        bad = [s for s in scope if s in MEGAMOE_UNSUPPORTED_CUDA_GRAPH_SCOPES]
+        if bad:
+            raise SystemExit(
+                f"--cuda-graph-scope {','.join(bad)} puts the MoE expert path inside the TE "
+                "CUDA graph; the MegaMoE backend cannot be captured. Use "
+                "'attn,moe_router,moe_preprocess' or drop --cuda-graph-scope."
+            )
+
+
+def _apply_megamoe_config(
+    standard_provider: Any,
+    language_parallelism: ModuleParallelismConfig | None,
+    args: argparse.Namespace,
+) -> None:
+    """Map a megakernel backend onto the language TransformerConfig fields."""
+    backend = args.moe_megakernel_backend
+    if not backend:
+        return
+    if not hasattr(type(standard_provider), "moe_megakernel_backend"):
+        raise RuntimeError(
+            f"--moe-megakernel-backend {backend} needs an MCore with the megaMoE backend "
+            "(megatron/core/transformer/moe/megakernel/, field moe_megakernel_backend in "
+            "TransformerConfig). The MCore bundled with this image predates it; rebuild "
+            "on flytiger-eco/Megatron-LM-for-sail main before enabling MegaMoE."
+        )
+    # The megakernel owns dispatch/combine, so it is BF16-only, ordinary TE
+    # experts, TP=ETP=1 and no dispatch overlap (all enforced by MCore too).
+    standard_provider.bf16 = True
+    standard_provider.fp16 = False
+    standard_provider.transformer_impl = "transformer_engine"
+    standard_provider.add_bias_linear = False
+    standard_provider.gated_linear_unit = True
+    standard_provider.activation_func = torch.nn.functional.silu
+    standard_provider.moe_grouped_gemm = True
+    standard_provider.moe_single_grouped_weight = False
+    standard_provider.moe_pad_expert_input_to_capacity = False
+    if getattr(standard_provider, "moe_router_dtype", None) == "fp64":
+        standard_provider.moe_router_dtype = "fp32"
+        logger.warning("MegaMoE: moe_router_dtype fp64 -> fp32")
+    standard_provider.moe_shared_expert_overlap = False
+    standard_provider.overlap_moe_expert_parallel_comm = False
+    if hasattr(standard_provider, "delay_wgrad_compute"):
+        standard_provider.delay_wgrad_compute = False
+    # te_ppu_rtc takes no kernel tuning options and runs shared experts natively;
+    # naming both keeps the resolved dict identical to MCore's own default.
+    standard_provider.moe_megakernel_backend = backend
+    standard_provider.moe_megakernel_backend_config = {"shared_expert_mode": "native"}
+    tp = getattr(language_parallelism, "tensor_model_parallel_size", 1)
+    etp = getattr(language_parallelism, "resolved_expert_tensor_parallel_size", tp)
+    if tp != 1 or etp != 1:
+        raise ValueError(
+            f"--moe-megakernel-backend {backend} requires language TP=1 and ETP=1 "
+            f"(got TP={tp}, ETP={etp})."
+        )
+    logger.info(
+        "MegaMoE enabled: backend=%s, shared_expert_mode=native "
+        "(dispatcher selection is bypassed; the megakernel owns dispatch/combine)",
+        backend,
     )
 
 
@@ -939,6 +1061,23 @@ def _build_parser() -> argparse.ArgumentParser:
         default=4,
         help="Number of dispatch/combine calls to log (default: 4, covers 2 fwd+bwd steps)",
     )
+    dbg.add_argument(
+        "--moe-megakernel-backend",
+        type=str,
+        choices=["te_ppu_rtc"],
+        default=None,
+        help="Fused MoE megakernel backend. 'te_ppu_rtc' replaces dispatch, expert "
+        "compute and combine with TE's BF16 MegaMoE kernel; it needs an MCore with "
+        "moe_megakernel_backend and is forced BF16/TP=1/ETP=1 with no dispatch overlap.",
+    )
+    dbg.add_argument(
+        "--megamoe-conflicts",
+        type=str,
+        default="",
+        help="Comma-separated switches (ep_overlap, delay_wgrad, shared_expert_overlap, "
+        "fp8, moe_expert_rank_capacity_factor, full_offload, fine_grained_offload) that "
+        "must abort instead of being dropped when MegaMoE is on.",
+    )
 
     return p
 
@@ -1097,6 +1236,8 @@ def main() -> None:
     args, cli_overrides = parser.parse_known_args()
     if cli_overrides:
         _apply_hydra_overrides(args, cli_overrides)
+    # Reject or drop megakernel-conflicting switches before any device work.
+    _resolve_megamoe_args(args)
 
     local_rank = int(os.environ.get("LOCAL_RANK", 0))
     torch.cuda.set_device(local_rank)

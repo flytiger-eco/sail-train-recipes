@@ -56,6 +56,30 @@ if [[ "$ENABLE_EP_OVERLAP" == "1" ]]; then
 fi
 MOE_DEEPEP_NUM_SMS="${MOE_DEEPEP_NUM_SMS:-20}"
 
+# MegaMoE: TE's fused MoE megakernel replaces the dispatch/expert/combine path.
+# Off by default, so every published row keeps the baseline recipe. When on, the
+# entrypoint pins the config te_ppu_rtc requires (BF16, TP=ETP=1, no dispatch
+# overlap, grouped experts) and refuses the switches the kernel cannot honour
+# unless they are named in MEGAMOE_CONFLICT_OK (which turns a downgrade into a
+# hard error).
+ENABLE_MEGAMOE="${ENABLE_MEGAMOE:-0}"
+MEGAMOE_BACKEND="${MEGAMOE_BACKEND:-te_ppu_rtc}"
+MEGAMOE_ARGS=""
+case "$ENABLE_MEGAMOE" in
+    1)
+        case "$MEGAMOE_BACKEND" in
+            te_ppu_rtc) ;;
+            *) echo "MEGAMOE_BACKEND must be te_ppu_rtc (got '${MEGAMOE_BACKEND}')" >&2; exit 2 ;;
+        esac
+        MEGAMOE_ARGS="--moe-megakernel-backend ${MEGAMOE_BACKEND}"
+        if [[ -n "${MEGAMOE_CONFLICT_OK:-}" ]]; then
+            MEGAMOE_ARGS+=" --megamoe-conflicts ${MEGAMOE_CONFLICT_OK}"
+        fi
+        ;;
+    0) ;;
+    *) echo "ENABLE_MEGAMOE must be 0 or 1" >&2; exit 2 ;;
+esac
+
 cuda_graph_args ""
 
 run_exp "35ba3b_${SEQ_LEN}seq_${NUM_IMAGES}img_${IMAGE_SIZE_W}x${IMAGE_SIZE_H}_${MBS}mbs_${GA}ga${TAG_SUFFIX:-}" \
@@ -67,4 +91,4 @@ run_exp "35ba3b_${SEQ_LEN}seq_${NUM_IMAGES}img_${IMAGE_SIZE_W}x${IMAGE_SIZE_H}_$
     --linear-cp-mode chunkwise --gdn-fused-pre-gdr \
     --enable-grad-overlap --mbs $MBS --ga $GA \
     --seq-length $SEQ_LEN --num-images $NUM_IMAGES --image-size-w $IMAGE_SIZE_W --image-size-h $IMAGE_SIZE_H \
-    --enable-sp --enable-vision-cp --moe-force-load-balancing ${CUDA_GRAPH_ARGS} ${OVERLAP_ARGS} --enable-deepep-autotune --enable-vision-activation-offload --vision-offload-num-layers 20 --cross-entropy-fusion-impl te ${EXTRA_ARGS:-}
+    --enable-sp --enable-vision-cp --moe-force-load-balancing ${CUDA_GRAPH_ARGS} ${OVERLAP_ARGS} --enable-deepep-autotune --enable-vision-activation-offload --vision-offload-num-layers 20 --cross-entropy-fusion-impl te ${MEGAMOE_ARGS} ${EXTRA_ARGS:-}
