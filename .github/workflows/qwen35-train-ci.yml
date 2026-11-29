@@ -37,6 +37,23 @@ on:
         default: false
 
 jobs:
+  qwen35-smoke:
+    name: qwen35 smoke
+    runs-on: k8s-runner-group-cpu-flytiger
+    steps:
+      - uses: flytiger-eco/shared-workflows/cluster-task@main
+        with:
+          image: ${{ vars.QWEN35_IMAGE }}
+          nnodes: 1
+          nproc_per_node: "8"
+          timeout_minutes: 45
+          source_dir: /workspace/source
+          command: cd best_practice/qwen3.5 && bash internal/smoke.sh
+          extra_env: HF_MODEL=${{ vars.QWEN35_MODEL_ROOT }}/Qwen3.5-2B
+          # The training log plus meta/run.env and meta/cmd.txt land under
+          # smoke_out/<tag>/ relative to the source checkout.
+          artifact_paths: "*.log,*.json,*.env,*.txt"
+
   qwen35-cell:
     name: qwen35 ${{ matrix.cell }}
     runs-on: k8s-runner-group-cpu-flytiger

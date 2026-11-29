@@ -1,6 +1,94 @@
+diff --git a/megatron/core/fusions/fused_bias_swiglu.py b/megatron/core/fusions/fused_bias_swiglu.py
+--- a/megatron/core/fusions/fused_bias_swiglu.py
++++ b/megatron/core/fusions/fused_bias_swiglu.py
+@@ -565,3 +565,85 @@
+ 
+ # bias_swiglu_impl = BiasSwiGLUFunction.apply
+ # swiglu_impl = SwiGLUFunction.apply
++
++
++# Port of the dev PPU SwiGLU kernel. Preserve Megatron's clamp/SiTU,
++# FP8-store, bias and CPU-offload paths without changing their API.
++import os as _os
++
++if _os.environ.get("MEGATRON_SWIGLU_USE_CUDAC") == "1":
++    from megatron.core.fusions import fused_bias_swiglu_cudac as _dense_cudac
++
++    _original_bias_swiglu_impl = bias_swiglu_impl
++    _original_weighted_swiglu = weighted_swiglu
++    _original_weighted_swiglu_back = weighted_swiglu_back
++
++    def _weighted_cudac_extension(y, weights, grad=None):
++        if torch.compiler.is_compiling() or torch.is_grad_enabled():
++            return None
++        from megatron.core.extensions.transformer_engine import is_grouped_tensor_marked
++
++        if is_grouped_tensor_marked(y) or is_grouped_tensor_marked(weights):
++            return None
++        if (
++            type(weights) not in (torch.Tensor, torch.nn.Parameter)
++            or weights.layout != torch.strided
++            or weights.is_nested
++            or weights.is_conj()
++            or weights.is_neg()
++            or not weights.is_contiguous()
++            or weights.shape != (*y.shape[:-1], 1)
++            or weights.device != y.device
++            or weights.dtype not in (torch.float32, y.dtype)
++            or weights.data_ptr() % 16
++        ):
++            return None
++        return _dense_cudac.cuda_extension_plain(y, grad=grad)
++
++    def weighted_swiglu(y, weights):
++        if not torch.jit.is_scripting():
++            extension = _weighted_cudac_extension(y, weights)
++            if extension is not None:
++                return extension.swiglu_cuda(y, None, None, weights)[0]
++        return _original_weighted_swiglu(y, weights)
++
++    def weighted_swiglu_back(g, y, weights):
++        if not torch.jit.is_scripting():
++            extension = _weighted_cudac_extension(y, weights, grad=g)
++            if extension is not None:
++                dx, dw = extension.swiglu_cuda(y, g, None, weights)
++                return dx, dw
++        return _original_weighted_swiglu_back(g, y, weights)
++
++    class _DenseSwiGLUCudacFunction(torch.autograd.Function):
++        @staticmethod
++        def forward(ctx, input2d, extension):
++            ctx.save_for_backward(input2d)
++            ctx.extension = extension
++            return extension.swiglu_cuda(input2d, None, None, None)[0]
++
++        @staticmethod
++        def backward(ctx, grad_output):
++            (input2d,) = ctx.saved_tensors
++            # Non-contiguous upstream gradients are valid autograd inputs.
++            grad_output = grad_output.contiguous()
++            return ctx.extension.swiglu_cuda(input2d, grad_output, None, None)[0], None
++
++    def bias_swiglu_impl(
++        input, bias, fp8_input_store=False, cpu_offload_input=False,
++        clamp_value=None, gate_clamp_scale=None, linear_clamp_scale=None,
++    ):
++        if (not torch.jit.is_scripting() and bias is None
++                and not fp8_input_store and not cpu_offload_input
++                and clamp_value is None and gate_clamp_scale is None
++                and linear_clamp_scale is None and input.ndim in (2, 3)
++                and input.is_contiguous()):
++            input2d = input.view(-1, input.shape[-1])
++            extension = _dense_cudac.cuda_extension_plain(input2d)
++            if extension is not None:
++                output = _DenseSwiGLUCudacFunction.apply(input2d, extension)
++                return output.view(*input.shape[:-1], input.shape[-1] // 2)
++        return _original_bias_swiglu_impl(
++            input, bias, fp8_input_store, cpu_offload_input,
++            clamp_value, gate_clamp_scale, linear_clamp_scale,
++        )
 diff --git a/megatron/core/fusions/csrc/swiglu.cpp b/megatron/core/fusions/csrc/swiglu.cpp
 new file mode 100644
-index 0000000..6311102
 --- /dev/null
 +++ b/megatron/core/fusions/csrc/swiglu.cpp
 @@ -0,0 +1,11 @@
@@ -17,7 +105,6 @@ index 0000000..6311102
 +}
 diff --git a/megatron/core/fusions/csrc/swiglu.cu b/megatron/core/fusions/csrc/swiglu.cu
 new file mode 100644
-index 0000000..48c9873
 --- /dev/null
 +++ b/megatron/core/fusions/csrc/swiglu.cu
 @@ -0,0 +1,868 @@
@@ -889,300 +976,19 @@ index 0000000..48c9873
 +    return {out};
 +}
 +
-diff --git a/megatron/core/fusions/fused_bias_swiglu.py b/megatron/core/fusions/fused_bias_swiglu.py
-index 6324708..1e09c25 100644
---- a/megatron/core/fusions/fused_bias_swiglu.py
-+++ b/megatron/core/fusions/fused_bias_swiglu.py
-@@ -3,12 +3,158 @@
- 
- # pylint: disable=missing-function-docstring, missing-class-docstring
- 
-+import os as _os
-+
- import torch
- import torch.nn.functional as F
- 
- from megatron.core.jit import jit_fuser
- from megatron.core.utils import nvtx_decorator
- 
-+# ---------------------------------------------------------------------------
-+# 【输入采集 / profiling】记录各接口在 modelzoo 真实训练中实际收到的输入形态
-+# （shape / dtype / stride / 连续性 / 16B 对齐 / 设备 / weights 形状等），为 SwiGLU
-+# 融合算子的特化方向提供依据。设计要点：
-+#   * 与 MEGATRON_SWIGLU_USE_CUDAC 完全独立：默认态（走原版 @jit_fuser）也采集，
-+#     故 modelzoo 只需设采集目录、无需开启 CUDA C 优化。
-+#   * 仅当设置了 MEGATRON_SWIGLU_INPUT_LOG_DIR 才启用；未设置时 _log_swiglu_inputs
-+#     第一行即返回，对生产路径零开销、零副作用。
-+#   * 多 rank 安全（杜绝 rank 间窜行）：每个 rank 写各自独立文件（文件名含全局 rank，
-+#     优先取 torch.distributed 的权威 rank），进程内持唯一句柄、加锁写入、逐行 flush；
-+#     不同进程 => 不同文件，同进程 => 串行加锁，物理上不可能交错。只落文件不打印
-+#     stdout，也正因如此不会被多 rank 的控制台输出混在一起。
-+#   * best-effort：整段逻辑包在 try/except 内吞掉一切异常，且在 torch.compile/dynamo
-+#     追踪期跳过，绝不影响训练、不引入 graph break。
-+#   * 去重：同一 (接口, 形状, dtype, stride, 连续性, bias/weights 形态, flags) 组合每
-+#     rank 仅记首次出现，文件即“真实输入形态目录”，精简可直接分析。
-+# 输出：$MEGATRON_SWIGLU_INPUT_LOG_DIR/swiglu_inputs_rank<全局rank>.jsonl（JSON Lines）。
-+# ---------------------------------------------------------------------------
-+import threading as _threading
-+
-+_INPUT_LOG_DIR = _os.environ.get("MEGATRON_SWIGLU_INPUT_LOG_DIR") or None
-+_input_log_state = {"lock": _threading.Lock()}
-+
-+
-+def _resolve_dist_ids():
-+    """解析全局 rank / world_size：优先 torch.distributed（全局唯一、权威），回退常见
-+    launcher 环境变量。返回 (rank, world_size, rank_source)。"""
-+    rank, world, rsrc = None, None, "default"
-+    try:
-+        import torch.distributed as _dist
-+
-+        if _dist.is_available() and _dist.is_initialized():
-+            rank, world, rsrc = _dist.get_rank(), _dist.get_world_size(), "torch.distributed"
-+    except Exception:
-+        pass
-+    if rank is None:
-+        for _var in ("RANK", "OMPI_COMM_WORLD_RANK", "SLURM_PROCID", "PMI_RANK", "LOCAL_RANK"):
-+            _v = _os.environ.get(_var)
-+            if _v is not None and _v.lstrip("-").isdigit():
-+                rank, rsrc = int(_v), _var
-+                break
-+    if world is None:
-+        for _var in ("WORLD_SIZE", "OMPI_COMM_WORLD_SIZE", "SLURM_NTASKS"):
-+            _v = _os.environ.get(_var)
-+            if _v is not None and _v.isdigit():
-+                world = int(_v)
-+                break
-+    return (0 if rank is None else rank), world, rsrc
-+
-+
-+def _init_input_log_file():
-+    """懒初始化（调用方已持锁）：解析 rank、建目录、append 打开本 rank 专属文件、写 session 头。"""
-+    import datetime
-+    import json
-+    import socket
-+
-+    rank, world, rsrc = _resolve_dist_ids()
-+    _os.makedirs(_INPUT_LOG_DIR, exist_ok=True)
-+    path = _os.path.join(_INPUT_LOG_DIR, "swiglu_inputs_rank%05d.jsonl" % int(rank))
-+    fh = open(path, "a", buffering=1)  # 行缓冲 + 每 rank 独立文件 => 无跨 rank 窜行
-+    host = socket.gethostname()
-+    header = {
-+        "event": "session_start",
-+        "rank": int(rank),
-+        "rank_source": rsrc,
-+        "world_size": world,
-+        "host": host,
-+        "pid": _os.getpid(),
-+        "torch": torch.__version__,
-+        "cudac_enabled": _os.environ.get("MEGATRON_SWIGLU_USE_CUDAC") == "1",
-+        "ts": datetime.datetime.now().isoformat(timespec="seconds"),
-+    }
-+    fh.write(json.dumps(header, ensure_ascii=False) + "\n")
-+    fh.flush()
-+    _input_log_state.update(
-+        {"fh": fh, "seen": set(), "rank": int(rank), "world": world, "host": host, "calls": 0}
-+    )
-+
-+
-+def _tensor_desc(x):
-+    """提取张量形态指纹；字段与运行期准入门判据对齐（对齐/连续/dtype/形状），便于离线判定可优化点。"""
-+    if x is None:
-+        return None
-+    return {
-+        "shape": tuple(x.shape),
-+        "dtype": str(x.dtype),
-+        "device": str(x.device),
-+        "contiguous": bool(x.is_contiguous()),
-+        "stride": tuple(x.stride()),
-+        "ptr_mod16": int(x.data_ptr() % 16),
-+        "requires_grad": bool(x.requires_grad),
-+    }
-+
-+
-+def _log_swiglu_inputs(fn, input, bias=None, weights=None, **flags):
-+    """记录一次接口调用的输入形态：best-effort、按 rank 分文件、按签名去重。"""
-+    if _INPUT_LOG_DIR is None:
-+        return
-+    try:
-+        # 追踪/脚本化期跳过，避免 graph break（正常 Megatron 路径下 impl 为 eager）
-+        _compiler = getattr(torch, "compiler", None)
-+        if (_compiler is not None and _compiler.is_compiling()) or torch.jit.is_scripting():
-+            return
-+        in_d = _tensor_desc(input)
-+        b_d = _tensor_desc(bias)
-+        w_d = _tensor_desc(weights)
-+        sig = (
-+            fn,
-+            in_d["shape"], in_d["dtype"], in_d["stride"], in_d["contiguous"],
-+            None if b_d is None else (b_d["shape"], b_d["dtype"]),
-+            None if w_d is None else (w_d["shape"], w_d["dtype"], w_d["contiguous"]),
-+            tuple(sorted((k, bool(v)) for k, v in flags.items())),
-+        )
-+        with _input_log_state["lock"]:
-+            if "fh" not in _input_log_state:
-+                _init_input_log_file()
-+            st = _input_log_state
-+            st["calls"] += 1
-+            if sig in st["seen"]:
-+                return
-+            st["seen"].add(sig)
-+            import datetime
-+            import json
-+
-+            rec = {
-+                "event": "input",
-+                "fn": fn,
-+                "call_index": st["calls"],
-+                "rank": st["rank"],
-+                "world_size": st["world"],
-+                "host": st["host"],
-+                "ts": datetime.datetime.now().isoformat(timespec="seconds"),
-+                "input": in_d,
-+                "bias": b_d,
-+                "weights": w_d,
-+                "flags": {k: bool(v) for k, v in flags.items()},
-+            }
-+            st["fh"].write(json.dumps(rec, ensure_ascii=False) + "\n")
-+            st["fh"].flush()
-+    except Exception:
-+        # 采集绝不能影响训练：吞掉一切异常
-+        pass
-+
-+
- ###### BIAS SWIGLU FUSION/ NO AUTOGRAD ################
- 
- 
-@@ -225,6 +371,13 @@ def bias_swiglu_impl(input, bias, fp8_input_store=False, cpu_offload_input=False
-     Raises:
-         AssertionError: If input tensor does not have 2 or 3 dimensions.
-     """
-+    _log_swiglu_inputs(
-+        "bias_swiglu_impl",
-+        input,
-+        bias=bias,
-+        fp8_input_store=fp8_input_store,
-+        cpu_offload_input=cpu_offload_input,
-+    )
-     ori_shape = input.shape
-     assert len(ori_shape) in [2, 3]
-     input = input.view(-1, ori_shape[-1])
-@@ -240,6 +393,13 @@ def weighted_bias_swiglu_impl(input, bias, weights, fp8_input_store=False):
-     """
-     Token-wise-weighted bias swiglu fusion.
-     """
-+    _log_swiglu_inputs(
-+        "weighted_bias_swiglu_impl",
-+        input,
-+        bias=bias,
-+        weights=weights,
-+        fp8_input_store=fp8_input_store,
-+    )
-     ori_shape = input.shape
-     assert len(ori_shape) in [2, 3]
-     input = input.view(-1, ori_shape[-1])
-@@ -253,3 +413,76 @@ def weighted_bias_swiglu_impl(input, bias, weights, fp8_input_store=False):
- 
- # bias_swiglu_impl = BiasSwiGLUFunction.apply
- # swiglu_impl = SwiGLUFunction.apply
-+
-+# 在导入模块前设置 MEGATRON_SWIGLU_USE_CUDAC=1 显式启用；默认保持上述原版实现。
-+# 开启态只把 weighted_swiglu / weighted_swiglu_back 重绑为薄包装：真实 MoE weighted 形态走
-+# CUDA C 内核，其余透明回退上面 pristine 的原版公式（_orig_*，@jit_fuser 即 torch.compile）。
-+# 原版 WeightedSwiGLUFunction / weighted_bias_swiglu_impl 在调用时按模块全局名查找这两个函数，
-+# 故无需改动即自动走包装；plain swiglu / bias_swiglu 等其余公共入口完全不受影响，也不在每次
-+# 计算时读取环境变量。
-+if _os.environ.get("MEGATRON_SWIGLU_USE_CUDAC") == "1":
-+    from megatron.core.fusions import fused_bias_swiglu_cudac as _swiglu_cudac
-+
-+    _orig_weighted_swiglu = weighted_swiglu
-+    _orig_weighted_swiglu_back = weighted_swiglu_back
-+
-+    def weighted_swiglu(y, weights):
-+        if torch.jit.is_scripting():
-+            return _orig_weighted_swiglu(y, weights)
-+        extension = _swiglu_cudac.cuda_extension(y, weights)
-+        if extension is None:
-+            return _orig_weighted_swiglu(y, weights)
-+        return extension.swiglu_cuda(y, None, None, weights)[0]
-+
-+    def weighted_swiglu_back(g, y, weights):
-+        if torch.jit.is_scripting():
-+            return _orig_weighted_swiglu_back(g, y, weights)
-+        extension = _swiglu_cudac.cuda_extension(y, weights, grad=g)
-+        if extension is None:
-+            return _orig_weighted_swiglu_back(g, y, weights)
-+        dx, dw = extension.swiglu_cuda(y, g, None, weights)
-+        return dx, dw
-+
-+    # ---- dense（非 weighted）家族：在 impl 入口层重绑 + 自带 autograd.Function ----
-+    # 不能在低层 swiglu/swiglu_back 全局重绑：pristine bias_swiglu 内部委托全局 swiglu，
-+    # 重绑 swiglu 会污染 bias 家族并使 pristine 回退失真。改在 bias_swiglu_impl 入口层
-+    # 拦截：门命中走自带 Function（CUDA C 前后向），门未命中整体回退 _orig_bias_swiglu_impl
-+    # （pristine，含原 SwiGLUFunction/BiasSwiGLUFunction 链），"回退即原版" 结构性成立。
-+    _orig_bias_swiglu_impl = bias_swiglu_impl
-+
-+    class _DenseSwiGLUCudacFunction(torch.autograd.Function):
-+        """dense plain（bias=None）的 CUDA C 前后向 autograd 包装。"""
-+
-+        @staticmethod
-+        def forward(ctx, input2d, bias, extension):
-+            ctx.save_for_backward(input2d)
-+            ctx.bias = bias
-+            ctx.ext = extension
-+            return extension.swiglu_cuda(input2d, None, bias, None)[0]
-+
-+        @staticmethod
-+        def backward(ctx, grad_output):
-+            (y,) = ctx.saved_tensors
-+            dx = ctx.ext.swiglu_cuda(y, grad_output, ctx.bias, None)[0]
-+            # 与原版一致：plain 的 bias 梯度等于输入梯度（bias=None 时为 None）。
-+            return dx, (dx if ctx.bias is not None else None), None
-+
-+    def bias_swiglu_impl(input, bias, fp8_input_store=False, cpu_offload_input=False):
-+        _log_swiglu_inputs(
-+            "bias_swiglu_impl",
-+            input,
-+            bias=bias,
-+            fp8_input_store=fp8_input_store,
-+            cpu_offload_input=cpu_offload_input,
-+        )
-+        if torch.jit.is_scripting():
-+            return _orig_bias_swiglu_impl(input, bias, fp8_input_store, cpu_offload_input)
-+        ori_shape = input.shape
-+        if len(ori_shape) not in (2, 3) or fp8_input_store or cpu_offload_input:
-+            return _orig_bias_swiglu_impl(input, bias, fp8_input_store, cpu_offload_input)
-+        input2d = input.view(-1, ori_shape[-1])
-+        extension = _swiglu_cudac.cuda_extension_plain(input2d, bias)
-+        if extension is None:
-+            return _orig_bias_swiglu_impl(input, bias, fp8_input_store, cpu_offload_input)
-+        output = _DenseSwiGLUCudacFunction.apply(input2d, bias, extension)
-+        return output if len(ori_shape) == 2 else output.view(ori_shape[0], ori_shape[1], -1)
 diff --git a/megatron/core/fusions/fused_bias_swiglu_cudac.py b/megatron/core/fusions/fused_bias_swiglu_cudac.py
 new file mode 100644
-index 0000000..4129dc7
 --- /dev/null
 +++ b/megatron/core/fusions/fused_bias_swiglu_cudac.py
-@@ -0,0 +1,225 @@
+@@ -0,0 +1,138 @@
 +# Copyright (c) 2026, NVIDIA CORPORATION. All rights reserved.
 +
-+"""SwiGLU CUDA C 加速的准入门与扩展加载器（仅 weighted_swiglu 家族）。
++"""Dense BF16 SwiGLU kernel from the dev recipe, with conservative admission.
 +
-+本模块只做两件事：按真实 MoE weighted 训练形态判定能否走 CUDA C 内核（cuda_extension），
-+以及首次命中时懒编译并缓存扩展（_get_extension）。它不含任何 SwiGLU 公式，也不持有原版
-+实现的副本——公共 API 与“命中内核 / 否则回退原版”的分派都在入口 fused_bias_swiglu.py：
-+开启 MEGATRON_SWIGLU_USE_CUDAC=1 时，入口把 weighted_swiglu / weighted_swiglu_back 重绑为
-+薄包装，包装调用本模块的门；门命中则调内核，未命中则回退入口内 pristine 的原版公式
-+（@jit_fuser，即 torch.compile），故“回退即原版”“不慢于 torch.compile”天然成立，且无需
-+额外的原版副本文件。原版 WeightedSwiGLUFunction / weighted_bias_swiglu_impl 在调用时按
-+模块全局名查找这两个函数，故无需改动即自动走包装；plain swiglu / bias_swiglu 不受影响。
-+
-+weighted 门只对真实 MoE 训练形态命中内核：bf16/fp16 激活 + token-wise [rows,1] 权重、
-+连续且 16-byte 对齐、h 满足 128-bit pack、rows 达 dtype 下限；其余形态一律回退原版。
-+
-+首次加速调用通过 cpp_extension 编译，需要 CUDA/HGGC 工具链及 ninja；构建不可用时警告
-+一次并由调用方回退原版，内核执行错误不被捕获或隐藏。CUDA Graph 的加速路径须先预热扩展。
-+H=512 warp 路径的 FP32 dW 使用 FP64 组间/warp 归约，FP16/BF16 输入先做两项一组的
-+FP32 累加。
++Only plain, unclamped, non-offloaded activations are dispatched by the caller.
++The existing C++/CUDA source is preserved so its source-hashed extension cache
++can be reused. Unsupported shapes/devices and unavailable builds fall back to
++Megatron's original implementation. Kernel execution failures are not hidden.
 +"""
 +
 +import hashlib
@@ -1242,81 +1048,6 @@ index 0000000..4129dc7
 +                with_cuda=True,
 +            )
 +    return _extension
-+
-+
-+def cuda_extension(y, weights, grad=None):
-+    """weighted-only 准入门；仅按元数据与执行上下文判断，不捕获内核执行错误。
-+
-+    只对真实 MoE weighted 训练形态返回已加载的扩展，其余返回 None（调用方——入口的
-+    weighted 薄包装——据此回退 pristine 原版公式）。判据全为廉价属性检查，置于
-+    get_device_name 之前，非真实形态在此短路、回退开销最小；任一不满足即回退（保守），
-+    且回退即原版故“不慢于 torch.compile”天然成立。
-+    """
-+    global _extension_error
-+    if torch.compiler.is_compiling() or torch.jit.is_tracing():
-+        return None
-+    # 禁用 fuser 时保留原版 eager 的中间舍入，不能偷偷启用融合数值路径。
-+    if jit_fuser is not torch.compile or _extension_error is not None:
-+        return None
-+    if _get_current_dispatch_mode() is not None or torch.overrides.has_torch_function_unary(y):
-+        return None
-+    tensors = (y, weights) if grad is None else (y, weights, grad)
-+    if any(type(t) not in (torch.Tensor, torch.nn.Parameter) for t in tensors):
-+        return None
-+    if torch.autograd.forward_ad._current_level >= 0 or torch._C._are_functorch_transforms_active():
-+        return None
-+    if torch.is_grad_enabled() and any(t.requires_grad for t in tensors):
-+        return None
-+    if any(t.layout != torch.strided or t.is_nested or t.is_conj() or t.is_neg() for t in tensors):
-+        return None
-+    # 真实 MoE weighted pattern 白名单：experts.py:830 weighted_bias_swiglu_impl(permuted_probs)
-+    # + line 770 permuted_probs.unsqueeze(-1)=[rows,1] token 权重；激活 bf16/fp16（59/61 配置
-+    # bf16），权重可为 fp32。fp32 激活的加权 dW 走 FP64 归约、真实形状实测回退，故只准入
-+    # fp16/bf16 激活。
-+    if not y.is_cuda or y.dtype not in (torch.float16, torch.bfloat16):
-+        return None
-+    if not y.ndim or y.shape[-1] == 0 or y.shape[-1] % 2:
-+        return None
-+    last = y.shape[-1]
-+    rows = y.numel() // last
-+    # 主输入须连续且 16-byte 对齐：真实为 fc1 GEMM 输出（torch 分配器 512-byte 对齐）且训练
-+    # 入口用 view(-1,last)（storage_offset=0）；排除 transpose/strided/expand（is_contiguous 为假）
-+    # 与 offset 视图（is_contiguous 为真但 data_ptr 错位、使内核 128-bit 打包降级）。
-+    if not y.is_contiguous() or y.data_ptr() % 16:
-+        return None
-+    # h 须 128-bit pack 对齐：排除奇数/非对齐 h（真实 h 均为 1024/256 整数倍）；未对齐时打包读
-+    # 逐级退化、实测高回退。
-+    if (last // 2) % 8:
-+        return None
-+    # dtype 分级 rows 下限：rows>=下限命中内核（bf16 targeted bench 实证 train 1.74~3.39×、零回退），
-+    # rows<下限的非真实微型形态回退原版；真实 MoE rows 恒 >=1024，bf16 下限 256 留足余量。
-+    min_rows = _REAL_PATTERN_MIN_ROWS.get(y.dtype)
-+    if min_rows is None or rows < min_rows:
-+        return None
-+    # weights：真实 MoE 仅 token-wise [rows,1]（permuted_probs.unsqueeze(-1)，权重可为 fp32 而
-+    # 激活 bf16）；形状由 y 唯一确定，用严格相等而非符号广播（避免 broadcast_shapes 的 Python
-+    # 开销）；权重须连续、16-byte 对齐、同设备，dtype 为 fp32 或与激活同 dtype。
-+    if (weights.shape != (*y.shape[:-1], 1) or not weights.is_contiguous()
-+            or weights.data_ptr() % 16 or weights.device != y.device
-+            or weights.dtype not in (torch.float32, y.dtype)):
-+        return None
-+    # 反向 grad 须连续、16-byte 对齐、形状 [.., h]、与激活同 dtype/设备：真实为下游 GEMM 反向
-+    # 的新分配连续张量；非连续/错位 grad（如 sum().backward() 的扩展标量）会触发物化或打包降级。
-+    if grad is not None and (not grad.is_contiguous() or grad.data_ptr() % 16
-+            or grad.shape != (*y.shape[:-1], last // 2)
-+            or grad.dtype != y.dtype or grad.device != y.device):
-+        return None
-+    if torch.is_autocast_enabled() or "890P" not in torch.cuda.get_device_name(y.device):
-+        return None
-+    if _extension is None and torch.cuda.is_current_stream_capturing():
-+        return None
-+    try:
-+        return _get_extension()
-+    except (ImportError, OSError, RuntimeError) as error:
-+        # 这里只覆盖扩展加载阶段；OOM、非法访存等运行错误在调用处直接传播。
-+        _extension_error = error
-+        warnings.warn(f"SwiGLU CUDA C 扩展不可用，使用原版兼容路径: {error}", RuntimeWarning)
-+        return None
 +
 +
 +def cuda_extension_plain(y, bias=None, grad=None):

@@ -34,9 +34,13 @@ The `tune_*.sh` scripts apply the full dense optimization set from the M890 imag
 | PCCL comm knobs (`PCCL_CTA_POLICY`, `PCCL_GRAPH_REGISTER=0`) | script default | 2B / 4B / 9B / 27B / 122B-A10B |
 | PPU elementwise/broadcast opt, expandable segments | script default | all models |
 
-MoE-only optimizations (deep_ep dispatcher, `MEGATRON_MOE_TOPK_RECONSTRUCT`, TE RTC grouped GEMM) do not apply to these dense models. `tune_35b_a3b.sh` adds the MIMO EP-overlap schedule (`ENABLE_EP_OVERLAP=1`) on the pure-text rows that qualify; the other scripts leave it unset.
+MoE-only optimizations (deep_ep dispatcher, `MEGATRON_MOE_TOPK_RECONSTRUCT`, TE RTC grouped GEMM) do not apply to these dense models. `tune_35b_a3b.sh` enables EP overlap (`ENABLE_EP_OVERLAP=1`) on the pure-text rows that qualify; the other scripts leave it unset.
 
 ## M890 Quick Start
+
+The fixed-length tuning scripts use `pretrain_qwen35.py` and the native Megatron-LM-for-sail training loop. The variable-length SFT recipes use the Bridge image.
+
+To build against a validated native Core revision, set the Docker build arguments `MEGATRON_REF=<commit>` and `QWEN35_LEGACY_PATCHES=0`. Pass `EXTRA_ARGS=--deterministic-mode` to a tuning script to select the strict fallbacks.
 
 Build and run the M890 image from the repository root:
 
@@ -51,7 +55,7 @@ docker run --privileged --ipc=host --pid=host --network=host -v /etc/environment
 
 ## Performance Results
 
-Image resolution: 1920x1080 unless stated otherwise.
+The tables are the Megatron-Bridge baseline. The default 1920x1080 input geometry corresponds to a 1920x1088 mock patch grid in the native launcher.
 
 ### Dense Models
 
@@ -150,7 +154,7 @@ NNODES=2 RANK=0 MASTER_ADDR=<MASTER_ADDR> MASTER_PORT=<MASTER_PORT> SEQ_LEN=8192
 
 ### MoE Models
 
-**35B-A3B model** (2 nodes, 16 GPUs, MIMO):
+**35B-A3B model** (2 nodes, 16 GPUs):
 
 | Mode | Seq | Imgs | MBS | GA | Avg TFLOP/s/GPU |
 |:---:|:---:|:---:|:---:|:---:|:---:|
@@ -178,20 +182,18 @@ NNODES=2 RANK=0 MASTER_ADDR=<MASTER_ADDR> MASTER_PORT=<MASTER_PORT> SEQ_LEN=8192
 
 > Multi-node runs: launch the same command on each node with the correct `RANK` and the same `MASTER_ADDR`/`MASTER_PORT`.
 > All tuning scripts share the same environment variables. Override them as needed.
-> Logs are written to `$OUTPUT_DIR/<tag>/train_node${RANK}.log`, with the tensorboard directory next to it; each run also writes `meta/run.env` (resolved profile mode, window and launch parameters), `meta/cmd.txt` (the exact command) and `meta/model_structure.json` (module tree and parameter inventory) under the same tag directory.
-> Profiling is one switch: `PROFILE=torch` writes a torch profiler trace and `<tag>/profile/memory_snapshot_node${RANK}.pickle`, while `PROFILE=asys` runs the entrypoint through `capture_report.sh` and saves a model_prof report in `<tag>/profile/` instead. Both tools capture the same window: the CUDA-graph warmup iterations, which run eagerly, so the trace keeps real kernel launches and stays clear of graph capture and replay. `PROFILE_STEPS=<start>-<end>` is 1-based and inclusive over training iterations and defaults to the last eager iteration (`5-5` with the default `CUDA_GRAPH_WARMUP_STEPS=5`): iteration 1 is skipped because it pays the dynamo/inductor compiles plus the runtime compiles (TE RTC grouped GEMM, DeepEP autotune, Triton), whose leftovers can trail into the next iterations, and the graph is captured on the iteration after the last warmup one. The Bridge profiler is fed `--profile-step-start <start>-1`, so a one-iteration window still records one step. Python callstacks are on by default (`PROFILER_CALLSTACK=0` turns them off): the `python_function` events make the trace much larger but are what ties a kernel back to the module that launched it. Profiling is off by default because it perturbs the captured steps; a capture run is kept for inspection, not as a performance measurement. The legacy `ENABLE_PROFILER=1` / `CAPTURE_ASYS=1` still map to `torch` / `asys`, but `PROFILE` wins if both are given. After a `PROFILE=torch` run, rank 0 also writes `torch_profile/kernel_summary.txt`: `tools/prof_kernel_summary.py` streams the trace without loading it into memory and reports launches and time for the RTC grouped GEMM family versus the per-expert cuBLAS fallback, plus the top kernels. A fallback in that file means the CUTLASS/RTC arm was not taken (usually a missing include dir or `NVTE_GG_ALLOW_FP32_ACCUM`), so check it before trusting a grouped-GEMM change.
+> Logs are written to `$OUTPUT_DIR/<tag>/train_node${RANK}.log`. The `meta/` directory contains resolved options and the exact command.
+> `PROFILE=torch` records a torch profiler trace and a memory snapshot. `PROFILE=asys` invokes `internal/capture_report.sh`. `PROFILE_STEPS=<start>-<end>` is one-based and inclusive. It defaults to the last eager warmup iteration, 5 with the default settings. `ENABLE_PROFILER=1` and `CAPTURE_ASYS=1` remain supported.
 
 ## Long-Sequence Extension (Context Parallel)
 
-Context Parallel (CP) splits the sequence across GPUs, extending the total sequence length while keeping the per-GPU sequence length fixed. The related optimizations ship as patches applied to the Megatron-LM submodule (`3rdparty/Megatron-LM`) by `dockers/Dockerfile.Qwen35`.
+Context Parallel (CP) splits the sequence across GPUs, extending the total sequence length while keeping the per-GPU sequence length fixed. The GDN context-parallel implementation ships in the pinned Megatron-LM-for-sail checkout.
 
-**`dockers/patches/qwen35-gdn-chunkwise-cp.patch`** (Megatron-LM side: GDN context-parallel backport + head-pack optimization):
-
-- `ssm/gated_delta_net/gdn.py` (L131): `linear_cp_mode` dispatch — two CP modes are available: chunkwise (sequence sharding + CP-aware linear kernels, no head all-to-all; **recommended, and used by the CP rows refreshed on 2026-11-03**) and headwise (Ulysses-style head all-to-all). At CP=1 the mode has no effect. Exception: 122B-A10B at CP>1 must use headwise — chunkwise deadlocks at the first GDN layer (py-spy: ranks split between `build_cp_context` and MoE allgather, CP all-to-all watchdog on a 8192x3072 qkvzba transfer), so `tune_122b_fsdp.sh` passes `legacy` (mapped to headwise in the VLM entrypoint) for CP>1.
+- `ssm/gated_delta_net/gdn.py` (L131): `linear_cp_mode` dispatch — two CP modes are available: chunkwise (sequence sharding + CP-aware linear kernels, no head all-to-all; **recommended, and used by the CP rows refreshed on 2026-11-03**) and headwise (Ulysses-style head all-to-all). At CP=1 the mode has no effect. Exception: 122B-A10B at CP>1 must use headwise — chunkwise deadlocks at the first GDN layer (py-spy: ranks split between `build_cp_context` and MoE allgather, CP all-to-all watchdog on a 8192x3072 qkvzba transfer), so `tune_122b_fsdp.sh` selects headwise for CP>1.
 - `ssm/gdn_head_pack.py` (L211): vectorized head-pack CUDA kernel — used by the headwise path only. It packs head segments with 16-byte vectorized memory access before the headwise all-to-all, replacing the `index_select` gather with a single unsegmented a2a.
 - `ssm/gated_delta_net/common.py` (L698): falls back to the generic head-perm path when a segment is not 16-byte aligned (e.g. the gate segment of 9B CP8), keeping every configuration usable.
 
-**`dockers/patches/qwen35-gdn-fused-pre-gdr.patch`** (fused pre-GDR kernel, passed by every `tune_*.sh` via `--gdn-fused-pre-gdr`):
+**Fused pre-GDR kernel** (`--gdn-fused-pre-gdr`):
 
 - `fusions/fused_pre_gated_delta_rule.py` (L2571): fuses causal_conv1d + SiLU after the GDN projection, QK l2-norm, and g/beta computation into a small number of triton kernels; the gate output is returned as a strided view without materialization, reducing elementwise kernels and intermediate copies.
 
@@ -334,13 +336,11 @@ ENABLE_CUDA_GRAPH=0 NNODES=2 RANK=0 MASTER_ADDR=<MASTER_ADDR> MASTER_PORT=<MASTE
 
 All dense results above were measured with the full dense optimization set, which the tune scripts apply by default: `FLA_CACHE_MODE=default`, `MEGATRON_SWIGLU_USE_CUDAC=1`, `PYTORCH_ENABLE_PPU_ELEMENTWISE_OPT=1`, `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`, `NVTE_CPU_OFFLOAD_V1=1`, `NVTE_USE_CUTLASS_GROUPED_GEMM=1`, and the PCCL communication knobs (`PCCL_CTA_POLICY`, `PCCL_GRAPH_REGISTER=0`). The fused pre-GDN kernel and the chunkwise CP dispatch are also passed by the scripts, so no command block needs to repeat them.
 
-The 35B-A3B rows additionally run the MoE set: DeepEP flex dispatcher (`--moe-deepep-num-sms 20`, `--enable-deepep-autotune`), `MEGATRON_MOE_TOPK_RECONSTRUCT=triton`, `--enable-grad-overlap` and TE cross-entropy fusion. `ENABLE_EP_OVERLAP=1` turns on the MIMO EP-overlap schedule for the rows that qualify. The PCCL copy engine (`ENABLE_COPY_ENGINE=1`) was measured on these rows and left off: on the 4096/0 row it cost about 5% (5.55 s / 111.7 TFLOP/s with CE versus 5.26 s / 117.9 TFLOP/s without).
+The 35B-A3B rows additionally run the MoE set: DeepEP flex dispatcher (`--moe-deepep-num-sms 20`, `--enable-deepep-autotune`), `MEGATRON_MOE_TOPK_RECONSTRUCT=triton`, `--enable-grad-overlap` and TE cross-entropy fusion. `ENABLE_EP_OVERLAP=1` enables EP overlap for fixed-length text at TP=CP=PP=1. The PCCL copy engine (`ENABLE_COPY_ENGINE=1`) was measured on these rows and left off: on the 4096/0 row it cost about 5% (5.55 s / 111.7 TFLOP/s with CE versus 5.26 s / 117.9 TFLOP/s without).
 
 ## Qwen3.5-122B-A10B (MoE, FSDP)
 
-122B-A10B is trained with FSDP. The MIMO entrypoint rejects it ("FSDP is not yet
-supported for MegatronMIMO models"), so `tune_122b_fsdp.sh` drives the standard
-VLM entrypoint with the `122b_a10b` recipe. The default layout is TP=1, PP=1,
+122B-A10B is trained with FSDP. `tune_122b_fsdp.sh` launches the native multimodal entrypoint with the `122b_a10b` recipe. The default layout is TP=1, PP=1,
 EP=16 and DP=64 over eight nodes; the 8k and CP rows run TP=2 with sequence
 parallelism (`TP=2 ENABLE_SP=1`), which halves DP to 32 and shrinks the per-rank
 activation without changing EP=16. FSDP shards parameters, gradients and
@@ -397,32 +397,30 @@ Graph and fine-grained offload off unless `ENABLE_TE_GRAPH=1` is set.
 
 | File | Description |
 |------|-------------|
-| `train_qwen35_vl_mimo.py` | MegatronMIMO training entrypoint. |
-| `train_qwen35_vl_vlm.py` | Standard VLM training entrypoint. |
-| `tune_common.sh` | Shared launcher sourced by the six `tune_*.sh` scripts: config resolution, common environment and `run_exp`. |
-| `tune_2b.sh` | MFU tuning: Qwen3.5-VL 2B dense (MIMO, 1 node). |
-| `tune_4b.sh` | MFU tuning: Qwen3.5-VL 4B dense (MIMO, 1 node). |
-| `tune_9b.sh` | MFU tuning: Qwen3.5-VL 9B dense (MIMO, 1 node). |
-| `tune_27b.sh` | MFU tuning: Qwen3.5-VL 27B dense (VLM, 2 nodes). |
-| `tune_35b_a3b.sh` | MFU tuning: Qwen3.5-VL 35B-A3B MoE (MIMO, 2 nodes). |
-| `tune_122b_fsdp.sh` | MFU tuning: Qwen3.5-VL 122B-A10B MoE (VLM + FSDP, 8 nodes). |
+| `pretrain_qwen35.py` | Recipe providers for the native multimodal entrypoint. |
+| `internal/common.sh` | Shared launcher for fixed-length tuning. |
+| `tune_2b.sh` | MFU tuning: Qwen3.5-VL 2B dense (1 node). |
+| `tune_4b.sh` | MFU tuning: Qwen3.5-VL 4B dense (1 node). |
+| `tune_9b.sh` | MFU tuning: Qwen3.5-VL 9B dense (1 node). |
+| `tune_27b.sh` | MFU tuning: Qwen3.5-VL 27B dense (2 nodes). |
+| `tune_35b_a3b.sh` | MFU tuning: Qwen3.5-VL 35B-A3B MoE (2 nodes). |
+| `tune_122b_fsdp.sh` | MFU tuning: Qwen3.5-VL 122B-A10B MoE (FSDP, 8 nodes). |
 
 ## Common Options
 
 | Variable | Meaning |
 |----------|---------|
 | `HF_MODEL` | Hugging Face model path or local checkpoint. |
-| `DATASET_ROOT` | Dataset root directory. |
 | `SEQ_LEN` | Sequence length. |
 | `NUM_IMAGES` | Number of images per sample (`0` for text-only). |
 | `IMAGE_SIZE_W` / `IMAGE_SIZE_H` | Image resolution. |
 | `MBS` / `GA` | Micro-batch size and gradient accumulation. |
-| `BEST_LANG` / `BEST_IMG` | MIMO parallelism spec for language and image components. |
+| `BEST_LANG` / `BEST_IMG` | Legacy language and image layout options. |
 | `TP` / `CP` / `EP` | Tensor / context / expert parallel size (`tune_27b.sh`, `tune_122b_fsdp.sh`). |
 | `RECOMPUTE_MODE` | Activation recompute policy for `tune_122b_fsdp.sh`: `full`, `selective` or `none`. Defaults to `full` at `SEQ_LEN>=8192` and `none` below (8k at `none` OOMs the first forward); an explicit value always wins. |
 | `EXTRA_ARGS` | Additional entrypoint flags appended to the training command. The 2B/4B/9B/27B/35B-A3B scripts already pass `--linear-cp-mode chunkwise --gdn-fused-pre-gdr`, so this is only needed for extra overrides. |
-| `ENABLE_CUDA_GRAPH` | CUDA Graph toggle, `1` by default; set `0` for CP>1 chunkwise runs (the `†` configurations). |
-| `ENABLE_EP_OVERLAP` | MIMO EP-overlap schedule (`tune_35b_a3b.sh`), `0` by default. Requires pure text, language TP=CP=PP=1 and the DeepEP dispatcher (`‡` rows). |
+| `ENABLE_CUDA_GRAPH` | CUDA Graph toggle; set `0` for CP>1 chunkwise runs (the `†` configurations). |
+| `ENABLE_EP_OVERLAP` | Native EP-overlap schedule (`tune_35b_a3b.sh`), `0` by default. Requires pure text, language TP=CP=PP=1 and the DeepEP dispatcher (`‡` rows). |
 | `FLA_CACHE_MODE` | FLA kernel cache mode, defaults to `default`. |
 | `MEGATRON_SWIGLU_USE_CUDAC` | SwiGLU CUDA-C kernel toggle, defaults to `1`. |
 | `ENABLE_COPY_ENGINE` | PCCL copy-engine mode; `0` (default) sets `PCCL_CTA_POLICY=0x1`, `1` sets `PCCL_CTA_POLICY=2` and enables the CE reduce-scatter. The 35B-A3B rows above run with it off. |

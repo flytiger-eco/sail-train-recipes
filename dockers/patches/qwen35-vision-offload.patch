@@ -1,0 +1,42 @@
+diff --git a/examples/multimodal_dev/arguments.py b/examples/multimodal_dev/arguments.py
+--- a/examples/multimodal_dev/arguments.py
++++ b/examples/multimodal_dev/arguments.py
+@@ -61,6 +61,12 @@ def add_multimodal_args(parser):
+             "Useful for proxy perf runs."
+         ),
+     )
++    group.add_argument(
++        "--vision-offload-num-layers",
++        type=int,
++        default=0,
++        help="Number of vision layers whose activations are offloaded to CPU.",
++    )
+     group.add_argument(
+         "--hf-processor-path",
+         type=str,
+diff --git a/examples/multimodal_dev/pretrain_multimodal.py b/examples/multimodal_dev/pretrain_multimodal.py
+--- a/examples/multimodal_dev/pretrain_multimodal.py
++++ b/examples/multimodal_dev/pretrain_multimodal.py
+@@ -91,6 +91,22 @@ def model_provider(pre_process: bool = True, post_process: bool = True, **kwargs)
+     vision_config.fp16 = language_config.fp16
+     vision_config.apply_rope_fusion = language_config.apply_rope_fusion
+ 
++    offload_layers = getattr(args, "vision_offload_num_layers", 0)
++    if offload_layers and not getattr(args, "disable_vision_encoder", False):
++        if not 0 < offload_layers <= vision_config.num_layers:
++            raise ValueError(
++                "--vision-offload-num-layers must not exceed the vision backbone depth"
++            )
++        if offload_layers == vision_config.num_layers:
++            if os.environ.get("NVTE_CPU_OFFLOAD_V1") != "1":
++                raise ValueError("Offloading every vision layer requires NVTE_CPU_OFFLOAD_V1=1")
++        if getattr(args, "recompute_vision", False):
++            raise ValueError("Vision activation offload is incompatible with --recompute-vision")
++        vision_config.cpu_offloading = True
++        vision_config.cpu_offloading_num_layers = offload_layers
++        vision_config.cpu_offloading_activations = True
++        vision_config.cpu_offloading_weights = False
++
+     if getattr(args, "recompute_vision", False):
+         vision_config.recompute_granularity = "full"
+         vision_config.recompute_method = "uniform"
