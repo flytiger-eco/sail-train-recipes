@@ -48,7 +48,7 @@ class RecipeQwen35VLModel(Qwen35VLModel):
         return RecipeVisionEncoder(**kwargs)
 
     def _run_vision_encoder(self, pixel_values, image_grid_thw):
-        if pixel_values.numel() == 0:
+        if pixel_values is None or pixel_values.numel() == 0:
             return None
         if self.enable_vision_cp:
             return encode_vision_over_cp(
