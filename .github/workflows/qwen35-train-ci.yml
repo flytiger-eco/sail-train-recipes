@@ -276,6 +276,33 @@ jobs:
             num_images: 2
             nodes: 2
             timeout: 90
+          # MegaMoE (te_ppu_rtc) rows. The kernel rejects EP/dispatch overlap, so
+          # 35b-4k-text needs an overlap-free twin to keep the A/B to one switch.
+          - cell: 35b-4k-text-noep
+            tune: 35b_a3b
+            hf_dir: Qwen3.5-35B-A3B
+            seq_len: 4096
+            num_images: 0
+            enable_ep_overlap: 0
+            nodes: 2
+            timeout: 90
+          - cell: 35b-4k-text-megamoe
+            tune: 35b_a3b
+            hf_dir: Qwen3.5-35B-A3B
+            seq_len: 4096
+            num_images: 0
+            enable_ep_overlap: 0
+            enable_megamoe: 1
+            nodes: 2
+            timeout: 90
+          - cell: 35b-4k-2img-megamoe
+            tune: 35b_a3b
+            hf_dir: Qwen3.5-35B-A3B
+            seq_len: 4096
+            num_images: 2
+            enable_megamoe: 1
+            nodes: 2
+            timeout: 90
           - cell: 35b-8k-text
             tune: 35b_a3b
             hf_dir: Qwen3.5-35B-A3B
