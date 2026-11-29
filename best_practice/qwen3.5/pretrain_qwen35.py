@@ -67,6 +67,7 @@ def main():
         return
 
     import torch
+    from qwen35_recipe.profiling import build_profiling_callbacks
 
     from examples.multimodal_dev.forward_step import (
         forward_step,
@@ -104,6 +105,7 @@ def main():
         ModelType.encoder_or_decoder,
         partial(forward_step, get_batch_fn=batch_provider),
         model_provider=partial(native.model_provider, model_registry=registry),
+        callbacks=build_profiling_callbacks(),
     )
     if torch.distributed.is_initialized():
         torch.cuda.synchronize()
