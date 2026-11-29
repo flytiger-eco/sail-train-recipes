@@ -22,10 +22,18 @@ from .vision_options import configure_vision_offload, encode_vision_over_cp
 class RecipeQwen35VLModel(Qwen35VLModel):
     """Add recipe vision parallelism and a text-only schedule to the native model."""
 
-    def __init__(self, *args, enable_vision_cp=False, disable_vision_encoder=False, **kwargs):
+    def __init__(
+        self,
+        *args,
+        language_config,
+        enable_vision_cp=False,
+        disable_vision_encoder=False,
+        **kwargs
+    ):
         self.enable_vision_cp = enable_vision_cp
         self.disable_vision_encoder = disable_vision_encoder
-        super().__init__(*args, **kwargs)
+        self.deterministic_mode = language_config.deterministic_mode
+        super().__init__(*args, language_config=language_config, **kwargs)
 
     @property
     def decoder(self):
@@ -35,6 +43,8 @@ class RecipeQwen35VLModel(Qwen35VLModel):
     def _build_vision_encoder(self, **kwargs):
         if self.disable_vision_encoder:
             return None
+        if self.deterministic_mode:
+            return super()._build_vision_encoder(**kwargs)
         return RecipeVisionEncoder(**kwargs)
 
     def _run_vision_encoder(self, pixel_values, image_grid_thw):
@@ -92,9 +102,12 @@ def build_recipe_model(args, language_config, vision_config, **kwargs):
     """Select the optional vision and Hybrid stack policies for this run."""
     offload_layers = getattr(args, "vision_offload_num_layers", 0)
     disable_vision = getattr(args, "disable_vision_encoder", False)
-    if offload_layers and not disable_vision:
+    deterministic = language_config.deterministic_mode
+    if offload_layers and not disable_vision and not deterministic:
         configure_vision_offload(
-            vision_config, offload_layers, recompute_vision=getattr(args, "recompute_vision", False)
+            vision_config,
+            offload_layers,
+            recompute_vision=getattr(args, "recompute_vision", False),
         )
 
     hybrid_stack_spec = native_stack_spec
@@ -121,8 +134,8 @@ def build_recipe_model(args, language_config, vision_config, **kwargs):
         vision_config,
         model_cls=partial(
             RecipeQwen35VLModel,
-            vision_spec=get_recipe_vision_spec(),
-            enable_vision_cp=getattr(args, "enable_vision_cp", False),
+            vision_spec=None if deterministic else get_recipe_vision_spec(),
+            enable_vision_cp=not deterministic and getattr(args, "enable_vision_cp", False),
             disable_vision_encoder=disable_vision,
         ),
         stack_spec=hybrid_stack_spec,

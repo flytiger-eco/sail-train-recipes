@@ -17,6 +17,7 @@ def _concat_recipe_pixels(tensors):
 
     if (
         os.getenv("MEGATRON_SKIP_SINGLETON_PIXEL_CAT") == "1"
+        and not torch.are_deterministic_algorithms_enabled()
         and len(tensors) == 1
         and tensors[0].is_contiguous()
     ):
@@ -24,7 +25,7 @@ def _concat_recipe_pixels(tensors):
     return torch.concat(tensors)
 
 
-def _model_registry():
+def _model_registry(deterministic_mode=False):
     from qwen35_recipe.data import train_valid_test_datasets_provider
     from qwen35_recipe.model import build_recipe_model
     from qwen35_recipe.vision import get_recipe_vision_config
@@ -37,7 +38,9 @@ def _model_registry():
         "qwen35_vl": {
             **native,
             "model_factory_fn": build_recipe_model,
-            "vision_config_fn": get_recipe_vision_config,
+            "vision_config_fn": (
+                native["vision_config_fn"] if deterministic_mode else get_recipe_vision_config
+            ),
             "dataset_providers": {
                 **native["dataset_providers"],
                 "mock": train_valid_test_datasets_provider,
@@ -63,6 +66,10 @@ def main():
 
     if "model_registry" not in signature(native.model_provider).parameters:
         # Existing images include the older recipe implementation in the native entry point.
+        if "--deterministic-mode" in sys.argv:
+            raise RuntimeError(
+                "Qwen3.5 recipe deterministic mode requires an updated MCore image."
+            )
         runpy.run_path(native.__file__, run_name="__main__")
         return
 
@@ -81,7 +88,14 @@ def main():
     from megatron.training.global_vars import set_run_config
     from megatron.training.utils import start_memory_history_recording
 
-    args = parse_and_validate_args(extra_args_provider=_add_recipe_args, args_defaults={})
+    parse_options = {"extra_args_provider": _add_recipe_args}
+    if "args_policy" in signature(parse_and_validate_args).parameters:
+        from qwen35_recipe.determinism import apply_recipe_determinism
+
+        parse_options["args_policy"] = apply_recipe_determinism
+    elif "--deterministic-mode" in sys.argv:
+        raise RuntimeError("Qwen3.5 recipe deterministic mode requires an updated MCore image.")
+    args = parse_and_validate_args(**parse_options)
     if args.pipeline_model_parallel_size > 1 and not args.use_packed_sequence:
         alignment = seqlen_alignment_factor(
             args.tensor_model_parallel_size, args.context_parallel_size, args.sequence_parallel
@@ -92,7 +106,7 @@ def main():
                 "for fixed-length pipeline parallelism."
             )
 
-    registry = _model_registry()
+    registry = _model_registry(args.deterministic_mode)
     datasets_provider = partial(native.datasets_provider, model_registry=registry)
     datasets_provider.is_distributed = True
     batch_provider = partial(get_batch, concat_pixel_values=_concat_recipe_pixels)
