@@ -2,7 +2,8 @@
 #
 # Shared launcher for the Megatron-LM-for-sail Qwen3.5-VL recipes.
 #
-# Drives the native Megatron-LM-for-sail entry point. The model description lives in
+# Drives the Qwen3.5 recipe entry point and Megatron-LM-for-sail's native
+# training loop. The model description lives in
 # qwen_model_template.sh, the parallel layout in parallel_template.sh and the
 # training loop in training_template.sh; this file keeps the environment,
 # validation wiring, command assembly and artifact handling.
@@ -64,7 +65,7 @@ case "${SCRIPT:-}" in
     ""|train_qwen35_vl_mimo.py|./train_qwen35_vl_mimo.py|train_qwen35_vl_vlm.py|./train_qwen35_vl_vlm.py) ;;
     *) ENTRYPOINT="${ENTRYPOINT:-$SCRIPT}" ;;
 esac
-ENTRYPOINT="${ENTRYPOINT:-${MEGATRON_LM_PATH}/examples/multimodal_dev/pretrain_multimodal.py}"
+ENTRYPOINT="${ENTRYPOINT:-${_HERE}/../pretrain_qwen35.py}"
 
 # ─── Profiling window (one-based, inclusive) ────────────────────────────────
 ENABLE_PROFILER="${ENABLE_PROFILER:-0}"

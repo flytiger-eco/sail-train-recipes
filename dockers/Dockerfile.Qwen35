@@ -1,5 +1,5 @@
 # PPU M890 image for the Qwen3.5-VL recipes in best_practice/qwen3.5.
-# The launcher runs the native Megatron-LM-for-sail entry point.
+# The recipe launcher uses the native Megatron-LM-for-sail training loop.
 #
 # Build (add --build-arg GIT_PROXY=... if GitHub is not directly reachable):
 #   docker build -f dockers/Dockerfile.Qwen35 -t ppu-qwen35:M890 .
@@ -38,7 +38,9 @@ WORKDIR /workspace/Megatron-LM-for-sail
 # Recipes are validated against this dev commit; override MEGATRON_REF to move.
 ARG MEGATRON_REF=6ee761e1fe2be1f6058f0612ce7e22c19d9839ff
 
-# The following patches keep the launcher flags and optimizations in sync.
+# The default pin still uses the compatibility patches. A revision with
+# native recipe interfaces can be evaluated with QWEN35_LEGACY_PATCHES=0.
+ARG QWEN35_LEGACY_PATCHES=1
 COPY dockers/patches/qwen35-multimodal.patch /tmp/qwen35-multimodal.patch
 COPY dockers/patches/qwen35-dense-swiglu.patch /tmp/qwen35-dense-swiglu.patch
 COPY dockers/patches/qwen35-fla-ce.patch /tmp/qwen35-fla-ce.patch
@@ -47,15 +49,20 @@ COPY dockers/patches/qwen35-vision-offload.patch /tmp/qwen35-vision-offload.patc
 COPY dockers/patches/qwen35-ep-overlap.patch /tmp/qwen35-ep-overlap.patch
 COPY dockers/patches/qwen35-deepep-autotune.patch /tmp/qwen35-deepep-autotune.patch
 RUN git checkout "$MEGATRON_REF" \
-    && git apply /tmp/qwen35-multimodal.patch \
-    && git apply /tmp/qwen35-dense-swiglu.patch \
-    && git apply /tmp/qwen35-fla-ce.patch \
-    && git apply /tmp/qwen35-dense-vision.patch \
-    && git apply /tmp/qwen35-vision-offload.patch \
-    && git apply /tmp/qwen35-ep-overlap.patch \
-    && git apply /tmp/qwen35-deepep-autotune.patch \
-    && rm /tmp/qwen35-*.patch \
-    && grep -q -- '--vision-offload-num-layers' examples/multimodal_dev/arguments.py
+    && case "$QWEN35_LEGACY_PATCHES" in \
+        1) \
+            git apply /tmp/qwen35-multimodal.patch \
+            && git apply /tmp/qwen35-dense-swiglu.patch \
+            && git apply /tmp/qwen35-fla-ce.patch \
+            && git apply /tmp/qwen35-dense-vision.patch \
+            && git apply /tmp/qwen35-vision-offload.patch \
+            && git apply /tmp/qwen35-ep-overlap.patch \
+            && git apply /tmp/qwen35-deepep-autotune.patch \
+            ;; \
+        0) ;; \
+        *) echo "QWEN35_LEGACY_PATCHES must be 0 or 1" >&2; exit 2 ;; \
+    esac \
+    && rm /tmp/qwen35-*.patch
 
 # torch comes from the base image, so install the runtime deps explicitly and
 # the checkout with --no-deps. pyarrow is pinned for numpy 1.26.
@@ -138,8 +145,16 @@ RUN SITE=$(python -c 'import site; print(site.getsitepackages()[0])') \
     && python -c "import importlib.metadata as m, flash_attn_interface as f; from packaging.version import Version; v = m.version('flash_attn_3'); assert Version(v).major == 3, v; assert hasattr(f, 'flash_attn_varlen_func'); print('flash_attn_3', v, 'ok')" \
     && python -c "from transformer_engine.pytorch.attention.dot_product_attention.utils import FlashAttentionUtils as F; assert F.v3_is_installed and F.fa3_version.major == 3, (F.v3_is_installed, F.fa3_version); print('te selects flash-attn', F.fa3_version)"
 
-# The patched native stack must import without Megatron-Bridge.
+# Verify the installed native stack and the active recipe CLI.
 RUN python -c "import megatron, megatron.core, transformer_engine, fla, causal_conv1d, flash_attn_interface; print('megatron stack import ok')" \
     && python -c "import importlib.util as u; assert u.find_spec('megatron.bridge') is None, 'Megatron-Bridge must not be installed in this image'; print('megatron-bridge absent')"
+
+COPY best_practice/qwen3.5/pretrain_qwen35.py /tmp/qwen35-cli/pretrain_qwen35.py
+COPY best_practice/qwen3.5/qwen35_recipe/ /tmp/qwen35-cli/qwen35_recipe/
+RUN python /tmp/qwen35-cli/pretrain_qwen35.py --help > /tmp/qwen35-cli/help.txt \
+    && grep -q -- '--image-size-w' /tmp/qwen35-cli/help.txt \
+    && grep -q -- '--enable-vision-cp' /tmp/qwen35-cli/help.txt \
+    && grep -q -- '--vision-offload-num-layers' /tmp/qwen35-cli/help.txt \
+    && rm -rf /tmp/qwen35-cli
 
 CMD ["/bin/bash"]
