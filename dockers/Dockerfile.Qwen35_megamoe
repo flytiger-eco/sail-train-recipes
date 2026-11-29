@@ -1,0 +1,54 @@
+# MegaMoE stack: Megatron-Bridge main on MCore-for-sail (megakernel) + TE with mega_moe.
+#
+# Build from the repository root:
+#   docker build -f dockers/Dockerfile.Qwen35_megamoe -t ppu-qwen35:megamoe-<date> .
+#
+# The base image already carries the PPU stack used by the CI cells:
+#   - megatron-core 0.21.0+<sha> editable from /workspace/Megatron-LM-for-sail
+#     (moe/megakernel + moe_megakernel_backend)
+#   - transformer_engine 2.18.0+a11ff3c with transformer_engine.pytorch.mega_moe
+# This image adds Megatron-Bridge main on top and upgrades transformers to the range
+# bridge requires. bridge is used from PYTHONPATH, never installed (bridge pins its own
+# MCore submodule, which must not shadow the megakernel build).
+ARG BRIDGE_REPO=https://github.com/NVIDIA-NeMo/Megatron-Bridge.git
+ARG BRIDGE_SHA=6d8acf0
+
+FROM ppu-qwen35:dev-66f2973 AS resiliency
+# 0.7.0 is the build that ships the inprocess package; the PyPI mirror version is older.
+
+FROM ppu-qwen35:integrated-31c1fc91ce31
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple/ \
+    PYTHONPATH=/opt/Megatron-Bridge/src
+
+ARG BRIDGE_REPO
+ARG BRIDGE_SHA
+
+RUN git clone "$BRIDGE_REPO" /opt/Megatron-Bridge \
+    && git -C /opt/Megatron-Bridge checkout "$BRIDGE_SHA" \
+    && rm -rf /opt/Megatron-Bridge/.git /opt/Megatron-Bridge/3rdparty
+
+# Sail additions that bridge main does not carry (from qwen35.patch):
+# data/vlm_datasets (mock perf provider) and a lazy recipes/__init__ so the entry
+# does not pull every model recipe and its optional deps.
+COPY dockers/bridge_main_overlay/ /opt/Megatron-Bridge/
+
+COPY --from=resiliency /usr/local/lib/python3.12/site-packages/nvidia_resiliency_ext \
+     /usr/local/lib/python3.12/site-packages/nvidia_resiliency_ext
+
+RUN python3 -m pip install \
+        "transformers>=5.21.1,<5.24" nvidia-modelopt datasets accelerate diffusers einops \
+        omegaconf tensorboard wandb "hydra-core>=1.3.4,<1.4" mistral-common qwen-vl-utils \
+        timm open-clip-torch mlflow comet-ml flash-linear-attention \
+ && cd /workspace \
+ && python3 -c "import megatron.bridge; \
+from megatron.bridge.training.pretrain_megatron_mimo import pretrain_megatron_mimo; \
+import transformer_engine.pytorch.mega_moe as m; \
+from megatron.core.transformer.transformer_config import TransformerConfig; \
+assert 'moe_megakernel_backend' in TransformerConfig.__dataclass_fields__; \
+assert callable(m.bf16_mega_moe); print('megamoe image ok')"
