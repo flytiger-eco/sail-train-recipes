@@ -56,39 +56,23 @@ CUDA_GRAPH_MODULES="${CUDA_GRAPH_MODULES-}"
 USE_FSDP_DEFAULT=1
 MTP_NUM_LAYERS="${MTP_NUM_LAYERS:-1}"
 
-# GDN CP strategy. Chunkwise deadlocks on this model at CP>1 (py-spy: ranks
-# split between build_cp_context and the MoE allgather), so CP>1 uses headwise.
-if [[ "$CP" == "1" ]]; then
-    LINEAR_CP_MODE="${LINEAR_CP_MODE:-chunkwise}"
-else
-    LINEAR_CP_MODE="${LINEAR_CP_MODE:-headwise}"
-fi
-
-# CP>1 cannot use the DeepEP flex dispatcher yet (its static NVL buffer overflows
-# at 122B cp2/16k); the allgather dispatcher only needs allgather/reduce-scatter
-# on the expert group. Those cells only have to complete, not win on throughput.
-deepep_autotune_args=()
-if [[ "$CP" == "1" ]]; then
-    DISPATCHER="${DISPATCHER:-${MOE_DISPATCHER_TYPE:-flex}}"
-    MOE_DISPATCHER_BACKEND="${MOE_DISPATCHER_BACKEND:-deepep}"
-    FORCE_LOAD_BALANCING="${FORCE_LOAD_BALANCING:-1}"
-    if [[ "${ENABLE_DEEPEP_AUTOTUNE:-0}" == 1 && "$DISPATCHER" == flex &&
-          "$MOE_DISPATCHER_BACKEND" == deepep ]]; then
-        deepep_autotune_args+=( --enable-deepep-autotune )
+# Resolve these defaults after the common launcher has applied BEST_LANG.
+apply_recipe_parallel_defaults() {
+    if [[ "$CP" == "1" ]]; then
+        LINEAR_CP_MODE="${LINEAR_CP_MODE:-chunkwise}"
+        DISPATCHER="${DISPATCHER:-${MOE_DISPATCHER_TYPE:-flex}}"
+        MOE_DISPATCHER_BACKEND="${MOE_DISPATCHER_BACKEND:-deepep}"
+        FORCE_LOAD_BALANCING="${FORCE_LOAD_BALANCING:-1}"
+        ENABLE_GRAD_OVERLAP="${ENABLE_GRAD_OVERLAP:-${ENABLE_GRAD_OVERLAP_DEFAULT:-0}}"
+        DEEPEP_NUM_MAX_ICN_PEERS="${DEEPEP_NUM_MAX_ICN_PEERS:-$EP}"
+    else
+        # Headwise avoids a GDN deadlock. All-to-all avoids the DeepEP buffer
+        # limit and the fabric peer map that only covers CP=1.
+        LINEAR_CP_MODE="${LINEAR_CP_MODE:-headwise}"
+        DISPATCHER="${DISPATCHER:-${MOE_DISPATCHER_TYPE:-alltoall}}"
+        DEEPEP_NUM_MAX_ICN_PEERS="${DEEPEP_NUM_MAX_ICN_PEERS:-1}"
     fi
-else
-    DISPATCHER="${DISPATCHER:-${MOE_DISPATCHER_TYPE:-alltoall}}"
-    FORCE_LOAD_BALANCING="${FORCE_LOAD_BALANCING:-0}"
-fi
-
-# DeepEP only takes the fabric path when this equals the EP group size and the
-# group spans more ranks than one node. CP>1 stays on the RDMA path: the fabric
-# peer mapping does not cover the CP rank layout yet.
-if [[ "$CP" == "1" ]]; then
-    DEEPEP_NUM_MAX_ICN_PEERS="${DEEPEP_NUM_MAX_ICN_PEERS:-$EP}"
-else
-    DEEPEP_NUM_MAX_ICN_PEERS="${DEEPEP_NUM_MAX_ICN_PEERS:-1}"
-fi
+}
 
 # Recompute follows SEQ_LEN (full at 8192 and above, off below); an explicit
 # RECOMPUTE always wins.
@@ -102,6 +86,12 @@ fi
 
 source "$(dirname "${BASH_SOURCE[0]}")/internal/common.sh"
 apply_megatron_env
+
+deepep_autotune_args=()
+if (( CP == 1 )) && [[ "${ENABLE_DEEPEP_AUTOTUNE:-${ENABLE_DEEPEP_AUTOTUNE_DEFAULT:-0}}" == 1 &&
+                       "$DISPATCHER" == flex && "$MOE_DISPATCHER_BACKEND" == deepep ]]; then
+    deepep_autotune_args=( --enable-deepep-autotune )
+fi
 
 legacy_graph_args=()
 if [[ "${ENABLE_TE_GRAPH:-0}" == 1 && -n "$CUDA_GRAPH_MODULES" ]]; then

@@ -203,7 +203,9 @@ qwen_model_args() {
         fi
         # Perf / mock-data only: forces uniform routing and freezes
         # data-dependent routing, so never enable it for a real finetune.
-        (( FORCE_LOAD_BALANCING == 1 )) && moe_args+=( --moe-router-force-load-balancing )
+        if [[ "$DATASET_PROVIDER" == mock ]] && (( FORCE_LOAD_BALANCING == 1 )); then
+            moe_args+=( --moe-router-force-load-balancing )
+        fi
     fi
 
     # HybridModel orders each historical GPT block as two layers: the attention

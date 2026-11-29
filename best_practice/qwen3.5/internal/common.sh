@@ -149,11 +149,6 @@ ENABLE_VISION_CP="${ENABLE_VISION_CP:-0}"
 DISABLE_VISION_ENCODER_OVERRIDE="${DISABLE_VISION_ENCODER:-0}"
 USE_PACKED_SEQUENCE="${USE_PACKED_SEQUENCE:-0}"
 CALCULATE_PER_TOKEN_LOSS_DEFAULT=1
-DISPATCHER="${DISPATCHER:-alltoall}"
-# GDN context-parallel strategy; inert at CP=1. Chunkwise is the default;
-# 122B-A10B overrides it to headwise at CP>1 (its chunkwise path deadlocks at
-# the first GDN layer).
-LINEAR_CP_MODE="${LINEAR_CP_MODE:-chunkwise}"
 CP_PARTITION_MODE="${CP_PARTITION_MODE:-}"
 CUDA_GRAPH_MODULES="${CUDA_GRAPH_MODULES:-}"
 if [[ "${ENABLE_CUDA_GRAPH:-1}" == "0" ]]; then
@@ -165,7 +160,6 @@ PP="${PP:-1}"
 CP="${CP:-1}"
 ETP="${ETP:-1}"
 MTP_NUM_LAYERS="${MTP_NUM_LAYERS:-0}"
-FORCE_LOAD_BALANCING="${FORCE_LOAD_BALANCING:-0}"
 RECOMPUTE="${RECOMPUTE:-0}"
 RECOMPUTE_MODE="${RECOMPUTE_MODE:-}"
 RECOMPUTE_VISION="${RECOMPUTE_VISION:-0}"
@@ -191,6 +185,12 @@ source "${_HERE}/training_template.sh"
 if [[ -n "${BEST_LANG:-}" ]]; then
     apply_legacy_component language "$BEST_LANG" || exit $?
 fi
+if declare -F apply_recipe_parallel_defaults >/dev/null; then
+    apply_recipe_parallel_defaults
+fi
+DISPATCHER="${DISPATCHER:-alltoall}"
+LINEAR_CP_MODE="${LINEAR_CP_MODE:-chunkwise}"
+FORCE_LOAD_BALANCING="${FORCE_LOAD_BALANCING:-0}"
 if [[ -n "${BEST_IMG:-}" ]]; then
     apply_legacy_component images "$BEST_IMG" || exit $?
 fi
