@@ -1,0 +1,412 @@
+diff --git a/examples/multimodal_dev/forward_step.py b/examples/multimodal_dev/forward_step.py
+index 383d31b..ce4d53c 100644
+--- a/examples/multimodal_dev/forward_step.py
++++ b/examples/multimodal_dev/forward_step.py
+@@ -482,7 +482,7 @@ def record_vision_model_flops(args, model, batch):
+     )
+ 
+ 
+-def forward_step(data_iterator, model):
++def forward_step(data_iterator, model, return_schedule_plan=False):
+     """Forward step for multimodal_dev training."""
+     vp_stage = get_attr_wrapped_model(model, "vp_stage")
+     batch = get_batch(data_iterator, vp_stage=vp_stage)
+@@ -503,7 +503,7 @@ def forward_step(data_iterator, model):
+         pixel_values = pixel_values.bfloat16()
+ 
+     # We don't provide position_ids, now. Let model handle it itself.
+-    output_tensor = model(
++    model_inputs = dict(
+         input_ids=batch["input_ids"],
+         position_ids=batch.get("position_ids"),
+         attention_mask=batch.get("attention_mask", None),
+@@ -514,6 +514,10 @@ def forward_step(data_iterator, model):
+         image_grid_thw=batch.get("image_grid_thw", None),
+         packed_seq_params=batch.get("packed_seq_params", None),
+     )
++    if return_schedule_plan:
++        output = model.build_schedule_plan(**model_inputs)
++    else:
++        output = model(**model_inputs)
+ 
+     loss_mask = batch.get("loss_mask", None)
+     if loss_mask is None:
+@@ -530,4 +534,4 @@ def forward_step(data_iterator, model):
+             loss_mask, batch.get("packed_seq_params", None)
+         )
+ 
+-    return output_tensor, partial(loss_func, loss_mask)
++    return output, partial(loss_func, loss_mask)
+diff --git a/examples/multimodal_dev/models/qwen35_vl/model.py b/examples/multimodal_dev/models/qwen35_vl/model.py
+index 97d2563..20ca6f5 100644
+--- a/examples/multimodal_dev/models/qwen35_vl/model.py
++++ b/examples/multimodal_dev/models/qwen35_vl/model.py
+@@ -132,6 +132,34 @@ class Qwen35VLModel(MultimodalModel):
+             spatial_merge_size=spatial_merge_size,
+         )
+ 
++    def build_schedule_plan(
++        self,
++        input_ids: Tensor,
++        position_ids: Optional[Tensor],
++        attention_mask: Optional[Tensor],
++        labels: Optional[Tensor],
++        loss_mask: Optional[Tensor] = None,
++        padding_mask: Optional[Tensor] = None,
++        pixel_values: Optional[Tensor] = None,
++        image_grid_thw: Optional[Tensor] = None,
++        packed_seq_params=None,
++    ):
++        """Build the Hybrid plan for a fixed-length text-only microbatch."""
++        if (
++            self.vision_model is not None
++            or (pixel_values is not None and pixel_values.numel() > 0)
++            or (image_grid_thw is not None and image_grid_thw.numel() > 0)
++            or packed_seq_params is not None
++        ):
++            raise ValueError("Qwen3.5 EP overlap requires fixed-length text-only batches")
++        if labels is None:
++            raise ValueError("Qwen3.5 EP overlap requires training labels")
++        if position_ids is None:
++            position_ids = self.compute_position_ids(input_ids, image_grid_thw=image_grid_thw)
++        return self.language_model.build_schedule_plan(
++            input_ids, position_ids, attention_mask, labels, loss_mask, padding_mask
++        )
++
+     def compute_position_ids(
+         self,
+         input_ids: Tensor,
+diff --git a/megatron/core/models/hybrid/hybrid_block.py b/megatron/core/models/hybrid/hybrid_block.py
+index 63a2faf..d8c5ad4 100644
+--- a/megatron/core/models/hybrid/hybrid_block.py
++++ b/megatron/core/models/hybrid/hybrid_block.py
+@@ -1252,15 +1252,7 @@ class HybridStack(MegatronModule):
+                 hidden_states = attn_res_state.exit_pack(hidden_states)
+                 nvtx_range_pop(msg="attn_res.pack_payload")
+ 
+-        # Final layer norm.
+-        if self.post_process and self.post_layer_norm:
+-            hidden_states = self.final_norm(hidden_states)
+-
+-        # Ensure that the tensor passed between pipeline parallel stages is
+-        # viewless. See related notes in TransformerBlock and TransformerLayer
+-        hidden_states = make_viewless_tensor(
+-            inp=hidden_states, requires_grad=hidden_states.requires_grad, keep_graph=True
+-        )
++        hidden_states = self.postprocess_for_layer_schedule(hidden_states)
+ 
+         if not self.pre_process and not self.post_process and len(self.layers) == 0:
+             # The schedule may pseudo-deallocate our output after sending it. An
+@@ -1274,6 +1266,18 @@ class HybridStack(MegatronModule):
+             return hidden_states, mtp_attn_res_sources
+         return hidden_states
+ 
++    def postprocess_for_layer_schedule(self, hidden_states, *, return_mhc_multistream=False):
++        """Apply the shared decoder output boundary for eager and scheduled layers."""
++        if self.post_process and self.post_layer_norm:
++            hidden_states = self.final_norm(hidden_states)
++        hidden_states = make_viewless_tensor(
++            inp=hidden_states, requires_grad=hidden_states.requires_grad, keep_graph=True
++        )
++        if return_mhc_multistream:
++            # The Hybrid schedule only supports the single-stream decoder path.
++            return hidden_states, None
++        return hidden_states
++
+     def sharded_state_dict(
+         self,
+         prefix: str = '',
+diff --git a/megatron/core/models/hybrid/hybrid_model.py b/megatron/core/models/hybrid/hybrid_model.py
+index bf559f0..e791935 100644
+--- a/megatron/core/models/hybrid/hybrid_model.py
++++ b/megatron/core/models/hybrid/hybrid_model.py
+@@ -30,7 +30,7 @@ from megatron.core.quantization.utils import get_quant_config_or_none
+ from megatron.core.tensor_observation import observe_tensor
+ from megatron.core.tensor_parallel import gather_from_sequence_parallel_region
+ from megatron.core.transformer import TransformerConfig
+-from megatron.core.transformer.enums import InferenceCudaGraphScope, ModelType
++from megatron.core.transformer.enums import CudaGraphModule, InferenceCudaGraphScope, ModelType
+ from megatron.core.transformer.linear_cross_entropy import LinearCrossEntropyModule
+ from megatron.core.transformer.module import GraphableMegatronModule
+ from megatron.core.transformer.moe.paged_stash import paged_stash_init_chunk_handler
+@@ -740,6 +740,121 @@ class HybridModel(LanguageModule, GraphableMegatronModule):
+ 
+             self.cudagraph_manager = CudaGraphManager(config)
+ 
++    def build_schedule_plan(
++        self,
++        input_ids: Tensor,
++        position_ids: Tensor,
++        attention_mask: Optional[Tensor],
++        labels: Tensor,
++        loss_mask: Optional[Tensor] = None,
++        padding_mask: Optional[Tensor] = None,
++    ):
++        """Build a combined 1F1B plan for fixed-length, single-stage training."""
++        config = self.config
++        if (
++            not self.training
++            or not self.pre_process
++            or not self.post_process
++            or config.tensor_model_parallel_size != 1
++            or config.context_parallel_size != 1
++            or config.pipeline_model_parallel_size != 1
++        ):
++            raise ValueError("Hybrid EP overlap requires training with TP=CP=PP=1")
++
++        supported_graph_modules = {
++            CudaGraphModule.attn,
++            CudaGraphModule.moe_router,
++            CudaGraphModule.moe_preprocess,
++        }
++        graph_supported = config.cuda_graph_impl == "none" or (
++            config.cuda_graph_impl == "transformer_engine"
++            and bool(config.cuda_graph_modules)
++            and set(config.cuda_graph_modules) <= supported_graph_modules
++        )
++        unsupported = {
++            "MTP": config.mtp_num_layers,
++            "CUDA Graph outside attention and MoE preprocessing": not graph_supported,
++            "recompute": config.recompute_granularity,
++            "activation offload": config.fine_grained_activation_offloading,
++            "paged stash": config.moe_paged_stash,
++            "FP8/FP4": config.fp8 or config.fp4,
++            "hyper connections": config.enable_hyper_connections,
++            "attention residuals": config.enable_attention_residuals,
++            "hash routing": config.moe_num_hash_layers,
++            "custom layers": self._has_custom_layers,
++            "deferred embedding gradients": config.defer_embedding_wgrad_compute,
++        }
++        if enabled := [name for name, value in unsupported.items() if value]:
++            raise ValueError(f"Hybrid EP overlap does not support {', '.join(enabled)}")
++
++        from .hybrid_schedule_plan import HybridModelChunkSchedulePlan
++
++        return HybridModelChunkSchedulePlan(
++            self,
++            input_ids,
++            position_ids,
++            attention_mask,
++            labels=labels,
++            loss_mask=loss_mask,
++            padding_mask=padding_mask,
++        )
++
++    def _compute_rotary_pos_emb(
++        self,
++        position_ids,
++        decoder_input,
++        packed_seq_params,
++        inference_context=None,
++        in_inference_mode=False,
++    ):
++        rotary_pos_emb = None
++        # Model-level rotary_pos_emb is only for regular attention. Regular
++        # attention uses the default zigzag CP RoPE layout; MLA/CSA/DSv4-style
++        # variants must ignore this external RoPE and build/apply RoPE internally.
++        if self.position_embedding_type == 'rope' and hasattr(self, 'rotary_pos_emb'):
++            rotary_seq_len = self.rotary_pos_emb.get_rotary_seq_len(
++                inference_context, self.decoder, decoder_input, self.config, packed_seq_params
++            )
++            rotary_pos_emb = self.rotary_pos_emb(
++                rotary_seq_len,
++                packed_seq=packed_seq_params is not None and packed_seq_params.qkv_format == 'thd',
++                cp_group=packed_seq_params.cp_group if packed_seq_params is not None else None,
++            )
++        elif self.position_embedding_type == 'yarn' and hasattr(self, 'rotary_pos_emb'):
++            rotary_seq_len = self.rotary_pos_emb.get_rotary_seq_len(
++                inference_context, self.decoder, decoder_input, self.config, packed_seq_params
++            )
++            # YarnRotaryEmbedding.forward returns (emb, mscale); discard mscale here
++            rotary_pos_emb, _ = self.rotary_pos_emb(
++                rotary_seq_len,
++                packed_seq=packed_seq_params is not None and packed_seq_params.qkv_format == 'thd',
++                cp_group=packed_seq_params.cp_group if packed_seq_params is not None else None,
++            )
++        elif self.position_embedding_type == 'mrope' and not self.config.multi_latent_attention:
++            if not in_inference_mode or not self.config.flash_decode:
++                packed_seq = packed_seq_params is not None and packed_seq_params.qkv_format == 'thd'
++                in_inference = in_inference_mode or inference_context is not None
++                use_raw_mrope_freqs = (
++                    self.config.apply_rope_fusion
++                    and not self.config.rotary_interleaved
++                    and not self.config.fused_single_qkv_rope
++                    and not in_inference
++                )
++                use_fused_mrope = use_raw_mrope_freqs and self._fused_mrope_available
++                rotary_pos_emb = self.rotary_pos_emb(
++                    position_ids,
++                    self.mrope_section,
++                    cp_group=packed_seq_params.cp_group if packed_seq_params is not None else None,
++                    return_raw_freqs=use_fused_mrope,
++                    packed_seq=packed_seq,
++                )
++            else:
++                raise NotImplementedError(
++                    "Flash decoding uses precomputed cos and sin for RoPE, not implemented in "
++                    "MultimodalRotaryEmbedding yet."
++                )
++        return rotary_pos_emb
++
+     def forward(
+         self,
+         input_ids: Tensor,
+@@ -892,52 +1007,9 @@ class HybridModel(LanguageModule, GraphableMegatronModule):
+                 .contiguous()
+             )
+ 
+-        rotary_pos_emb = None
+-        # Model-level rotary_pos_emb is only for regular attention. Regular
+-        # attention uses the default zigzag CP RoPE layout; MLA/CSA/DSv4-style
+-        # variants must ignore this external RoPE and build/apply RoPE internally.
+-        if self.position_embedding_type == 'rope' and hasattr(self, 'rotary_pos_emb'):
+-            rotary_seq_len = self.rotary_pos_emb.get_rotary_seq_len(
+-                inference_context, self.decoder, decoder_input, self.config, packed_seq_params
+-            )
+-            rotary_pos_emb = self.rotary_pos_emb(
+-                rotary_seq_len,
+-                packed_seq=packed_seq_params is not None and packed_seq_params.qkv_format == 'thd',
+-                cp_group=packed_seq_params.cp_group if packed_seq_params is not None else None,
+-            )
+-        elif self.position_embedding_type == 'yarn' and hasattr(self, 'rotary_pos_emb'):
+-            rotary_seq_len = self.rotary_pos_emb.get_rotary_seq_len(
+-                inference_context, self.decoder, decoder_input, self.config, packed_seq_params
+-            )
+-            # YarnRotaryEmbedding.forward returns (emb, mscale); discard mscale here
+-            rotary_pos_emb, _ = self.rotary_pos_emb(
+-                rotary_seq_len,
+-                packed_seq=packed_seq_params is not None and packed_seq_params.qkv_format == 'thd',
+-                cp_group=packed_seq_params.cp_group if packed_seq_params is not None else None,
+-            )
+-        elif self.position_embedding_type == 'mrope' and not self.config.multi_latent_attention:
+-            if not in_inference_mode or not self.config.flash_decode:
+-                packed_seq = packed_seq_params is not None and packed_seq_params.qkv_format == 'thd'
+-                in_inference = in_inference_mode or inference_context is not None
+-                use_raw_mrope_freqs = (
+-                    self.config.apply_rope_fusion
+-                    and not self.config.rotary_interleaved
+-                    and not self.config.fused_single_qkv_rope
+-                    and not in_inference
+-                )
+-                use_fused_mrope = use_raw_mrope_freqs and self._fused_mrope_available
+-                rotary_pos_emb = self.rotary_pos_emb(
+-                    position_ids,
+-                    self.mrope_section,
+-                    cp_group=packed_seq_params.cp_group if packed_seq_params is not None else None,
+-                    return_raw_freqs=use_fused_mrope,
+-                    packed_seq=packed_seq,
+-                )
+-            else:
+-                raise NotImplementedError(
+-                    "Flash decoding uses precomputed cos and sin for RoPE, not implemented in "
+-                    "MultimodalRotaryEmbedding yet."
+-                )
++        rotary_pos_emb = self._compute_rotary_pos_emb(
++            position_ids, decoder_input, packed_seq_params, inference_context, in_inference_mode
++        )
+ 
+         # Wrap decoder_input to allow the decoder (HybridStack) to delete the
+         # reference held by this caller function, enabling early garbage collection
+@@ -1201,6 +1273,27 @@ class HybridModel(LanguageModule, GraphableMegatronModule):
+                 reshaped = hidden_states.squeeze(1).unsqueeze(0)
+                 hidden_states = inference_context.last_token_logits(reshaped).unsqueeze(1)
+ 
++        return self._project_language_output(
++            hidden_states,
++            labels,
++            output_weight,
++            runtime_gather_output,
++            inference_context=inference_context,
++            in_inference_mode=in_inference_mode,
++            sequence_parallel_override=sequence_parallel_override,
++        )
++
++    def _project_language_output(
++        self,
++        hidden_states,
++        labels,
++        output_weight,
++        runtime_gather_output=None,
++        *,
++        inference_context=None,
++        in_inference_mode=False,
++        sequence_parallel_override=False,
++    ):
+         if (
+             labels is not None
+             and not in_inference_mode
+diff --git a/megatron/core/models/hybrid/hybrid_schedule_plan.py b/megatron/core/models/hybrid/hybrid_schedule_plan.py
+new file mode 100644
+index 0000000..fcd62bb
+--- /dev/null
++++ b/megatron/core/models/hybrid/hybrid_schedule_plan.py
+@@ -0,0 +1,55 @@
++# Copyright (c) 2026 NVIDIA CORPORATION. All rights reserved.
++
++"""Hybrid model boundaries for the combined 1F1B schedule."""
++
++from megatron.core.models.common.model_chunk_schedule_plan import TransformerModelChunkSchedulePlan
++from megatron.core.models.gpt.fine_grained_callables import weak_method
++from megatron.core.pipeline_parallel.utils import ScheduleNode
++from megatron.core.transformer.module import float16_to_fp32
++
++
++class HybridPreProcessNode(ScheduleNode):
++    """Prepare embeddings and rotary frequencies on the scheduled compute stream."""
++
++    def __init__(self, model, chunk_state, event, stream):
++        super().__init__(weak_method(self.forward_impl), stream, event, name="pre_process")
++        self.model = model
++        self.chunk_state = chunk_state
++
++    def forward_impl(self):
++        state = self.chunk_state
++        model = self.model
++        hidden_states = model.embedding(input_ids=state.input_ids, position_ids=state.position_ids)
++        state.rotary_pos_emb = model._compute_rotary_pos_emb(state.position_ids, hidden_states, None)
++        state.rotary_pos_cos = None
++        state.rotary_pos_sin = None
++        state.sequence_len_offset = None
++        return hidden_states
++
++
++class HybridPostProcessNode(ScheduleNode):
++    """Project the scheduled decoder's normalized states into logits or loss."""
++
++    def __init__(self, model, chunk_state, event, stream):
++        super().__init__(weak_method(self.forward_impl), stream, event, name="post_process")
++        self.model = model
++        self.chunk_state = chunk_state
++
++    def forward_impl(self, hidden_states):
++        model = self.model
++        if not model.decoder.layers:
++            hidden_states = model.decoder.postprocess_for_layer_schedule(hidden_states)
++        output_weight = (
++            model.shared_embedding_or_output_weight()
++            if model.share_embeddings_and_output_weights
++            else None
++        )
++        output = model._project_language_output(hidden_states, self.chunk_state.labels, output_weight)
++        return float16_to_fp32(output)
++
++
++class HybridModelChunkSchedulePlan(TransformerModelChunkSchedulePlan):
++    """Reuse the Transformer layer schedule with Hybrid model boundaries."""
++
++    PRE_PROCESS_NODE_CLASS = HybridPreProcessNode
++    POST_PROCESS_NODE_CLASS = HybridPostProcessNode
+diff --git a/megatron/core/transformer/identity_op.py b/megatron/core/transformer/identity_op.py
+index 6d42beb..53ad3a4 100644
+--- a/megatron/core/transformer/identity_op.py
++++ b/megatron/core/transformer/identity_op.py
+@@ -21,6 +21,9 @@ class IdentityOp(torch.nn.Module):
+         """
+         return x
+ 
++    def backward_dw(self) -> None:
++        """Identity slots have no weights for deferred gradient computation."""
++
+ 
+ class IdentityFuncOp(IdentityOp):
+     """

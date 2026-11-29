@@ -2,9 +2,7 @@
 #
 # Shared launcher for the Megatron-LM-for-sail Qwen3.5-VL recipes.
 #
-# Drives Megatron-LM-for-sail's own multimodal entry point
-# (examples/multimodal_dev/pretrain_multimodal.py); nothing on this path
-# imports megatron.bridge. The model description lives in
+# Drives the native Megatron-LM-for-sail entry point. The model description lives in
 # qwen_model_template.sh, the parallel layout in parallel_template.sh and the
 # training loop in training_template.sh; this file keeps the environment,
 # validation wiring, command assembly and artifact handling.
@@ -37,7 +35,7 @@
 #                       rejected, and the wrapper default (USE_FSDP_DEFAULT) is
 #                       downgraded to 0.
 #   USE_FSDP_DEFAULT    the wrapper's default when USE_FSDP is unset
-#   DISPATCHER          alltoall | flex (MoE only)
+#   DISPATCHER          allgather | alltoall | flex (MoE only)
 #   FORCE_LOAD_BALANCING 1 = uniform router decisions (perf/mock data only)
 #   MTP_NUM_LAYERS      MTP prediction depths
 #   RECOMPUTE           1 = full uniform decoder recompute
@@ -60,7 +58,12 @@ MASTER_PORT="${MASTER_PORT:-$MASTER_PORT_DEFAULT}"
 TRAIN_ITERS="${TRAIN_ITERS:-20}"
 LOG_INTERVAL="${LOG_INTERVAL:-1}"
 HF_MODEL="${HF_MODEL:-$HF_MODEL_DEFAULT}"
-MEGATRON_LM_PATH="${MEGATRON_LM_PATH:-/workspace/Megatron-LM-for-sail}"
+_HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+export MEGATRON_LM_PATH="${MEGATRON_LM_PATH:-/workspace/Megatron-LM-for-sail}"
+case "${SCRIPT:-}" in
+    ""|train_qwen35_vl_mimo.py|./train_qwen35_vl_mimo.py|train_qwen35_vl_vlm.py|./train_qwen35_vl_vlm.py) ;;
+    *) ENTRYPOINT="${ENTRYPOINT:-$SCRIPT}" ;;
+esac
 ENTRYPOINT="${ENTRYPOINT:-${MEGATRON_LM_PATH}/examples/multimodal_dev/pretrain_multimodal.py}"
 
 # ─── Profiling window (one-based, inclusive) ────────────────────────────────
@@ -144,6 +147,7 @@ SEQ_LEN="${SEQ_LEN:-4096}"
 ENABLE_VISION_CP="${ENABLE_VISION_CP:-0}"
 DISABLE_VISION_ENCODER_OVERRIDE="${DISABLE_VISION_ENCODER:-0}"
 USE_PACKED_SEQUENCE="${USE_PACKED_SEQUENCE:-0}"
+CALCULATE_PER_TOKEN_LOSS_DEFAULT=1
 DISPATCHER="${DISPATCHER:-alltoall}"
 # GDN context-parallel strategy; inert at CP=1. Chunkwise is the default;
 # 122B-A10B overrides it to headwise at CP>1 (its chunkwise path deadlocks at
@@ -179,14 +183,29 @@ USE_FSDP=${USE_FSDP:-${USE_FSDP_DEFAULT:-0}}
 MBS="${MBS:-1}"
 
 # ─── Module templates ───────────────────────────────────────────────────────
-_HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${_HERE}/qwen_model_template.sh"
 source "${_HERE}/parallel_template.sh"
 source "${_HERE}/training_template.sh"
 
+if [[ -n "${BEST_LANG:-}" ]]; then
+    apply_legacy_component language "$BEST_LANG" || exit $?
+fi
+if [[ -n "${BEST_IMG:-}" ]]; then
+    apply_legacy_component images "$BEST_IMG" || exit $?
+fi
+# Bridge called the zigzag head all-to-all path "legacy".
+[[ "$LINEAR_CP_MODE" == legacy ]] && LINEAR_CP_MODE=headwise
+
+# Match Bridge's loss normalization after resolving the legacy topology.
+if [[ "$DATASET_PROVIDER" == mock && "$USE_PACKED_SEQUENCE" == 0 && "$CP" == 1 ]] &&
+    [[ "$MODEL_VARIANT" == 27b || "$MODEL_VARIANT" == 35b_a3b ]]; then
+    CALCULATE_PER_TOKEN_LOSS_DEFAULT=0
+fi
+CALCULATE_PER_TOKEN_LOSS="${CALCULATE_PER_TOKEN_LOSS:-$CALCULATE_PER_TOKEN_LOSS_DEFAULT}"
+
 qwen_model_resolve
-# Restore the measured Bridge defaults for dense models. MoE defaults are
-# unchanged until their separate performance validation is complete.
+# Restore the measured Bridge defaults for dense models. MoE wrappers set
+# their own defaults before sourcing this file.
 if (( NUM_EXPERTS == 0 )); then
     export MEGATRON_SWIGLU_USE_CUDAC="${MEGATRON_SWIGLU_USE_CUDAC:-1}"
     export MEGATRON_VISION_FUSION="${MEGATRON_VISION_FUSION:-1}"
@@ -222,8 +241,8 @@ parallel_validate || exit $?
 qwen_validate_data_geometry || exit $?
 
 # ─── Environment ────────────────────────────────────────────────────────────
-# The dense SwiGLU kernel is included by Dockerfile.Qwen35. The MoE-only
-# MEGATRON_MOE_TOPK_RECONSTRUCT port is outside this dense parity change.
+# The dense SwiGLU kernel is included by Dockerfile.Qwen35. The native Flex
+# dispatcher consumes the compact top-k indices supplied by supported TE builds.
 COPY_ENGINE_WRAPPER="${COPY_ENGINE_WRAPPER:-0}"
 
 apply_megatron_env() {
@@ -275,15 +294,15 @@ apply_megatron_env() {
     export PYTORCH_ENABLE_PPU_ELEMENTWISE_OPT=1
     # The fused-attention kernels run through TE on this path.
     export NVTE_FUSED_ATTN=1
-    # Bridge left this unset. On the dense PPU TP2/CP1 path, a single connection
-    # can trade faster collectives for slower overlapping backward GEMMs.
-    # Preserve explicit overrides and the native policy on other topologies.
+    # Match Megatron's TP/CP launch validation for non-FSDP recipes.
     local default_connections=1
-    if (( NUM_EXPERTS == 0 && TP == 2 && CP == 1 && PP == 1 && USE_FSDP == 0 )); then
+    if (( USE_FSDP == 1 )); then
         default_connections=8
-        export MEGATRON_PPU_TP_CONNECTIONS8=1
     fi
-    export CUDA_DEVICE_MAX_CONNECTIONS="${CUDA_DEVICE_MAX_CONNECTIONS:-$default_connections}"
+    # The dev launch combining Graph and EP overlap leaves the queue count unset.
+    if [[ "$MODEL_VARIANT" != 35b_a3b || "${ENABLE_EP_OVERLAP:-0}" != 1 || -z "$CUDA_GRAPH_MODULES" ]]; then
+        export CUDA_DEVICE_MAX_CONNECTIONS="${CUDA_DEVICE_MAX_CONNECTIONS:-$default_connections}"
+    fi
 }
 
 # ─── Command assembly ───────────────────────────────────────────────────────
@@ -298,9 +317,9 @@ build_megatron_args() {
         "${PARALLEL_ARGS[@]}"
         "${LOGGING_ARGS[@]}"
         "${QWEN_MODEL_ARGS[@]}"
-        "${RECOMPUTE_ARGS[@]}"
-        "${FSDP_ARGS[@]}"
-        "${CKPT_ARGS[@]}"
+        ${RECOMPUTE_ARGS[@]+"${RECOMPUTE_ARGS[@]}"}
+        ${FSDP_ARGS[@]+"${FSDP_ARGS[@]}"}
+        ${CKPT_ARGS[@]+"${CKPT_ARGS[@]}"}
     )
 }
 
@@ -313,9 +332,7 @@ run_megatron() {
     local log_dir="${OUTPUT_DIR}/${tag}"
     mkdir -p "$log_dir"
     local log_file="${log_dir}/train_node${RANK}.log"
-    local default_profile_dir="${log_dir}/profile"
-    [[ "$PROFILE_MODE" == "torch" ]] && default_profile_dir="${log_dir}/torch_profile"
-    local profile_dir="${PROFILE_DIR:-$default_profile_dir}"
+    local profile_dir="${PROFILE_DIR:-${log_dir}/profile}"
     if [[ "$PROFILE_MODE" != "off" ]]; then
         mkdir -p "$profile_dir"
     fi
@@ -332,6 +349,8 @@ run_megatron() {
 
     local -a profile_args=()
     if [[ "$PROFILE_MODE" == "torch" ]]; then
+        export MEGATRON_TORCH_PROFILE_DIR="$profile_dir"
+        export MEGATRON_TORCH_MEMORY_SNAPSHOT="${profile_dir}/memory_snapshot_node${RANK}.pickle"
         # The pinned MCore CLI converter requires --profile as its master
         # switch; --use-pytorch-profiler selects torch instead of nsys.
         # The launcher window is one-based and inclusive.
@@ -366,10 +385,10 @@ run_megatron() {
         "$ENTRYPOINT"
         --train-iters "$TRAIN_ITERS"
         --log-interval "$LOG_INTERVAL"
-        --tensorboard-dir "${log_dir}/tensorboard"
-        "${profile_args[@]}"
+        --tensorboard-dir "${log_dir}/tensorboard_node${RANK}"
+        ${profile_args[@]+"${profile_args[@]}"}
         "${MEGATRON_ARGS[@]}"
-        "${run_args[@]}")
+        ${run_args[@]+"${run_args[@]}"})
 
     local meta_dir="${log_dir}/meta"
     mkdir -p "$meta_dir"
@@ -396,8 +415,10 @@ run_megatron() {
         echo "mbs=${MBS} ga=${GA} gbs=${GBS}"
         echo "fsdp=${USE_FSDP}"
         echo "cp_comm_type=${CP_COMM_TYPE}"
+        echo "nccl_communicator_config_path=${NCCL_COMMUNICATOR_CONFIG_PATH:-}"
         echo "grad_overlap=${ENABLE_GRAD_OVERLAP}"
         echo "gdn_fused_pre_gdr=${ENABLE_GDN_FUSED_PRE_GDR}"
+        echo "calculate_per_token_loss=${CALCULATE_PER_TOKEN_LOSS}"
         echo "mtp_num_layers=${MTP_NUM_LAYERS}"
         echo "cuda_graph_modules=${CUDA_GRAPH_MODULES}"
         echo "cross_entropy_fusion_impl=${CROSS_ENTROPY_FUSION_IMPL}"
@@ -407,8 +428,8 @@ run_megatron() {
         echo "vision_rope_tiled=${MEGATRON_VISION_ROPE_TILED:-0}"
         echo "skip_singleton_pixel_cat=${MEGATRON_SKIP_SINGLETON_PIXEL_CAT:-0}"
         echo "cuda_device_max_connections=${CUDA_DEVICE_MAX_CONNECTIONS:-unset}"
-        echo "ppu_tp_connections8=${MEGATRON_PPU_TP_CONNECTIONS8:-0}"
         echo "vision_fixed_length_attention=${MEGATRON_VISION_FIXED_LENGTH_ATTENTION:-0}"
+        echo "vision_offload_num_layers=${VISION_OFFLOAD_NUM_LAYERS:-0}"
         echo "cuda_graph_warmup_steps=${CUDA_GRAPH_WARMUP_STEPS}"
         echo "started_at=$(date -u '+%F %T') UTC"
     } > "${meta_dir}/run.env"

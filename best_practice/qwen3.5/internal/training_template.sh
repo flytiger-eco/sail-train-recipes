@@ -25,12 +25,14 @@ training_args() {
         --manual-gc
         --manual-gc-interval "$MANUAL_GC_INTERVAL"
         --use-flash-attn
-        --calculate-per-token-loss
     )
+    if [[ "$CALCULATE_PER_TOKEN_LOSS" == 1 ]]; then
+        TRAINING_ARGS+=( --calculate-per-token-loss )
+    fi
     if (( ENABLE_GDN_FUSED_PRE_GDR == 1 )); then
         TRAINING_ARGS+=( --gdn-pre-gated-delta-rule-fusion )
     fi
-    # The pinned Megatron rejects TE CE on TE < 2.19. Dense recipes use the
+    # The pinned Megatron rejects TE CE on TE < 2.19. These recipes use the
     # tested FLA adapter; native remains available without bypassing that guard.
     local ce_impl="$CROSS_ENTROPY_FUSION_IMPL"
     if (( CP == 1 )) && [[ "$ce_impl" != "none" ]]; then

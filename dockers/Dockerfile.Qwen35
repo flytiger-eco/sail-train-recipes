@@ -1,6 +1,5 @@
-# PPU M890 image for the Qwen3.5-VL recipes in best_practice/qwen3.5. No
-# Megatron-Bridge: training runs examples/multimodal_dev/pretrain_multimodal.py
-# from the Megatron-LM-for-sail checkout below.
+# PPU M890 image for the Qwen3.5-VL recipes in best_practice/qwen3.5.
+# The launcher runs the native Megatron-LM-for-sail entry point.
 #
 # Build (add --build-arg GIT_PROXY=... if GitHub is not directly reachable):
 #   docker build -f dockers/Dockerfile.Qwen35 -t ppu-qwen35:M890 .
@@ -39,22 +38,24 @@ WORKDIR /workspace/Megatron-LM-for-sail
 # Recipes are validated against this dev commit; override MEGATRON_REF to move.
 ARG MEGATRON_REF=6ee761e1fe2be1f6058f0612ce7e22c19d9839ff
 
-# Adds the mock-image geometry, text-only, vision-CP and FSDP-exit flags the
-# recipes pass; the greps fail the build if the patch stops landing them.
+# The following patches keep the launcher flags and optimizations in sync.
 COPY dockers/patches/qwen35-multimodal.patch /tmp/qwen35-multimodal.patch
 COPY dockers/patches/qwen35-dense-swiglu.patch /tmp/qwen35-dense-swiglu.patch
 COPY dockers/patches/qwen35-fla-ce.patch /tmp/qwen35-fla-ce.patch
 COPY dockers/patches/qwen35-dense-vision.patch /tmp/qwen35-dense-vision.patch
-COPY dockers/patches/qwen35-ppu-tp-policy.patch /tmp/qwen35-ppu-tp-policy.patch
+COPY dockers/patches/qwen35-vision-offload.patch /tmp/qwen35-vision-offload.patch
+COPY dockers/patches/qwen35-ep-overlap.patch /tmp/qwen35-ep-overlap.patch
+COPY dockers/patches/qwen35-deepep-autotune.patch /tmp/qwen35-deepep-autotune.patch
 RUN git checkout "$MEGATRON_REF" \
     && git apply /tmp/qwen35-multimodal.patch \
     && git apply /tmp/qwen35-dense-swiglu.patch \
     && git apply /tmp/qwen35-fla-ce.patch \
     && git apply /tmp/qwen35-dense-vision.patch \
-    && git apply /tmp/qwen35-ppu-tp-policy.patch \
-    && rm /tmp/qwen35-multimodal.patch /tmp/qwen35-dense-swiglu.patch /tmp/qwen35-fla-ce.patch /tmp/qwen35-dense-vision.patch /tmp/qwen35-ppu-tp-policy.patch \
-    && grep -q -- '--image-size-w' examples/multimodal_dev/arguments.py \
-    && grep -q -- '--enable-vision-cp' examples/multimodal_dev/arguments.py
+    && git apply /tmp/qwen35-vision-offload.patch \
+    && git apply /tmp/qwen35-ep-overlap.patch \
+    && git apply /tmp/qwen35-deepep-autotune.patch \
+    && rm /tmp/qwen35-*.patch \
+    && grep -q -- '--vision-offload-num-layers' examples/multimodal_dev/arguments.py
 
 # torch comes from the base image, so install the runtime deps explicitly and
 # the checkout with --no-deps. pyarrow is pinned for numpy 1.26.
@@ -137,7 +138,7 @@ RUN SITE=$(python -c 'import site; print(site.getsitepackages()[0])') \
     && python -c "import importlib.metadata as m, flash_attn_interface as f; from packaging.version import Version; v = m.version('flash_attn_3'); assert Version(v).major == 3, v; assert hasattr(f, 'flash_attn_varlen_func'); print('flash_attn_3', v, 'ok')" \
     && python -c "from transformer_engine.pytorch.attention.dot_product_attention.utils import FlashAttentionUtils as F; assert F.v3_is_installed and F.fa3_version.major == 3, (F.v3_is_installed, F.fa3_version); print('te selects flash-attn', F.fa3_version)"
 
-# The patched checkout and its full stack must import, without Megatron-Bridge.
+# The patched native stack must import without Megatron-Bridge.
 RUN python -c "import megatron, megatron.core, transformer_engine, fla, causal_conv1d, flash_attn_interface; print('megatron stack import ok')" \
     && python -c "import importlib.util as u; assert u.find_spec('megatron.bridge') is None, 'Megatron-Bridge must not be installed in this image'; print('megatron-bridge absent')"
 

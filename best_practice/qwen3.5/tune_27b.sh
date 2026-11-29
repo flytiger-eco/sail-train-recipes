@@ -16,7 +16,7 @@
 # Launch the same command on both nodes; only RANK differs.
 # Results are saved under $OUTPUT_DIR/<tag>/train_node<RANK>.log
 
-OUTPUT_DIR_DEFAULT="./mfu_tuning_27b_megatron"
+OUTPUT_DIR_DEFAULT="./mfu_tuning_27b_vlm"
 NNODES_DEFAULT=2
 MASTER_PORT_DEFAULT=29501
 HF_MODEL_DEFAULT="Qwen/Qwen3.5-27B"
@@ -30,7 +30,7 @@ MBS="${MBS:-1}"
 GA="${GA:-8}"
 NUM_IMAGES="${NUM_IMAGES:-2}"
 IMAGE_SIZE_W="${IMAGE_SIZE_W:-1920}"
-IMAGE_SIZE_H="${IMAGE_SIZE_H:-1088}"
+IMAGE_SIZE_H="${IMAGE_SIZE_H:-1080}"
 IMAGE_SEQ_LENGTH="${IMAGE_SEQ_LENGTH:-8192}"
 SEQ_LEN="${SEQ_LEN:-4096}"
 ENABLE_VISION_CP="${ENABLE_VISION_CP:-0}"
@@ -41,7 +41,14 @@ MTP_NUM_LAYERS="${MTP_NUM_LAYERS:-0}"
 source "$(dirname "${BASH_SOURCE[0]}")/internal/common.sh"
 apply_megatron_env
 
+# Limit FSDP collectives that compete with backward GEMMs on PPU.
+if (( USE_FSDP == 1 && TP == 2 && USE_PACKED_SEQUENCE == 0 && ENABLE_COPY_ENGINE == 0 )) &&
+   [[ "$DATASET_PROVIDER" == mock && -d /usr/local/PPU_SDK ]] &&
+   (( CP == 2 || CP == 4 || CP == 8 || (CP == 1 && SEQ_LEN == 8192 && NUM_IMAGES == 0) )); then
+    NCCL_COMMUNICATOR_CONFIG_PATH="${NCCL_COMMUNICATOR_CONFIG_PATH-$_HERE/qwen35-27b-fsdp-ppu.yaml}"
+fi
+
 export PYTORCH_ENABLE_BROADCAST_SPECIALIZATION=1
 
-run_megatron "27b_${SEQ_LEN}seq_${NUM_IMAGES}img_${IMAGE_SIZE_W}x${IMAGE_SIZE_H}_${MBS}mbs_${GA}ga_fsdp${TAG_SUFFIX:-}" \
+run_megatron "27b_${SEQ_LEN}seq_${NUM_IMAGES}img_${IMAGE_SIZE_W}x${IMAGE_SIZE_H}_${MBS}mbs_${GA}ga${TAG_SUFFIX:-}" \
     ${EXTRA_ARGS:-}

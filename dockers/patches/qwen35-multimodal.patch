@@ -715,3 +715,47 @@ diff --git a/examples/multimodal_dev/models/qwen35_vl/specs.py b/examples/multim
      t_fp32 = t.float()
      out = apply_rotary_pos_emb(
          t_fp32,
+diff --git a/megatron/training/training.py b/megatron/training/training.py
+--- a/megatron/training/training.py
++++ b/megatron/training/training.py
+@@ -6909,6 +6909,21 @@
++        memory_snapshot = os.environ.get("MEGATRON_TORCH_MEMORY_SNAPSHOT")
++        if memory_snapshot:
++            torch.cuda.memory._record_memory_history(max_entries=100_000)
++
+         def trace_handler(p):
+-            profile_dir = Path(f"{cfg.logger.tensorboard_dir}/../torch_profile")
++            profile_dir = Path(
++                os.environ.get("MEGATRON_TORCH_PROFILE_DIR")
++                or f"{cfg.logger.tensorboard_dir}/../torch_profile"
++            )
+             profile_dir.mkdir(parents=True, exist_ok=True)
+-            p.export_chrome_trace(f"{profile_dir}/rank-{torch.distributed.get_rank()}.json.gz")
++            rank = torch.distributed.get_rank()
++            p.export_chrome_trace(f"{profile_dir}/rank-{rank}.json.gz")
++            if memory_snapshot:
++                snapshot = Path(memory_snapshot)
++                if rank != 0:
++                    snapshot = snapshot.with_name(f"{snapshot.stem}_rank{rank}{snapshot.suffix}")
++                snapshot.parent.mkdir(parents=True, exist_ok=True)
++                torch.cuda.memory._dump_snapshot(str(snapshot))
++                torch.cuda.memory._record_memory_history(enabled=None)
+-
++
+         prof = torch.profiler.profile(
+@@ -6987,3 +7002,10 @@
++    # The Asight wrapper uses the same zero-based step callbacks as Bridge.
++    model_prof_iter = None
++    if os.environ.get("MODEL_PROFILE") == "1":
++        from model_prof import prof_iter as model_prof_iter
++
+     # Run training iterations till done.
+     while not _finished_training(iteration):
++        if model_prof_iter is not None:
++            model_prof_iter(iteration)
+         # At each checkpoint-interval boundary, re-root into a new trace so this
+@@ -7539,1 +7561,4 @@
++    if model_prof_iter is not None:
++        model_prof_iter(iteration)
++
+     # Early-exit paths (exit-duration / exit-interval / signal handler) sys.exit()

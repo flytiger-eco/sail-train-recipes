@@ -1,20 +1,59 @@
 diff --git a/megatron/core/fusions/fused_bias_swiglu.py b/megatron/core/fusions/fused_bias_swiglu.py
 --- a/megatron/core/fusions/fused_bias_swiglu.py
 +++ b/megatron/core/fusions/fused_bias_swiglu.py
-@@ -565,3 +565,46 @@
+@@ -565,3 +565,85 @@
  
  # bias_swiglu_impl = BiasSwiGLUFunction.apply
  # swiglu_impl = SwiGLUFunction.apply
 +
 +
-+# Dense-only port of the dev recipe's PPU kernel. Preserve the newer Megatron
-+# clamp/SiTU, FP8-store, bias and CPU-offload paths without changing their API.
++# Port of the dev PPU SwiGLU kernel. Preserve Megatron's clamp/SiTU,
++# FP8-store, bias and CPU-offload paths without changing their API.
 +import os as _os
 +
 +if _os.environ.get("MEGATRON_SWIGLU_USE_CUDAC") == "1":
 +    from megatron.core.fusions import fused_bias_swiglu_cudac as _dense_cudac
 +
 +    _original_bias_swiglu_impl = bias_swiglu_impl
++    _original_weighted_swiglu = weighted_swiglu
++    _original_weighted_swiglu_back = weighted_swiglu_back
++
++    def _weighted_cudac_extension(y, weights, grad=None):
++        if torch.compiler.is_compiling() or torch.is_grad_enabled():
++            return None
++        from megatron.core.extensions.transformer_engine import is_grouped_tensor_marked
++
++        if is_grouped_tensor_marked(y) or is_grouped_tensor_marked(weights):
++            return None
++        if (
++            type(weights) not in (torch.Tensor, torch.nn.Parameter)
++            or weights.layout != torch.strided
++            or weights.is_nested
++            or weights.is_conj()
++            or weights.is_neg()
++            or not weights.is_contiguous()
++            or weights.shape != (*y.shape[:-1], 1)
++            or weights.device != y.device
++            or weights.dtype not in (torch.float32, y.dtype)
++            or weights.data_ptr() % 16
++        ):
++            return None
++        return _dense_cudac.cuda_extension_plain(y, grad=grad)
++
++    def weighted_swiglu(y, weights):
++        if not torch.jit.is_scripting():
++            extension = _weighted_cudac_extension(y, weights)
++            if extension is not None:
++                return extension.swiglu_cuda(y, None, None, weights)[0]
++        return _original_weighted_swiglu(y, weights)
++
++    def weighted_swiglu_back(g, y, weights):
++        if not torch.jit.is_scripting():
++            extension = _weighted_cudac_extension(y, weights, grad=g)
++            if extension is not None:
++                dx, dw = extension.swiglu_cuda(y, g, None, weights)
++                return dx, dw
++        return _original_weighted_swiglu_back(g, y, weights)
 +
 +    class _DenseSwiGLUCudacFunction(torch.autograd.Function):
 +        @staticmethod
