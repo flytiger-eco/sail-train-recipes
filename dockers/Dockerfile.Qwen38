@@ -1,0 +1,65 @@
+# PPU M890 image for the Qwen3.8-Flash-Next (Qwen4-Exp) recipes in
+# best_practice/qwen3.8-next-flash-cli. No Megatron-Bridge: training runs
+# pretrain_hybrid.py from the Megatron-LM-for-sail checkout below.
+#
+# Build (add --build-arg GIT_PROXY=... if GitHub is not directly reachable):
+#   docker build -f dockers/Dockerfile.Qwen38 -t ppu-qwen38:M890 .
+#
+# The runtime stack (torch 2.13 / TE 2.18 / fla / triton 3.7) comes entirely
+# from the base image — the 256E/8-GPU measurements were produced in this
+# stack, so nothing is reinstalled on top of it. The QSA flash_attn_3 wheel
+# for the optional ppu_fa3 backend is a temporary artifact and is NOT built
+# in; install it in a derived image if needed.
+ARG GIT_PROXY=""
+ARG GIT_SSL_VERIFY="true"
+
+FROM pkg.flytiger-eco.com/docker_release/llm:sdk2.2.1-pytorch2.13.0-ubuntu24.04-cuda13.0-py312-20261116
+
+# Re-declare build args so they are available in this stage.
+ARG GIT_PROXY
+ARG GIT_SSL_VERIFY
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple/
+
+WORKDIR /workspace
+
+# Drop the base image's github.com rewrite and apply the caller's proxy settings.
+RUN rm -f /root/.gitconfig && \
+    if [ -n "$GIT_PROXY" ]; then \
+        git config --global http.proxy "$GIT_PROXY" && \
+        git config --global https.proxy "$GIT_PROXY"; \
+    fi && \
+    git config --global http.sslVerify "$GIT_SSL_VERIFY" && \
+    git config --global http.version HTTP/1.1 && \
+    git config --global http.postBuffer 524288000 && \
+    git config --global core.compression 0 && \
+    git clone https://github.com/flytiger-eco/Megatron-LM-for-sail.git /workspace/Megatron-LM-for-sail
+
+WORKDIR /workspace/Megatron-LM-for-sail
+
+# The Qwen4-Exp/QSA support is pinned to the feat/qwen38-next-flash branch
+# (PR #52), not yet in sail/dev. Override MEGATRON_REF with a branch name or
+# commit SHA to move; the greps fail the build if the checkout stops carrying
+# the model entry point and the vendored QSA sparse kernels.
+ARG MEGATRON_REF=feat/qwen38-next-flash
+RUN git fetch -q origin \
+    && git checkout -q "$MEGATRON_REF" \
+    && test -f pretrain_hybrid.py \
+    && test -f megatron/core/transformer/experimental_attention_variant/ops/miles_qsa_block_sparse_attn.py \
+    && test -f megatron/core/transformer/experimental_attention_variant/ops/fa3_qsa_attn.py \
+    && git rev-parse HEAD
+
+# Install the checkout itself; its runtime deps (transformers, datasets, ...)
+# are already present in the base image.
+RUN python -m pip install -e ./ --no-deps --no-build-isolation
+
+# The pinned checkout and the base stack must import, without Megatron-Bridge.
+RUN python -c "import megatron, megatron.core, transformer_engine, transformer_engine.pytorch, fla; print('megatron stack import ok')" \
+    && python -c "import importlib.util as u; assert u.find_spec('megatron.bridge') is None, 'Megatron-Bridge must not be installed in this image'; print('megatron-bridge absent')"
+
+CMD ["/bin/bash"]

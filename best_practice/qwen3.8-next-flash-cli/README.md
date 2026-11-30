@@ -69,7 +69,11 @@ in the image; the presets default to Adam.
 
 ## Image
 
-No new Dockerfile. The validated stacks:
+`dockers/Dockerfile.Qwen38` reproduces the validated eu95 stack: the official
+`sdk2.2.1-pytorch2.13.0-…-20261116` base image plus the pinned Megatron
+checkout — nothing is reinstalled on top, and the optional QSA `flash_attn_3`
+wheel (needed only for `ppu_fa3`) is deliberately not baked in. The
+validated stacks:
 
 | Cluster | Image | torch / TE / fla / triton |
 |---|---|---|
