@@ -15,6 +15,12 @@ git clone -b feat/qwen38-next-flash \
   https://github.com/flytiger-eco/Megatron-LM-for-sail /workspace/Megatron-LM-for-sail
 ```
 
+The branch pin is **temporary**: the Qwen4-Exp/QSA support rides on
+`feat/qwen38-next-flash` (PR #52) and is not in `sail/dev` yet, so merge is
+deliberately deferred. Once the branch lands in `sail/dev`, switch the clone
+to `-b dev`. `internal/ppu_env.sh` gates the checkout on the QSA backend
+files themselves, so a wrong checkout fails fast instead of at import time.
+
 ## Presets
 
 | Preset | Entry | Shape | Measured |

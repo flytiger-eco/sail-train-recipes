@@ -18,10 +18,14 @@ apply_ppu_env() {
 }
 
 check_megatron_checkout() {
+    # The vendored tuned miles kernel only exists on feat/qwen38-next-flash
+    # (and in dev once that branch merges); pretrain_hybrid.py alone does not
+    # prove the checkout carries the QSA sparse backends.
     local entry="$MEGATRON_LM_PATH/pretrain_hybrid.py"
-    if [ ! -f "$entry" ]; then
-        echo "MEGATRON_LM_PATH=$MEGATRON_LM_PATH has no pretrain_hybrid.py entry point." >&2
-        echo "Clone the branch:" >&2
+    local miles="$MEGATRON_LM_PATH/megatron/core/transformer/experimental_attention_variant/ops/miles_qsa_block_sparse_attn.py"
+    if [ ! -f "$entry" ] || [ ! -f "$miles" ]; then
+        echo "MEGATRON_LM_PATH=$MEGATRON_LM_PATH does not carry the Qwen4-Exp/QSA support." >&2
+        echo "Clone the pinned branch:" >&2
         echo "  git clone -b feat/qwen38-next-flash \\" >&2
         echo "    https://github.com/flytiger-eco/Megatron-LM-for-sail $MEGATRON_LM_PATH" >&2
         return 2
