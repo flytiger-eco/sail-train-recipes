@@ -69,16 +69,27 @@ in the image; the presets default to Adam.
 
 ## Image
 
-`dockers/Dockerfile.Qwen38` reproduces the validated eu95 stack: the official
-`sdk2.2.1-pytorch2.13.0-…-20261116` base image plus the pinned Megatron
-checkout — nothing is reinstalled on top, and the optional QSA `flash_attn_3`
-wheel (needed only for `ppu_fa3`) is deliberately not baked in. The
-validated stacks:
+The recipe reuses `dockers/Dockerfile.Qwen35` — the Qwen4-Exp/QSA support
+rides on the Megatron checkout the image already clones, so the Qwen3.8 build
+only flips two build args (no patch; the QSA kernels are gated by greps):
+
+```bash
+docker build -f dockers/Dockerfile.Qwen35 \
+  --build-arg MEGATRON_REF=feat/qwen38-next-flash \
+  --build-arg APPLY_MULTIMODAL_PATCH=false \
+  -t ppu-qwen38:M890 .
+```
+
+The same switches are exposed as `workflow_dispatch` inputs on the
+`sail-dockerfile-qwen35.yml` workflow (`megatron_ref` /
+`apply_multimodal_patch` / `image_name=qwen38`). The optional QSA
+`flash_attn_3` wheel (needed only for `ppu_fa3`) is deliberately not baked
+in. The validated stacks:
 
 | Cluster | Image | torch / TE / fla / triton |
 |---|---|---|
-| ICN64 (a1–a8) | `qwen38-exp:pr6315-opt` | 2.10 / 2.18 / 0.5.2 / 3.6 |
 | eu95 (u256–u259) | `pkg.flytiger-eco.com/docker_release/llm:sdk2.2.1-pytorch2.13.0-…-20261116` | 2.13 / 2.18 / 0.4.1 / 3.7 |
+| ICN64 (a1–a8) | `qwen38-exp:pr6315-opt` (machine-local tag; the `Dockerfile.Qwen35` reuse reproduces this torch-2.10 stack) | 2.10 / 2.18 / 0.5.2 / 3.6 |
 
 `internal/ppu_env.sh` sets the PPU kernel switches that were part of every
 validated run (`PYTORCH_ENABLE_PPU_*`, `NVTE_USE_CUTLASS_GROUPED_GEMM`,
