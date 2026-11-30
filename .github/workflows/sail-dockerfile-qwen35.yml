@@ -68,6 +68,16 @@ jobs:
 
       - name: Resolve image tag and build args
         id: meta
+        # Inputs enter through step env (never interpolated into the script
+        # source) and are gated on a charset, so a dispatch value cannot
+        # execute commands or smuggle newlines into the build args.
+        env:
+          INPUT_GIT_PROXY: ${{ inputs.git_proxy }}
+          INPUT_GIT_SSL_VERIFY: ${{ inputs.git_ssl_verify }}
+          INPUT_IMAGE_TAG: ${{ inputs.image_tag }}
+          INPUT_IMAGE_NAME: ${{ inputs.image_name }}
+          INPUT_MEGATRON_REF: ${{ inputs.megatron_ref }}
+          INPUT_APPLY_MULTIMODAL_PATCH: ${{ inputs.apply_multimodal_patch }}
         run: |
           # 本工作流不监听 pull_request; 定时重建直接推送, 手动触发时由 push 参数决定
           PUSH="false"
@@ -79,10 +89,30 @@ jobs:
           echo "push=${PUSH}" >> "${GITHUB_OUTPUT}"
 
           OWNER="${GITHUB_REPOSITORY_OWNER,,}"
-          IMAGE_TAG="${{ inputs.image_tag }}"
-          IMAGE_NAME="${{ inputs.image_name }}"
+          GIT_PROXY="${INPUT_GIT_PROXY}"
+          GIT_SSL_VERIFY="${INPUT_GIT_SSL_VERIFY}"
+          IMAGE_TAG="${INPUT_IMAGE_TAG}"
+          IMAGE_NAME="${INPUT_IMAGE_NAME}"
+          MEGATRON_REF="${INPUT_MEGATRON_REF}"
+          APPLY_MULTIMODAL_PATCH="${INPUT_APPLY_MULTIMODAL_PATCH}"
+
+          assert_charset() {
+              case "$2" in
+                  *[!A-Za-z0-9._:/@,-]*) echo "invalid characters in $1" >&2; exit 2 ;;
+              esac
+          }
+          assert_charset git_proxy "${GIT_PROXY}"
+          assert_charset git_ssl_verify "${GIT_SSL_VERIFY}"
+          assert_charset image_tag "${IMAGE_TAG}"
+          assert_charset image_name "${IMAGE_NAME}"
+          assert_charset megatron_ref "${MEGATRON_REF}"
+          assert_charset apply_multimodal_patch "${APPLY_MULTIMODAL_PATCH}"
+
           if [ -z "${IMAGE_NAME}" ]; then
             IMAGE_NAME="qwen35"
+          fi
+          if [ -z "${APPLY_MULTIMODAL_PATCH}" ]; then
+            APPLY_MULTIMODAL_PATCH="true"
           fi
           if [ -z "${IMAGE_TAG}" ]; then
             IMAGE_TAG="ghcr.io/${OWNER}/sail-train-recipes:${IMAGE_NAME}"
@@ -100,13 +130,6 @@ jobs:
 
           # Dockerfile.Qwen35 的基础镜像写死在 FROM 中, 仅支持 GIT_PROXY / GIT_SSL_VERIFY /
           # MEGATRON_REF / APPLY_MULTIMODAL_PATCH (后两者为空时走 Dockerfile 内的默认值)
-          GIT_PROXY="${{ inputs.git_proxy }}"
-          GIT_SSL_VERIFY="${{ inputs.git_ssl_verify }}"
-          MEGATRON_REF="${{ inputs.megatron_ref }}"
-          APPLY_MULTIMODAL_PATCH="${{ inputs.apply_multimodal_patch }}"
-          if [ -z "${APPLY_MULTIMODAL_PATCH}" ]; then
-            APPLY_MULTIMODAL_PATCH="true"
-          fi
           {
             echo "build_args<<EOF"
             if [ -n "${GIT_PROXY}" ]; then

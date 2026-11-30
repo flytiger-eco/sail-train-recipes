@@ -113,6 +113,12 @@ the Megatron checkout under `examples/qwen4exp/docs/checkpoint/` and
 anything — e.g. `EXTRA_ARGS="--optimizer muon"` once `emerging-optimizers` is
 in the image; the presets default to Adam.
 
+Both presets default to **benchmark mode** (`BENCH_MODE=1`): `--mock-data` and
+`--moe-router-force-load-balancing` hold every step at the steady-state shape
+the measured numbers refer to. For real training set `BENCH_MODE=0` — both
+flags are omitted entirely and the router trains normally; supply the data
+flags (`--data-path` and friends) via `EXTRA_ARGS`.
+
 ## Image
 
 The recipe reuses `dockers/Dockerfile.Qwen35` — the Qwen4-Exp/QSA support

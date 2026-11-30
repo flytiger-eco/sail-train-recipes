@@ -14,8 +14,11 @@
 #   5.57 s/step, 82.8 TFLOP/s/GPU, 98.6 GB reserved (8x ZW-M890P).
 #
 # Knobs (env): NNODES NPROC EXPERTS EP GBS MBS SEQ ITERS OPTIMIZER
-#              QSA_BACKEND LOSS_IMPL MASTER_PORT LOG_DIR EXTRA_ARGS
+#              QSA_BACKEND LOSS_IMPL MASTER_PORT LOG_DIR EXTRA_ARGS BENCH_MODE
 # QSA_BACKEND: miles_triton (default) | ppu_fa3 (QSA flash_attn_3 wheel) | dense
+# BENCH_MODE=1 (default): mock data + forced router load balancing (steady-state
+#   benchmark); BENCH_MODE=0 drops both for real training via EXTRA_ARGS.
+# Single-node only — the multi-node preset is tune_full_64gpu.sh.
 # EXTRA_ARGS is appended last (Megatron argparse: last wins).
 set -uo pipefail
 
@@ -26,6 +29,10 @@ check_megatron_checkout || exit $?
 
 # ---- knobs ----
 NNODES="${NNODES:-1}"
+if [ "$NNODES" -gt 1 ]; then
+    echo "proxy preset is single-node-only; use tune_full_64gpu.sh for NNODES>1" >&2
+    exit 2
+fi
 NPROC="${NPROC:-8}"
 EXPERTS="${EXPERTS:-256}"
 EP="${EP:-8}"
@@ -38,6 +45,14 @@ QSA_BACKEND="${QSA_BACKEND:-miles_triton}"
 LOSS_IMPL="${LOSS_IMPL:-layout}"
 LAYOUT="${LAYOUT:-bshd4k}"
 MASTER_PORT="${MASTER_PORT:-29640}"
+
+# Benchmark-only flags; must NOT be unconditional, otherwise real training
+# (EXTRA_ARGS --data-path ...) still runs on mock data and a frozen router.
+BENCH_MODE="${BENCH_MODE:-1}"
+BENCH_ARGS=()
+if [ "$BENCH_MODE" = "1" ]; then
+    BENCH_ARGS+=( --mock-data --moe-router-force-load-balancing )
+fi
 LOG_DIR="${LOG_DIR:-$PWD/qwen38_proxy_runs}"
 mkdir -p "$LOG_DIR"
 
@@ -100,7 +115,7 @@ python -m torch.distributed.run \
     --disable-bias-linear --untie-embeddings-and-output-weights \
     --attention-dropout 0.0 --hidden-dropout 0.0 \
     --apply-wd-to-qk-layernorm \
-    --mock-data --moe-router-force-load-balancing \
+    "${BENCH_ARGS[@]}" \
     --tensor-model-parallel-size 1 --pipeline-model-parallel-size 1 \
     --expert-model-parallel-size "$EP" --context-parallel-size 1 --expert-tensor-parallel-size 1 \
     --optimizer "$OPTIMIZER" --use-distributed-optimizer --overlap-grad-reduce --overlap-param-gather \

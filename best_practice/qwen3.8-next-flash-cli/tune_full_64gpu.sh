@@ -10,9 +10,12 @@
 #
 # Knobs (env): NNODES NPROC TP EP SP GA MBS SEQ ITERS LR MINLR OPTIMIZER
 #              QSA_BACKEND LOSS_IMPL LOAD MASTER_ADDR MASTER_PORT NODE_RANK
-#              LOG_DIR EXTRA_ARGS
+#              LOG_DIR EXTRA_ARGS BENCH_MODE
 # QSA_BACKEND: miles_triton (default) | ppu_fa3 | dense
 # LOAD: dist checkpoint dir (weights only) to continue from a converted HF checkpoint.
+# BENCH_MODE=1 (default): mock data + forced router load balancing — the
+#   steady-state benchmark shape; BENCH_MODE=0 drops both flags for real
+#   training (supply --data-path and friends via EXTRA_ARGS).
 # Multi-node: launch one instance per node; only NODE_RANK (or RANK) differs.
 set -uo pipefail
 
@@ -38,6 +41,14 @@ OPTIMIZER="${OPTIMIZER:-adam}"
 QSA_BACKEND="${QSA_BACKEND:-miles_triton}"
 LOSS_IMPL="${LOSS_IMPL:-layout}"
 LOAD="${LOAD:-}"
+
+# Benchmark-only flags; must NOT be unconditional, otherwise real training
+# (EXTRA_ARGS --data-path ...) still runs on mock data and a frozen router.
+BENCH_MODE="${BENCH_MODE:-1}"
+BENCH_ARGS=()
+if [ "$BENCH_MODE" = "1" ]; then
+    BENCH_ARGS+=( --mock-data --moe-router-force-load-balancing )
+fi
 MASTER_ADDR="${MASTER_ADDR:?set MASTER_ADDR to the rank-0 node address}"
 MASTER_PORT="${MASTER_PORT:-29500}"
 NODE_RANK="${NODE_RANK:-${RANK:-0}}"
@@ -48,11 +59,12 @@ export CUDA_DEVICE_MAX_CONNECTIONS="${CUDA_DEVICE_MAX_CONNECTIONS:-1}"
 export PYTORCH_CUDA_ALLOC_CONF="${PYTORCH_CUDA_ALLOC_CONF:-expandable_segments:True}"
 
 # ---- layout ----
-DP=$(( NNODES * NPROC / (TP * PP * CP) ))
-if [ "$DP" -le 0 ]; then
-    echo "world ${NNODES}x${NPROC} does not cover TP${TP}xPP${PP}xCP${CP}" >&2
+WORLD=$(( NNODES * NPROC ))
+if [ "$(( WORLD % (TP * PP * CP) ))" -ne 0 ]; then
+    echo "world ${WORLD} must be divisible by TP${TP} x PP${PP} x CP${CP} = $(( TP * PP * CP ))" >&2
     exit 2
 fi
+DP=$(( WORLD / (TP * PP * CP) ))
 if [ "$(( DP % EP ))" -ne 0 ]; then
     echo "EP=$EP must divide DP=$DP (world/(TP*PP*CP))" >&2
     exit 2
@@ -112,7 +124,7 @@ python -m torch.distributed.run \
     --disable-bias-linear --untie-embeddings-and-output-weights \
     --attention-dropout 0.0 --hidden-dropout 0.0 \
     --apply-wd-to-qk-layernorm \
-    --mock-data --moe-router-force-load-balancing \
+    "${BENCH_ARGS[@]}" \
     --tensor-model-parallel-size "$TP" --pipeline-model-parallel-size "$PP" \
     --expert-model-parallel-size "$EP" --context-parallel-size "$CP" --expert-tensor-parallel-size 1 \
     --optimizer "$OPTIMIZER" --use-distributed-optimizer --overlap-grad-reduce --overlap-param-gather \
