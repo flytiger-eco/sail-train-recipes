@@ -10,6 +10,10 @@ kernels and the parity harness, branch `feat/qwen38-next-flash`); **these
 scripts assemble the command line** — model shape, parallel layout, backend
 selection, optimizer and data layout are decided here.
 
+There are two entry paths: build the dedicated image below (the pinned
+checkout is baked in), or run inside an existing cluster image with a manual
+checkout:
+
 ```bash
 git clone -b feat/qwen38-next-flash \
   https://github.com/flytiger-eco/Megatron-LM-for-sail /workspace/Megatron-LM-for-sail
@@ -20,6 +24,48 @@ The branch pin is **temporary**: the Qwen4-Exp/QSA support rides on
 deliberately deferred. Once the branch lands in `sail/dev`, switch the clone
 to `-b dev`. `internal/ppu_env.sh` gates the checkout on the QSA backend
 files themselves, so a wrong checkout fails fast instead of at import time.
+
+## Quickstart: build the image, start the container, run the preset
+
+**1 — build the image** (reuses the Qwen3.5 Dockerfile; the pinned Megatron
+checkout is baked in at `/workspace/Megatron-LM-for-sail`, so no separate
+clone is needed):
+
+```bash
+docker build -f dockers/Dockerfile.Qwen35 \
+  --build-arg MEGATRON_REF=feat/qwen38-next-flash \
+  --build-arg APPLY_MULTIMODAL_PATCH=false \
+  -t ppu-qwen38:M890 .
+```
+
+On GitHub, dispatch the `sail-dockerfile-qwen35.yml` workflow with
+`megatron_ref=feat/qwen38-next-flash`, `apply_multimodal_patch=false`,
+`image_name=qwen38` to build and push the same image to GHCR.
+
+**2 — start the container** (per node, host shell with docker; then exec in):
+
+```bash
+docker run -d --name qwen38-run --rm \
+    --privileged --network host --ipc host --shm-size=8g \
+    -v /path/to/sail-train-recipes:/ws/recipes \
+    -v /mnt/nas:/mnt/nas -v /cpfs:/cpfs:ro \
+    ppu-qwen38:M890 sleep infinity
+docker exec -it qwen38-run bash
+```
+
+`--privileged --network host --ipc host --shm-size=8g` mirror the flags of
+every validated run (the 8 rank processes share host shm for the
+collectives); mount the storage your data/checkpoint paths live on.
+
+**3 — run the preset** (inside the container):
+
+```bash
+MEGATRON_LM_PATH=/workspace/Megatron-LM-for-sail \
+  bash /ws/recipes/best_practice/qwen3.8-next-flash-cli/tune_proxy_1n8gpu.sh
+```
+
+For the full-body 8-node preset, start the same container on every node and
+set `NODE_RANK`/`RANK` per node — see Usage below.
 
 ## Presets
 
