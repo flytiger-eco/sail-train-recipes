@@ -2,6 +2,11 @@
 # Megatron-Bridge: training runs examples/multimodal_dev/pretrain_multimodal.py
 # from the Megatron-LM-for-sail checkout below.
 #
+# The same file also serves best_practice/qwen3.8-next-flash-cli: build with
+# MEGATRON_REF=feat/qwen38-next-flash and APPLY_MULTIMODAL_PATCH=false (the
+# Qwen3.8 checkout needs no patch; the greps then gate its model entry point
+# and the vendored QSA sparse kernels instead).
+#
 # Build (add --build-arg GIT_PROXY=... if GitHub is not directly reachable):
 #   docker build -f dockers/Dockerfile.Qwen35 -t ppu-qwen35:M890 .
 ARG GIT_PROXY=""
@@ -40,13 +45,23 @@ WORKDIR /workspace/Megatron-LM-for-sail
 ARG MEGATRON_REF=6ee761e1fe2be1f6058f0612ce7e22c19d9839ff
 
 # Adds the mock-image geometry, text-only, vision-CP and FSDP-exit flags the
-# recipes pass; the greps fail the build if the patch stops landing them.
+# qwen35 recipes pass; the greps fail the build if the patch stops landing
+# them. Set APPLY_MULTIMODAL_PATCH=false for the Qwen3.8 checkout (no patch;
+# the greps then gate pretrain_hybrid.py and the vendored QSA kernels).
+ARG APPLY_MULTIMODAL_PATCH="true"
 COPY dockers/patches/qwen35-multimodal.patch /tmp/qwen35-multimodal.patch
 RUN git checkout "$MEGATRON_REF" \
-    && git apply /tmp/qwen35-multimodal.patch \
-    && rm /tmp/qwen35-multimodal.patch \
-    && grep -q -- '--image-size-w' examples/multimodal_dev/arguments.py \
-    && grep -q -- '--enable-vision-cp' examples/multimodal_dev/arguments.py
+    && if [ "$APPLY_MULTIMODAL_PATCH" = "true" ]; then \
+        git apply /tmp/qwen35-multimodal.patch \
+        && grep -q -- '--image-size-w' examples/multimodal_dev/arguments.py \
+        && grep -q -- '--enable-vision-cp' examples/multimodal_dev/arguments.py; \
+    else \
+        test -f pretrain_hybrid.py \
+        && test -f megatron/core/transformer/experimental_attention_variant/ops/miles_qsa_block_sparse_attn.py \
+        && test -f megatron/core/transformer/experimental_attention_variant/ops/fa3_qsa_attn.py; \
+    fi \
+    && rm -f /tmp/qwen35-multimodal.patch \
+    && git rev-parse HEAD
 
 # torch comes from the base image, so install the runtime deps explicitly and
 # the checkout with --no-deps. pyarrow is pinned for numpy 1.26.
