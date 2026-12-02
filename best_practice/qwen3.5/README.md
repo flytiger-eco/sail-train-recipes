@@ -34,6 +34,24 @@ The `tune_*.sh` scripts apply the dense optimization set from the M890 image, in
 
 MoE-only optimizations (the DeepEP flex dispatcher, forced router balancing, grouped GEMM) do not apply to these dense models; `tune_35b_a3b.sh` adds them.
 
+### SAIL optimization switches
+
+`internal/sail_optimizations.sh` owns the SAIL optimization arguments and runtime environment: the implementation selector, CUDAC SwiGLU, FLA cross entropy, GDN fusion, DeepEP autotuning, expert overlap and vision fast paths. The model scripts source it through `internal/common.sh`; model dimensions and the optimizer schedule remain in their existing templates.
+
+```bash
+# Default: use the SAIL encoder implementation.
+QWEN35_IMPLEMENTATION=sail bash tune_2b.sh
+# Compare with the native encoder interpolation while retaining recipe data options.
+QWEN35_IMPLEMENTATION=native bash tune_2b.sh
+# Individual optimizations remain independently configurable.
+MEGATRON_SWIGLU_USE_CUDAC=0 CROSS_ENTROPY_FUSION_IMPL=none bash tune_2b.sh
+ENABLE_DEEPEP_AUTOTUNE=0 bash tune_35b_a3b.sh
+```
+
+The implementation selector controls the model implementation; it is not a master switch for all optimizations. `--deterministic-mode` selects the recipe's native fallbacks. `--image-size-w`, `--image-size-h`, `--num-images`, `--disable-vision-encoder`, `--enable-vision-cp` and `--vision-offload-num-layers` belong to the recipe entry point. They must not be passed directly to an upstream MCore entry point. An older MCore without the recipe registry API is rejected before training; use the pinned revision or a compatible newer one.
+
+The separate `tune_varlen_*.sh` route still requires `Dockerfile.Qwen35_varlen`, Megatron-Bridge, real data and converted checkpoints. It does not use this native-entry migration.
+
 ## M890 Quick Start
 
 Build and run the M890 image from the repository root:
@@ -47,11 +65,33 @@ docker run --privileged --ipc=host --pid=host --network=host -v /etc/environment
   ppu-qwen35:M890 /bin/bash
 ```
 
-`dockers/Dockerfile.Qwen35` no longer builds the Megatron-Bridge stack: it installs Megatron-LM-for-sail at a pinned commit, and the scripts drive `examples/multimodal_dev/pretrain_multimodal.py` directly.
+`dockers/Dockerfile.Qwen35` no longer builds the Megatron-Bridge stack: it installs Megatron-LM-for-sail at a pinned commit, and the scripts run `pretrain_qwen35.py`, which registers the recipe model, mock data and profiling callbacks with the native MCore training loop. The default MCore revision is `401c023386a959c306af0a37f46f692fd57439ae` (the merged Qwen3.5 PRs). No Qwen3.5 model patch is applied during the image build.
+
+## Merged-MCore functional validation (2026-12-03)
+
+The six fixed-length launchers were checked against MCore `401c023386a959c306af0a37f46f692fd57439ae` on a single 8-card M890 node, with SDK 2.2.0, PyTorch 2.10 and TransformerEngine 2.18. Each run used BF16, random initialization, mock data, sequence length 512, one 224×224 image and three optimizer steps. All completed with finite loss/gradients, no NaNs and no skipped iterations.
+
+| Launcher | Model scale tested | Parallel layout | Result |
+|---|---|---|---|
+| 2B | Full | TP=2, DP=4 | 3 steps passed |
+| 4B | Full | TP=2, DP=4 | 3 steps passed |
+| 9B | Full | TP=2, DP=4 | 3 steps passed |
+| 27B | Full | TP=2, DP=4, FSDP | 3 steps passed |
+| 35B-A3B | Full, 256 experts | EP=8, DeepEP autotune, vision offload | 3 steps passed |
+| 122B-A10B | **Reduced to `NUM_LAYERS=4`**, original hidden sizes/256 experts, MTP=1 | EP=8, FSDP | 3 steps and final evaluation passed |
+
+Additional checks passed:
+
+- 2B with `QWEN35_IMPLEMENTATION=native`: seven steps, CUDA Graph capture/replay, Torch trace and memory snapshot export.
+- Full 35B-A3B text with EP overlap: three eager steps and seven steps with the default attention/router/preprocess CUDA Graph combination.
+- Proxy model with CP=2, THD packing and vision CP: three steps plus final evaluation.
+- Full 0.8B with `--deterministic-mode`: three steps using the native fallbacks (two cards, sequence 128, one 64×64 image). This checks strict-mode execution, not repeat-run bitwise reproducibility.
+
+The 122B test changes the decoder depth only; it retains the full vision tower and MTP. This validates the startup and training path, not the memory requirement of the full 122B model. These short single-node runs do not replace full-size multi-node, long-context, convergence or throughput testing. The 42 launcher configurations also passed argument parsing, MCore validation and config conversion; that check does not execute all 42 workloads.
 
 ## Performance Results
 
-Image resolution: 1920x1080 unless stated otherwise. The mock provider does not resize, so image edges must be multiples of the ViT patch 16 and the per-sample budget must cover every merged patch token; the image-heavy commands below set a matching `IMAGE_SIZE_W`/`IMAGE_SIZE_H` and `IMAGE_SEQ_LENGTH`.
+Image resolution: 1920x1080 unless stated otherwise. The mock provider does not resize, so image edges must be multiples of 32 (ViT patch 16 × merge 2) and the per-sample budget must cover every merged patch token; the image-heavy commands below set a matching `IMAGE_SIZE_W`/`IMAGE_SIZE_H` and `IMAGE_SEQ_LENGTH`.
 
 ### Dense Models
 
@@ -172,7 +212,7 @@ NNODES=2 RANK=0 MASTER_ADDR=<MASTER_ADDR> MASTER_PORT=<MASTER_PORT> SEQ_LEN=4096
 NNODES=2 RANK=0 MASTER_ADDR=<MASTER_ADDR> MASTER_PORT=<MASTER_PORT> SEQ_LEN=8192 NUM_IMAGES=0 bash tune_35b_a3b.sh
 ```
 
-`‡` = measured on the previous (Megatron-Bridge) stack with the MIMO EP-overlap schedule (`ENABLE_EP_OVERLAP=1`), which this path does not have; reference-only. The TP=2 image row is reference-only too: EP=16 does not divide its DP=8.
+`‡` = measured on the previous Megatron-Bridge stack with EP overlap. These performance numbers remain historical references. The native recipe now supports fixed-length text EP overlap through `ENABLE_EP_OVERLAP=1`. The expert rank grid is validated using `ETP * EP * PP`, independently of attention TP and CP.
 
 > Multi-node runs: launch the same command on each node with the correct `RANK` and the same `MASTER_ADDR`/`MASTER_PORT`.
 > All tuning scripts share the same environment variables. Override them as needed.
@@ -313,13 +353,13 @@ export HF_MODEL="Qwen/Qwen3.5-35B-A3B"
 
 `†` = measured with TE CUDA graphs off (`CUDA_GRAPH_MODULES=`). The chunkwise CP path runs with graph off, and some configurations also hang during CUDA Graph capture (previously 9B CP=4/32768, 9B CP=8/65536).
 
-`‡` = measured on the previous stack with the MIMO EP-overlap schedule (`ENABLE_EP_OVERLAP=1`); only the pure-text CP=1 rows satisfied its constraints, and the schedule does not exist on this path.
+`‡` = measured on the previous stack with EP overlap. The native recipe supports this for fixed-length text with TP=CP=PP=1, EP>1, MTP=0 and FSDP/recompute disabled. The historical throughput values have not been re-measured by the short functional validation.
 
 > **Refresh status (2026-11-03).** All dense rows were re-measured on the previous stack with the full optimization set above: the 2B/4B/9B text-only and image-heavy rows, their CP grids, and the 27B TP=2 8k-base grid including CP=8 at 65536. The 35B-A3B rows were re-measured on the same day: all four base rows, the two pure-text CP=1 rows of the CP table (with EP overlap), and the CP=2/4/8 rows (CUDA Graph off). Every 35B-A3B number above comes from that sweep.
 
 All dense results above were measured on the previous (Megatron-Bridge) stack with the full dense optimization set, which the current scripts still apply by default: `FLA_CACHE_MODE=default`, `PYTORCH_ENABLE_PPU_ELEMENTWISE_OPT=1`, `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`, `NVTE_CPU_OFFLOAD_V1=1`, `NVTE_USE_CUTLASS_GROUPED_GEMM=1`, and the PCCL communication knobs (`PCCL_CTA_POLICY`, `PCCL_GRAPH_REGISTER=0`). The chunkwise CP dispatch is also passed by the scripts, so no command block needs to repeat it.
 
-The 35B-A3B rows additionally run the MoE set: the DeepEP flex dispatcher (`--moe-token-dispatcher-type flex --moe-flex-dispatcher-backend deepep`), forced router balancing and MTP with one depth. The previous stack also ran `MEGATRON_MOE_TOPK_RECONSTRUCT=triton`, `--enable-grad-overlap` and the MIMO EP-overlap schedule; this path has none of the three. The PCCL copy engine (`ENABLE_COPY_ENGINE=1`) was measured on these rows and left off: on the 4096/0 row it cost about 5% (5.55 s / 111.7 TFLOP/s with CE versus 5.26 s / 117.9 TFLOP/s without).
+The 35B-A3B launcher uses the DeepEP flex dispatcher, forced router balancing for mock data, gradient overlap and DeepEP autotuning. MTP defaults to zero; set `MTP_NUM_LAYERS` explicitly to enable it. Fixed-length text can opt into the recipe EP-overlap schedule with `ENABLE_EP_OVERLAP=1`. These switches and their constraints are maintained in `internal/sail_optimizations.sh`. The historical copy-engine comparison above is not a new measurement of this migrated entry point.
 
 ## Qwen3.5-122B-A10B (MoE, FSDP)
 
@@ -383,15 +423,17 @@ CUDA graphs off unless `CUDA_GRAPH_MODULES` is set.
 
 | File | Description |
 |------|-------------|
-| `tune_{2b,4b,9b,27b,35b_a3b,122b_a10b}.sh` | MFU tuning entry points. Each declares the variant, the parallel layout and the data shape, then calls `run_megatron`; training runs through `examples/multimodal_dev/pretrain_multimodal.py`. |
+| `tune_{2b,4b,9b,27b,35b_a3b,122b_a10b}.sh` | MFU tuning entry points. Each declares the variant, the parallel layout and the data shape, then calls `run_megatron`; training runs through `pretrain_qwen35.py`. |
 | `internal/common.sh` | Shared launcher sourced by the entry points: environment, validation, argv assembly, `run_megatron` and the `meta/` artifacts. |
 | `internal/qwen_model_template.sh` | Qwen3.5 architecture table and every model-side flag. |
 | `internal/parallel_template.sh` | Topology checks, parallel flags and Megatron-FSDP flags. |
 | `internal/training_template.sh` | Optimizer/schedule/precision, TE CUDA graphs, logging, recompute, checkpoints. |
+| `internal/sail_optimizations.sh` | SAIL optimization defaults, CLI flags, validation and PPU environment. |
+| `pretrain_qwen35.py`, `qwen35_recipe/` | Recipe-owned mock data, vision/parallel policies and profiling callbacks, registered through MCore extension points. |
 | `internal/smoke.sh` | End-to-end check (proxy variant, THD packing, vision CP, no checkpoint). |
 | `internal/capture_report.sh` | Fail-closed `PROFILE=asys` capture wrapper. |
 | `tune_varlen_*.sh`, `train_qwen35_varlen.py` | Variable-length SFT (LLaVA-NeXT JSONL, THD packing); Megatron-Bridge stack on `dockers/Dockerfile.Qwen35_varlen`, unchanged. |
-| `../../dockers/Dockerfile.Qwen35` | Image for the entry points (replaces the Megatron-Bridge image): Megatron-LM-for-sail at a pinned commit + `../../dockers/patches/qwen35-multimodal.patch`. |
+| `../../dockers/Dockerfile.Qwen35` | Image for the entry points (replaces the Megatron-Bridge image): Megatron-LM-for-sail at the merged revision, without the legacy multimodal patch. |
 
 ## Common Options
 
@@ -400,14 +442,14 @@ CUDA graphs off unless `CUDA_GRAPH_MODULES` is set.
 | `HF_MODEL` | Hugging Face model path or id; supplies the tokenizer and processor. |
 | `SEQ_LEN` | Packed sequence length (`--total-seq-length`). |
 | `NUM_IMAGES` | Number of images per sample (`0` for text-only, which also drops the encoder). |
-| `IMAGE_SIZE_W` / `IMAGE_SIZE_H` / `IMAGE_SEQ_LENGTH` | Mock image geometry (edges must be multiples of the ViT patch 16) and the vision-token budget. |
+| `IMAGE_SIZE_W` / `IMAGE_SIZE_H` / `IMAGE_SEQ_LENGTH` | Mock image geometry (edges must be multiples of 32 (ViT patch 16 × merge 2)) and the vision-token budget. |
 | `MBS` / `GA` | Micro-batch size and gradient accumulation; gbs = MBS x GA x DP. |
 | `TP` / `EP` / `PP` / `CP` | Parallel sizes. EP must divide DP and dense wrappers require EP=1; FSDP and PP are mutually exclusive. |
 | `CUDA_GRAPH_MODULES` | TE CUDA-graph module list; the wrappers set the per-model default and an empty value turns graphs off (the `†` configurations). |
 | `USE_FSDP` | Megatron-FSDP toggle; defaults to the wrapper's `USE_FSDP_DEFAULT`. |
 | `RECOMPUTE` | `1`/`0` full decoder recompute; `tune_122b_a10b.sh` defaults to `full` at `SEQ_LEN>=8192` and `none` below. |
 | `MTP_NUM_LAYERS` | MTP prediction depths. |
-| `DISPATCHER` / `FORCE_LOAD_BALANCING` | MoE dispatcher (`alltoall` or `flex`) and uniform router decisions for mock data. |
+| `DISPATCHER` / `FORCE_LOAD_BALANCING` | MoE dispatcher (`allgather`, `alltoall` or `flex`) and uniform router decisions for mock data. |
 | `ENABLE_VISION_CP` / `USE_PACKED_SEQUENCE` | Split the batch images across CP ranks / THD packing. |
 | `EXTRA_ARGS` | Additional entrypoint flags appended to the training command. The scripts already pass `--linear-cp-mode chunkwise`, so this is only needed for extra overrides. |
 | `TUNE_DRY_RUN` | `1` prints the torchrun command line and exits without launching. |

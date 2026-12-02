@@ -11,49 +11,37 @@ training_args() {
         --global-batch-size "$GBS"
         --adam-beta1 0.9
         --adam-beta2 0.95
-        --lr 1.2e-4
-        --min-lr 1.2e-5
+        --lr "$LR"
+        --min-lr "$MIN_LR"
         --lr-decay-style cosine
-        --lr-warmup-iters 100
-        --lr-decay-iters 2000
-        --weight-decay 0.1
+        --lr-warmup-iters "$LR_WARMUP_ITERS"
+        --lr-decay-iters "$LR_DECAY_ITERS"
+        --weight-decay "$WEIGHT_DECAY"
         --clip-grad 1.0
         --bf16
         --use-mcore-models
         --transformer-impl transformer_engine
         --enable-experimental
         --manual-gc
-        --manual-gc-interval 50
+        --manual-gc-interval "$MANUAL_GC_INTERVAL"
         --use-flash-attn
-        --calculate-per-token-loss
     )
+    if [[ "$CALCULATE_PER_TOKEN_LOSS" == 1 ]]; then
+        TRAINING_ARGS+=( --calculate-per-token-loss )
+    fi
     if (( MTP_NUM_LAYERS > 0 )); then
         TRAINING_ARGS+=(
             --mtp-num-layers "$MTP_NUM_LAYERS"
             --mtp-loss-scaling-factor 0.1
         )
     fi
-    if [[ -n "$CUDA_GRAPH_MODULES" ]]; then
-        # Megatron asserts this pairing: TE CUDA graphs plus expandable
-        # segments illegal-access unless the graph is kept out of the NCCL
-        # registration path.
-        export NCCL_GRAPH_REGISTER=0
-        local -a graph_modules
-        IFS=',' read -r -a graph_modules <<< "$CUDA_GRAPH_MODULES"
-        TRAINING_ARGS+=(
-            --cuda-graph-impl transformer_engine
-            --cuda-graph-modules "${graph_modules[@]}"
-            --cuda-graph-warmup-steps "$CUDA_GRAPH_WARMUP_STEPS"
-        )
-    fi
-
     LOGGING_ARGS=(
-        --eval-interval 500
-        --eval-iters 10
+        --eval-interval "$EVAL_INTERVAL"
+        --eval-iters "$EVAL_ITERS"
         --log-throughput
         --log-timers-to-tensorboard
-        --log-params-norm
     )
+    (( LOG_PARAMS_NORM == 1 )) && LOGGING_ARGS+=( --log-params-norm )
     if (( SAVE_CHECKPOINT == 1 )); then
         LOGGING_ARGS+=(
             --save-interval "$SAVE_INTERVAL"
@@ -62,12 +50,21 @@ training_args() {
     fi
 
     RECOMPUTE_ARGS=()
-    if (( RECOMPUTE == 1 )); then
+    local recompute_mode="${RECOMPUTE_MODE:-}"
+    [[ -n "$recompute_mode" ]] || { if (( RECOMPUTE == 1 )); then recompute_mode=full; else recompute_mode=none; fi; }
+    if [[ "$recompute_mode" == "full" ]]; then
         RECOMPUTE_ARGS=(
             --recompute-granularity full
             --recompute-method uniform
             --recompute-num-layers 1
         )
+    elif [[ "$recompute_mode" == "selective" ]]; then
+        local -a modules
+        IFS=',' read -r -a modules <<< "${RECOMPUTE_MODULES:-moe_act,layernorm,shared_experts}"
+        RECOMPUTE_ARGS=( --recompute-granularity selective --recompute-modules "${modules[@]}" )
+    elif [[ "$recompute_mode" != "none" ]]; then
+        echo "RECOMPUTE_MODE must be none, selective or full" >&2
+        return 2
     fi
     (( RECOMPUTE_VISION == 1 )) && RECOMPUTE_ARGS+=( --recompute-vision )
 

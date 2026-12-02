@@ -1,6 +1,5 @@
 # PPU M890 image for the Qwen3.5-VL recipes in best_practice/qwen3.5. No
-# Megatron-Bridge: training runs examples/multimodal_dev/pretrain_multimodal.py
-# from the Megatron-LM-for-sail checkout below.
+# Megatron-Bridge: the recipe entry uses the native MCore training loop.
 #
 # The same file also serves best_practice/qwen3.8-next-flash-cli: build with
 # MEGATRON_REF=feat/qwen38-next-flash and APPLY_MULTIMODAL_PATCH=false (the
@@ -42,25 +41,21 @@ RUN rm -f /root/.gitconfig && \
 WORKDIR /workspace/Megatron-LM-for-sail
 
 # Recipes are validated against this dev commit; override MEGATRON_REF to move.
-ARG MEGATRON_REF=6ee761e1fe2be1f6058f0612ce7e22c19d9839ff
+ARG MEGATRON_REF=401c023386a959c306af0a37f46f692fd57439ae
 
-# Adds the mock-image geometry, text-only, vision-CP and FSDP-exit flags the
-# qwen35 recipes pass; the greps fail the build if the patch stops landing
-# them. Set APPLY_MULTIMODAL_PATCH=false for the Qwen3.8 checkout (no patch;
-# the greps then gate pretrain_hybrid.py and the vendored QSA kernels).
-ARG APPLY_MULTIMODAL_PATCH="true"
-COPY dockers/patches/qwen35-multimodal.patch /tmp/qwen35-multimodal.patch
+# Qwen3.5 uses the merged recipe interfaces without applying model patches.
+# Retain the existing false selector for the separate Qwen3.8 image build.
+ARG APPLY_MULTIMODAL_PATCH="false"
 RUN git checkout "$MEGATRON_REF" \
-    && if [ "$APPLY_MULTIMODAL_PATCH" = "true" ]; then \
-        git apply /tmp/qwen35-multimodal.patch \
-        && grep -q -- '--image-size-w' examples/multimodal_dev/arguments.py \
-        && grep -q -- '--enable-vision-cp' examples/multimodal_dev/arguments.py; \
+    && if [ "$APPLY_MULTIMODAL_PATCH" != "false" ]; then \
+        echo "Qwen3.5 no longer uses image patches; use the pinned MCore revision" >&2; exit 2; \
+    elif [ -f examples/multimodal_dev/models/qwen35_vl/sail_model.py ]; then \
+        grep -q -- '--qwen35-implementation' examples/multimodal_dev/arguments.py; \
     else \
         test -f pretrain_hybrid.py \
         && test -f megatron/core/transformer/experimental_attention_variant/ops/miles_qsa_block_sparse_attn.py \
         && test -f megatron/core/transformer/experimental_attention_variant/ops/fa3_qsa_attn.py; \
     fi \
-    && rm -f /tmp/qwen35-multimodal.patch \
     && git rev-parse HEAD
 
 # torch comes from the base image, so install the runtime deps explicitly and
@@ -140,7 +135,7 @@ RUN SITE=$(python -c 'import site; print(site.getsitepackages()[0])') \
     && python -c "import importlib.metadata as m, flash_attn_interface as f; from packaging.version import Version; v = m.version('flash_attn_3'); assert Version(v).major == 3, v; assert hasattr(f, 'flash_attn_varlen_func'); print('flash_attn_3', v, 'ok')" \
     && python -c "from transformer_engine.pytorch.attention.dot_product_attention.utils import FlashAttentionUtils as F; assert F.v3_is_installed and F.fa3_version.major == 3, (F.v3_is_installed, F.fa3_version); print('te selects flash-attn', F.fa3_version)"
 
-# The patched checkout and its full stack must import, without Megatron-Bridge.
+# The checkout and its full stack must import, without Megatron-Bridge.
 RUN python -c "import megatron, megatron.core, transformer_engine, fla, causal_conv1d, flash_attn_interface; print('megatron stack import ok')" \
     && python -c "import importlib.util as u; assert u.find_spec('megatron.bridge') is None, 'Megatron-Bridge must not be installed in this image'; print('megatron-bridge absent')"
 

@@ -10,25 +10,19 @@
 # tower runs on the language ranks and --enable-vision-cp shards the images
 # across CP ranks (inert at CP=1).
 #
-# Not available on this path: the MIMO EP-overlap schedule
-# (--enable-ep-overlap), DeepEP autotune, vision activation offload,
-# MEGATRON_SWIGLU_USE_CUDAC / MEGATRON_MOE_TOPK_RECONSTRUCT, and the fused
-# pre-GDR GDN kernel (--gdn-fused-pre-gdr).
-#
-# Data shape: the mock provider does not resize, so 1920x1080 becomes 1920x1088
-# and two images need SEQ_LEN 16384. TP=1 keeps the whole 35B parameter set on
-# every rank; at 16384 tokens that is the memory ceiling. For 4096-token
-# text-only rows use NUM_IMAGES=0 SEQ_LEN=4096 (text-only also drops the vision
-# tower from the model).
+# Use the processed 1920x1088 image geometry from the dev mock dataset.
+# For the 4096-token text-only row set NUM_IMAGES=0 and SEQ_LEN=4096.
+# Set ENABLE_EP_OVERLAP=1 for fixed-length text with TP=CP=PP=1 and EP>1.
+# Set ENABLE_GDN_GATED_OUTPUT_NORM_FUSION=1 to fuse GDN output RMSNorm and gating.
+# Set ENABLE_DEEPEP_AUTOTUNE=0 to disable DeepEP dispatch and combine tuning.
 #
 # Launch the same command on both nodes; only RANK differs.
 # Results are saved under $OUTPUT_DIR/<tag>/train_node<RANK>.log
 
-OUTPUT_DIR_DEFAULT="./mfu_tuning_35b_a3b_megatron"
+OUTPUT_DIR_DEFAULT="./mfu_tuning_35b_a3b_mimo_cp"
 NNODES_DEFAULT=2
 MASTER_PORT_DEFAULT=29500
 HF_MODEL_DEFAULT="Qwen/Qwen3.5-35B-A3B"
-COPY_ENGINE_WRAPPER=1
 
 MODEL_VARIANT="${MODEL_VARIANT:-35b_a3b}"
 TP="${TP:-1}"
@@ -39,24 +33,29 @@ MBS="${MBS:-1}"
 GA="${GA:-8}"
 NUM_IMAGES="${NUM_IMAGES:-2}"
 IMAGE_SIZE_W="${IMAGE_SIZE_W:-1920}"
-IMAGE_SIZE_H="${IMAGE_SIZE_H:-1088}"
+IMAGE_SIZE_H="${IMAGE_SIZE_H:-1080}"
 IMAGE_SEQ_LENGTH="${IMAGE_SEQ_LENGTH:-8192}"
-SEQ_LEN="${SEQ_LEN:-16384}"
+SEQ_LEN="${SEQ_LEN:-4096}"
 ENABLE_VISION_CP="${ENABLE_VISION_CP:-1}"
-CUDA_GRAPH_MODULES="${CUDA_GRAPH_MODULES-attn}"
 USE_FSDP_DEFAULT=0
-MTP_NUM_LAYERS="${MTP_NUM_LAYERS:-1}"
+# The Bridge benchmark disables MTP before it constructs the model.
+MTP_NUM_LAYERS="${MTP_NUM_LAYERS:-0}"
+LR="${LR:-5e-6}"
+MIN_LR="${MIN_LR:-5e-7}"
+LR_WARMUP_ITERS="${LR_WARMUP_ITERS:-200}"
+LR_DECAY_ITERS="${LR_DECAY_ITERS:-300000}"
+WEIGHT_DECAY="${WEIGHT_DECAY:-0.033}"
+MANUAL_GC_INTERVAL="${MANUAL_GC_INTERVAL:-100}"
+EVAL_INTERVAL="${EVAL_INTERVAL:-0}"
+EVAL_ITERS="${EVAL_ITERS:-0}"
+LOG_PARAMS_NORM="${LOG_PARAMS_NORM:-0}"
 DISPATCHER="${DISPATCHER:-flex}"
 MOE_DISPATCHER_BACKEND="${MOE_DISPATCHER_BACKEND:-deepep}"
+MOE_ROUTER_LOAD_BALANCING_TYPE="${MOE_ROUTER_LOAD_BALANCING_TYPE:-global_aux_loss}"
 FORCE_LOAD_BALANCING="${FORCE_LOAD_BALANCING:-1}"
 
 source "$(dirname "${BASH_SOURCE[0]}")/internal/common.sh"
 apply_megatron_env
-
-# DeepEP-specific settings, only relevant for the 35B-A3B MoE.
-export DEEPEP_NUM_MAX_ICN_PEERS=16
-export DEEP_EP_WARMUP_ENABLED=1
-export PYTORCH_ENABLE_BROADCAST_SPECIALIZATION=1
 
 run_megatron "35ba3b_${SEQ_LEN}seq_${NUM_IMAGES}img_${IMAGE_SIZE_W}x${IMAGE_SIZE_H}_${MBS}mbs_${GA}ga${TAG_SUFFIX:-}" \
     ${EXTRA_ARGS:-}

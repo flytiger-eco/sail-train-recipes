@@ -66,18 +66,23 @@ qwen_model_resolve() {
 
 # qwen_validate_data_geometry: the mock provider does not resize. grid_thw and
 # the token span are built from the requested geometry, so every edge must be
-# patch-aligned and the token budget must cover the merged patches of every
+# aligned to patch size times merge size, and the token budget must cover every
 # image.
 qwen_validate_data_geometry() {
+    MODEL_IMAGE_SIZE_H="$IMAGE_SIZE_H"
     [[ "$DATASET_PROVIDER" == "mock" ]] || return 0
-    local img_h="${IMAGE_SIZE_H:-$IMAGE_SIZE}"
+    # Bridge's processor rounded the legacy 1080p recipe to the ViT grid.
+    if [[ "$IMAGE_SIZE_W" == 1920 && "$IMAGE_SIZE_H" == 1080 ]]; then
+        MODEL_IMAGE_SIZE_H=1088
+    fi
+    local img_h="${MODEL_IMAGE_SIZE_H:-$IMAGE_SIZE}"
     local img_w="${IMAGE_SIZE_W:-$IMAGE_SIZE}"
-    if (( img_h % 16 != 0 || img_w % 16 != 0 )); then
-        echo "mock image ${img_w}x${img_h} must be a multiple of the ViT patch size 16" >&2
+    if (( img_h % 32 != 0 || img_w % 32 != 0 )); then
+        echo "mock image ${img_w}x${img_h} must be a multiple of 32 (ViT patch 16 x merge 2)" >&2
         return 2
     fi
     if (( NUM_IMAGES > 0 )); then
-        local merged_per_image=$(( 2 * (img_h / 16 / 2) * (img_w / 16 / 2) ))
+        local merged_per_image=$(( (img_h / 16 / 2) * (img_w / 16 / 2) ))
         local merged=$(( NUM_IMAGES * merged_per_image ))
         if (( IMAGE_SEQ_LENGTH < merged )); then
             echo "IMAGE_SEQ_LENGTH=${IMAGE_SEQ_LENGTH} < ${merged} merged vision tokens" >&2
@@ -108,12 +113,12 @@ qwen_model_args() {
         --vision-num-layers "$VISION_NUM_LAYERS"
     )
     [[ -n "$IMAGE_SIZE_W" ]] && multimodal_args+=( --image-size-w "$IMAGE_SIZE_W" )
-    [[ -n "$IMAGE_SIZE_H" ]] && multimodal_args+=( --image-size-h "$IMAGE_SIZE_H" )
-    (( ENABLE_VISION_CP == 1 )) && multimodal_args+=( --enable-vision-cp )
+    [[ -n "$MODEL_IMAGE_SIZE_H" ]] && multimodal_args+=( --image-size-h "$MODEL_IMAGE_SIZE_H" )
     # A text-only run never calls the encoder; Megatron-FSDP hangs on an unused
     # unit because it never receives gradients, so omit it from the model.
     if (( DISABLE_VISION_ENCODER_OVERRIDE == 1 )) || { (( NUM_IMAGES == 0 )) && [[ "$DATASET_PROVIDER" == "mock" ]]; }; then
         multimodal_args+=( --disable-vision-encoder )
+
     fi
     (( USE_PACKED_SEQUENCE == 1 )) && multimodal_args+=( --use-packed-sequence )
 
@@ -176,7 +181,7 @@ qwen_model_args() {
             --moe-ffn-hidden-size "$moe_ffn"
             --moe-shared-expert-intermediate-size "$moe_shared"
             --moe-shared-expert-gate
-            --moe-router-load-balancing-type aux_loss
+            --moe-router-load-balancing-type "${MOE_ROUTER_LOAD_BALANCING_TYPE:-aux_loss}"
             --moe-router-topk "$moe_topk"
             --moe-grouped-gemm
             --moe-aux-loss-coeff 1e-3
@@ -185,14 +190,20 @@ qwen_model_args() {
             --moe-router-fusion
         )
         case "$DISPATCHER" in
-            alltoall) moe_args+=( --moe-token-dispatcher-type alltoall ) ;;
+            allgather|alltoall) moe_args+=( --moe-token-dispatcher-type "$DISPATCHER" ) ;;
             flex)     moe_args+=( --moe-token-dispatcher-type flex
                                   --moe-flex-dispatcher-backend "${MOE_DISPATCHER_BACKEND:-deepep}" ) ;;
-            *) echo "Unsupported DISPATCHER=$DISPATCHER (expected alltoall or flex)" >&2; return 2 ;;
+            *) echo "Unsupported DISPATCHER=$DISPATCHER (expected allgather, alltoall or flex)" >&2; return 2 ;;
         esac
+        if [[ "$DISPATCHER" == flex && "${MOE_DISPATCHER_BACKEND:-deepep}" == deepep &&
+              -n "${MOE_DEEPEP_NUM_SMS:-}" ]]; then
+            moe_args+=( --moe-flex-dispatcher-num-sms "$MOE_DEEPEP_NUM_SMS" )
+        fi
         # Perf / mock-data only: forces uniform routing and freezes
         # data-dependent routing, so never enable it for a real finetune.
-        (( FORCE_LOAD_BALANCING == 1 )) && moe_args+=( --moe-router-force-load-balancing )
+        if [[ "$DATASET_PROVIDER" == mock ]] && (( FORCE_LOAD_BALANCING == 1 )); then
+            moe_args+=( --moe-router-force-load-balancing )
+        fi
     fi
 
     # HybridModel orders each historical GPT block as two layers: the attention
@@ -216,7 +227,7 @@ qwen_model_args() {
         "${multimodal_args[@]}"
         "${language_args[@]}"
         --hybrid-layer-pattern "$pattern"
-        "${moe_args[@]}"
+        ${moe_args[@]+"${moe_args[@]}"}
     )
     return 0
 }

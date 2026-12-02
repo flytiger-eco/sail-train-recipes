@@ -2,9 +2,8 @@
 #
 # Shared launcher for the Megatron-LM-for-sail Qwen3.5-VL recipes.
 #
-# Drives Megatron-LM-for-sail's own multimodal entry point
-# (examples/multimodal_dev/pretrain_multimodal.py); nothing on this path
-# imports megatron.bridge. The model description lives in
+# Drives the Qwen3.5 recipe entry point and Megatron-LM-for-sail's native
+# training loop. The model description lives in
 # qwen_model_template.sh, the parallel layout in parallel_template.sh and the
 # training loop in training_template.sh; this file keeps the environment,
 # validation wiring, command assembly and artifact handling.
@@ -25,7 +24,7 @@
 #   SEQ_LEN             packed sequence length (--total-seq-length)
 #   NUM_IMAGES          mock images per sample; 0 emits a text-only sample
 #   IMAGE_SIZE          square mock image edge (wrappers default to 1088 high x
-#                       1920 wide); must be a multiple of the ViT patch size 16
+#                       1920 wide); must be a multiple of patch 16 x merge 2
 #   IMAGE_SIZE_W/H      per-axis override of IMAGE_SIZE
 #   IMAGE_SEQ_LENGTH    vision-token budget; must cover every merged patch token
 #   ENABLE_VISION_CP    1 = split the batch images across CP ranks
@@ -37,7 +36,7 @@
 #                       rejected, and the wrapper default (USE_FSDP_DEFAULT) is
 #                       downgraded to 0.
 #   USE_FSDP_DEFAULT    the wrapper's default when USE_FSDP is unset
-#   DISPATCHER          alltoall | flex (MoE only)
+#   DISPATCHER          allgather | alltoall | flex (MoE only)
 #   FORCE_LOAD_BALANCING 1 = uniform router decisions (perf/mock data only)
 #   MTP_NUM_LAYERS      MTP prediction depths
 #   RECOMPUTE           1 = full uniform decoder recompute
@@ -60,8 +59,15 @@ MASTER_PORT="${MASTER_PORT:-$MASTER_PORT_DEFAULT}"
 TRAIN_ITERS="${TRAIN_ITERS:-20}"
 LOG_INTERVAL="${LOG_INTERVAL:-1}"
 HF_MODEL="${HF_MODEL:-$HF_MODEL_DEFAULT}"
-MEGATRON_LM_PATH="${MEGATRON_LM_PATH:-/workspace/Megatron-LM-for-sail}"
-ENTRYPOINT="${ENTRYPOINT:-${MEGATRON_LM_PATH}/examples/multimodal_dev/pretrain_multimodal.py}"
+_HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+export MEGATRON_LM_PATH="${MEGATRON_LM_PATH:-/workspace/Megatron-LM-for-sail}"
+case "${SCRIPT:-}" in
+    ""|train_qwen35_vl_mimo.py|./train_qwen35_vl_mimo.py|train_qwen35_vl_vlm.py|./train_qwen35_vl_vlm.py) ;;
+    *) ENTRYPOINT="${ENTRYPOINT:-$SCRIPT}" ;;
+esac
+ENTRYPOINT="${ENTRYPOINT:-${_HERE}/../pretrain_qwen35.py}"
+source "${_HERE}/sail_optimizations.sh"
+sail_model_optimization_defaults
 
 # ─── Profiling window (one-based, inclusive) ────────────────────────────────
 ENABLE_PROFILER="${ENABLE_PROFILER:-0}"
@@ -90,8 +96,8 @@ elif [[ "$ENABLE_PROFILER" == "1" ]]; then
     PROFILE_MODE=torch
 fi
 
-# Traces are captured during the CUDA-graph warmup, whose iterations run
-# eagerly, so the window never covers graph capture or replay.
+# Keep the default eager window; torch profiling may also sample steady-state
+# graph replay when an explicit later window is requested.
 CUDA_GRAPH_WARMUP_STEPS="${CUDA_GRAPH_WARMUP_STEPS:-5}"
 PROFILE_STEP_START="${PROFILE_STEP_START:-}"
 PROFILE_STEP_END="${PROFILE_STEP_END:-}"
@@ -121,8 +127,12 @@ esac
 if (( PROFILE_STEP_START < 1 || PROFILE_STEP_END < PROFILE_STEP_START )); then
     echo "invalid profiling window ${PROFILE_STEP_START}-${PROFILE_STEP_END}" >&2; exit 2
 fi
-if (( PROFILE_STEP_END > CUDA_GRAPH_WARMUP_STEPS )); then
+if [[ "$PROFILE_MODE" == "asys" ]] && (( PROFILE_STEP_END > CUDA_GRAPH_WARMUP_STEPS )); then
     echo "profiling window ${PROFILE_STEP_START}-${PROFILE_STEP_END} exceeds the ${CUDA_GRAPH_WARMUP_STEPS} eager warmup steps" >&2
+    exit 2
+fi
+if [[ "$PROFILE_MODE" == "torch" ]] && (( PROFILE_STEP_END > TRAIN_ITERS )); then
+    echo "profiling window ends after TRAIN_ITERS=${TRAIN_ITERS}" >&2
     exit 2
 fi
 
@@ -140,21 +150,20 @@ SEQ_LEN="${SEQ_LEN:-4096}"
 ENABLE_VISION_CP="${ENABLE_VISION_CP:-0}"
 DISABLE_VISION_ENCODER_OVERRIDE="${DISABLE_VISION_ENCODER:-0}"
 USE_PACKED_SEQUENCE="${USE_PACKED_SEQUENCE:-0}"
-DISPATCHER="${DISPATCHER:-alltoall}"
-# GDN context-parallel strategy; inert at CP=1. Chunkwise is the default;
-# 122B-A10B overrides it to headwise at CP>1 (its chunkwise path deadlocks at
-# the first GDN layer).
-LINEAR_CP_MODE="${LINEAR_CP_MODE:-chunkwise}"
+CALCULATE_PER_TOKEN_LOSS_DEFAULT=1
 CP_PARTITION_MODE="${CP_PARTITION_MODE:-}"
 CUDA_GRAPH_MODULES="${CUDA_GRAPH_MODULES:-}"
+if [[ "${ENABLE_CUDA_GRAPH:-1}" == "0" ]]; then
+    CUDA_GRAPH_MODULES=""
+fi
 TP="${TP:-1}"
 EP="${EP:-1}"
 PP="${PP:-1}"
 CP="${CP:-1}"
 ETP="${ETP:-1}"
 MTP_NUM_LAYERS="${MTP_NUM_LAYERS:-0}"
-FORCE_LOAD_BALANCING="${FORCE_LOAD_BALANCING:-0}"
 RECOMPUTE="${RECOMPUTE:-0}"
+RECOMPUTE_MODE="${RECOMPUTE_MODE:-}"
 RECOMPUTE_VISION="${RECOMPUTE_VISION:-0}"
 GA="${GA:-1}"
 CKPT_LOAD="${CKPT_LOAD:-}"
@@ -171,90 +180,80 @@ USE_FSDP=${USE_FSDP:-${USE_FSDP_DEFAULT:-0}}
 MBS="${MBS:-1}"
 
 # ─── Module templates ───────────────────────────────────────────────────────
-_HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${_HERE}/qwen_model_template.sh"
 source "${_HERE}/parallel_template.sh"
 source "${_HERE}/training_template.sh"
 
+if [[ -n "${BEST_LANG:-}" ]]; then
+    apply_legacy_component language "$BEST_LANG" || exit $?
+fi
+if declare -F apply_recipe_parallel_defaults >/dev/null; then
+    apply_recipe_parallel_defaults
+fi
+DISPATCHER="${DISPATCHER:-alltoall}"
+LINEAR_CP_MODE="${LINEAR_CP_MODE:-chunkwise}"
+FORCE_LOAD_BALANCING="${FORCE_LOAD_BALANCING:-0}"
+if [[ -n "${BEST_IMG:-}" ]]; then
+    apply_legacy_component images "$BEST_IMG" || exit $?
+fi
+# Bridge called the zigzag head all-to-all path "legacy".
+[[ "$LINEAR_CP_MODE" == legacy ]] && LINEAR_CP_MODE=headwise
+
+# Match Bridge's loss normalization after resolving the legacy topology.
+if [[ "$DATASET_PROVIDER" == mock && "$USE_PACKED_SEQUENCE" == 0 && "$CP" == 1 ]] &&
+    [[ "$MODEL_VARIANT" == 27b || "$MODEL_VARIANT" == 35b_a3b ]]; then
+    CALCULATE_PER_TOKEN_LOSS_DEFAULT=0
+fi
+CALCULATE_PER_TOKEN_LOSS="${CALCULATE_PER_TOKEN_LOSS:-$CALCULATE_PER_TOKEN_LOSS_DEFAULT}"
+
 qwen_model_resolve
+# Restore the measured Bridge defaults for dense models. MoE wrappers set
+# their own defaults before sourcing this file.
+if (( NUM_EXPERTS == 0 )); then
+    sail_dense_optimization_defaults
+    # Bridge's scheduler overwrote the optimizer's 0.1 with constant 0.033.
+    WEIGHT_DECAY="${WEIGHT_DECAY:-0.033}"
+    LR="${LR:-5e-6}"; MIN_LR="${MIN_LR:-5e-7}"
+    LR_WARMUP_ITERS="${LR_WARMUP_ITERS:-200}"
+    LR_DECAY_ITERS="${LR_DECAY_ITERS:-300000}"
+    MANUAL_GC_INTERVAL="${MANUAL_GC_INTERVAL:-100}"
+    EVAL_INTERVAL="${EVAL_INTERVAL:-0}"; EVAL_ITERS="${EVAL_ITERS:-0}"
+    LOG_PARAMS_NORM="${LOG_PARAMS_NORM:-0}"
+else
+    sail_moe_optimization_defaults
+    WEIGHT_DECAY="${WEIGHT_DECAY:-0.1}"
+    LR="${LR:-1.2e-4}"; MIN_LR="${MIN_LR:-1.2e-5}"
+    LR_WARMUP_ITERS="${LR_WARMUP_ITERS:-100}"
+    LR_DECAY_ITERS="${LR_DECAY_ITERS:-2000}"
+    MANUAL_GC_INTERVAL="${MANUAL_GC_INTERVAL:-50}"
+    EVAL_INTERVAL="${EVAL_INTERVAL:-500}"; EVAL_ITERS="${EVAL_ITERS:-10}"
+    LOG_PARAMS_NORM="${LOG_PARAMS_NORM:-1}"
+fi
 parallel_validate || exit $?
 qwen_validate_data_geometry || exit $?
 
 # ─── Environment ────────────────────────────────────────────────────────────
-# The Megatron-side knobs that only exist in the Bridge image
-# (MEGATRON_SWIGLU_USE_CUDAC, MEGATRON_MOE_TOPK_RECONSTRUCT) are not set:
-# Megatron-LM-for-sail dev does not carry those patched kernels.
+# The dense SwiGLU kernel is included by Dockerfile.Qwen35. The native Flex
+# dispatcher consumes the compact top-k indices supplied by supported TE builds.
 COPY_ENGINE_WRAPPER="${COPY_ENGINE_WRAPPER:-0}"
-
-apply_megatron_env() {
-    export PYTORCH_CUDA_ALLOC_CONF="expandable_segments:True"
-    export FLA_CACHE_MODE="${FLA_CACHE_MODE:-default}"
-    ENABLE_COPY_ENGINE="${ENABLE_COPY_ENGINE:-0}"
-    case "$ENABLE_COPY_ENGINE" in
-        1)
-            export ENABLE_COPY_ENGINE=1
-            export PCCL_CTA_POLICY=2
-            export PCCL_CE_ENABLE_RS=1
-            if [[ "$COPY_ENGINE_WRAPPER" == "1" ]]; then
-                export PCCL_CE_ENABLE_AR=1
-                export CPATH="/usr/local/pccl/nccl_wrapper/include${CPATH:+:$CPATH}"
-                export CPLUS_INCLUDE_PATH="/usr/local/pccl/nccl_wrapper/include${CPLUS_INCLUDE_PATH:+:$CPLUS_INCLUDE_PATH}"
-                export LIBRARY_PATH="/usr/local/pccl/nccl_wrapper/lib${LIBRARY_PATH:+:$LIBRARY_PATH}"
-                export LD_LIBRARY_PATH="/usr/local/pccl/nccl_wrapper/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-            else
-                export NCCL_CTA_POLICY=2
-            fi
-            ;;
-        0)
-            export ENABLE_COPY_ENGINE=0
-            export PCCL_CTA_POLICY=0x1
-            export PCCL_CE_ENABLE_RS=0
-            if [[ "$COPY_ENGINE_WRAPPER" == "1" ]]; then
-                export PCCL_CE_ENABLE_AR=0
-            else
-                export NCCL_CTA_POLICY=0x1
-            fi
-            ;;
-        *)
-            echo "ENABLE_COPY_ENGINE must be 0 or 1" >&2
-            exit 2
-            ;;
-    esac
-
-    export NCCL_GRAPH_REGISTER=0
-    export PCCL_GRAPH_REGISTER=0
-    export PCCL_RAS_ENABLE="${PCCL_RAS_ENABLE:-0}"
-    export TORCHINDUCTOR_QUIESCE_ASYNC_COMPILE_POOL="${TORCHINDUCTOR_QUIESCE_ASYNC_COMPILE_POOL:-0}"
-    export MEGATRON_LOGGING_LEVEL=20
-    export NVTE_CPU_OFFLOAD_V1=1
-    export UB_SKIPMC=1
-    export NVTE_USE_CUTLASS_GROUPED_GEMM=1
-    export NVTE_GG_ALLOW_FP32_ACCUM="${NVTE_GG_ALLOW_FP32_ACCUM:-1}"
-    export NVTE_CUTLASS3_INCLUDE_DIR="${NVTE_CUTLASS3_INCLUDE_DIR:-/usr/local/lib/python3.12/site-packages/include/cutlass3}"
-    export TRITON_CACHE_DIR=/tmp/triton_cache_$(hostname)
-    export PYTORCH_ENABLE_PPU_ELEMENTWISE_OPT=1
-    # The fused-attention kernels run through TE on this path.
-    export NVTE_FUSED_ATTN=1
-    # Same value the Bridge recipe used; this path has no shared env apply, so
-    # the launcher sets it.
-    export CUDA_DEVICE_MAX_CONNECTIONS=1
-}
 
 # ─── Command assembly ───────────────────────────────────────────────────────
 build_megatron_args() {
+    sail_optimization_args || exit $?
     qwen_model_args || exit $?
     parallel_args
-    training_args
+    training_args || exit $?
     MEGATRON_ARGS=(
         --tokenizer-type HuggingFaceTokenizer
         --tokenizer-model "${TOKENIZER_MODEL:-$HF_MODEL}"
         "${TRAINING_ARGS[@]}"
+        ${SAIL_OPTIMIZATION_ARGS[@]+"${SAIL_OPTIMIZATION_ARGS[@]}"}
         "${PARALLEL_ARGS[@]}"
         "${LOGGING_ARGS[@]}"
         "${QWEN_MODEL_ARGS[@]}"
-        "${RECOMPUTE_ARGS[@]}"
-        "${FSDP_ARGS[@]}"
-        "${CKPT_ARGS[@]}"
+        ${RECOMPUTE_ARGS[@]+"${RECOMPUTE_ARGS[@]}"}
+        ${FSDP_ARGS[@]+"${FSDP_ARGS[@]}"}
+        ${CKPT_ARGS[@]+"${CKPT_ARGS[@]}"}
     )
 }
 
@@ -284,10 +283,15 @@ run_megatron() {
 
     local -a profile_args=()
     if [[ "$PROFILE_MODE" == "torch" ]]; then
-        # Megatron's profiler counts training iterations from zero; the window
-        # here is one-based.
+        export MEGATRON_TORCH_PROFILE_DIR="$profile_dir"
+        export MEGATRON_TORCH_MEMORY_SNAPSHOT="${profile_dir}/memory_snapshot_node${RANK}.pickle"
+        # The pinned MCore CLI converter requires --profile as its master
+        # switch; --use-pytorch-profiler selects torch instead of nsys.
+        # The launcher window is one-based and inclusive.
         profile_args=(
             --profile
+            --use-pytorch-profiler
+            --pytorch-profiler-collect-shapes
             --profile-step-start $(( PROFILE_STEP_START - 1 ))
             --profile-step-end "$PROFILE_STEP_END"
             --profile-ranks "${PROFILE_RANKS:-0}"
@@ -315,10 +319,10 @@ run_megatron() {
         "$ENTRYPOINT"
         --train-iters "$TRAIN_ITERS"
         --log-interval "$LOG_INTERVAL"
-        --tensorboard-dir "${log_dir}/tensorboard"
-        "${profile_args[@]}"
+        --tensorboard-dir "${log_dir}/tensorboard_node${RANK}"
+        ${profile_args[@]+"${profile_args[@]}"}
         "${MEGATRON_ARGS[@]}"
-        "${run_args[@]}")
+        ${run_args[@]+"${run_args[@]}"})
 
     local meta_dir="${log_dir}/meta"
     mkdir -p "$meta_dir"
@@ -344,6 +348,22 @@ run_megatron() {
         echo "tp=${TP} ep=${EP} pp=${PP} cp=${CP} etp=${ETP} dp=${DP}"
         echo "mbs=${MBS} ga=${GA} gbs=${GBS}"
         echo "fsdp=${USE_FSDP}"
+        echo "cp_comm_type=${CP_COMM_TYPE}"
+        echo "nccl_communicator_config_path=${NCCL_COMMUNICATOR_CONFIG_PATH:-}"
+        echo "grad_overlap=${ENABLE_GRAD_OVERLAP}"
+        echo "gdn_fused_pre_gdr=${ENABLE_GDN_FUSED_PRE_GDR}"
+        echo "calculate_per_token_loss=${CALCULATE_PER_TOKEN_LOSS}"
+        echo "mtp_num_layers=${MTP_NUM_LAYERS}"
+        echo "cuda_graph_modules=${CUDA_GRAPH_MODULES}"
+        echo "cross_entropy_fusion_impl=${CROSS_ENTROPY_FUSION_IMPL}"
+        echo "weight_decay=${WEIGHT_DECAY}"
+        echo "dense_swiglu_cudac=${MEGATRON_SWIGLU_USE_CUDAC:-0}"
+        echo "vision_fusion=${MEGATRON_VISION_FUSION:-0}"
+        echo "vision_rope_tiled=${MEGATRON_VISION_ROPE_TILED:-0}"
+        echo "skip_singleton_pixel_cat=${MEGATRON_SKIP_SINGLETON_PIXEL_CAT:-0}"
+        echo "cuda_device_max_connections=${CUDA_DEVICE_MAX_CONNECTIONS:-unset}"
+        echo "vision_fixed_length_attention=${MEGATRON_VISION_FIXED_LENGTH_ATTENTION:-0}"
+        echo "vision_offload_num_layers=${VISION_OFFLOAD_NUM_LAYERS:-0}"
         echo "cuda_graph_warmup_steps=${CUDA_GRAPH_WARMUP_STEPS}"
         echo "started_at=$(date -u '+%F %T') UTC"
     } > "${meta_dir}/run.env"
