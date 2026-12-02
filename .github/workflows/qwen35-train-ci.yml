@@ -32,6 +32,9 @@ jobs:
     name: qwen35 smoke
     runs-on: k8s-runner-group-cpu-flytiger
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: flytiger-eco/shared-workflows/cluster-task@main
         with:
           image: ${{ vars.QWEN35_IMAGE }}
@@ -110,6 +113,9 @@ jobs:
             nodes: 2
             timeout: 90
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: flytiger-eco/shared-workflows/cluster-task@main
         with:
           image: ${{ vars.QWEN35_IMAGE_VARLEN }}

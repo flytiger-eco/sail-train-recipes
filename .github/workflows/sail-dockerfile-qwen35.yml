@@ -20,10 +20,10 @@ on:
         required: false
         default: ""
       apply_multimodal_patch:
-        description: "APPLY_MULTIMODAL_PATCH (false = Qwen3.8 build)"
+        description: "Legacy compatibility option; keep false (model patches are retired)"
         required: false
         type: boolean
-        default: true
+        default: false
       image_name:
         description: "image name suffix (qwen35 / qwen38)"
         required: false
@@ -112,7 +112,7 @@ jobs:
             IMAGE_NAME="qwen35"
           fi
           if [ -z "${APPLY_MULTIMODAL_PATCH}" ]; then
-            APPLY_MULTIMODAL_PATCH="true"
+            APPLY_MULTIMODAL_PATCH="false"
           fi
           if [ -z "${IMAGE_TAG}" ]; then
             IMAGE_TAG="ghcr.io/${OWNER}/sail-train-recipes:${IMAGE_NAME}"
