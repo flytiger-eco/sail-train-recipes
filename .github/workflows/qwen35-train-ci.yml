@@ -4,7 +4,7 @@ name: Qwen3.5 cluster training CI
 # declaration, pins it to a commit SHA, and launches the image on the training
 # nodes: one container per node, the command run once per rank.
 #
-# This workflow covers the fixed-length sweep and smoke launcher.
+# Three jobs: the fixed-length sweep, the smoke launcher and the varlen grid.
 #
 #  * qwen35-smoke runs best_practice/qwen3.5/internal/smoke.sh on one
 #    8-GPU node: the proxy model (no checkpoint), multi-image mock data, THD
