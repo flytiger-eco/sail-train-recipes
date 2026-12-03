@@ -49,6 +49,10 @@ upstream_optimization_defaults() {
         ENABLE_GDN_FUSED_PRE_GDR="${ENABLE_GDN_FUSED_PRE_GDR:-1}"
         MOE_DEEPEP_NUM_SMS="${MOE_DEEPEP_NUM_SMS:-20}"
     fi
+    # 122B-A10B has a single KV head, so a2a cannot split K/V across CP ranks.
+    if [[ "$MODEL_VARIANT" == 122b_a10b ]] && (( CP > 1 )); then
+        CP_COMM_TYPE="${CP_COMM_TYPE:-p2p}"
+    fi
     if (( NUM_EXPERTS == 0 )); then
         CP_COMM_TYPE="${CP_COMM_TYPE:-p2p}"
         ENABLE_GRAD_OVERLAP="${ENABLE_GRAD_OVERLAP:-1}"
