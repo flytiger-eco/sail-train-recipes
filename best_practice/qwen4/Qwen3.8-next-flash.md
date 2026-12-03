@@ -134,7 +134,7 @@ docker build -f dockers/Dockerfile.Qwen35 \
 
 The same switches are exposed as `workflow_dispatch` inputs on the
 `sail-dockerfile-qwen35.yml` workflow (`megatron_ref` /
-`apply_multimodal_patch` / `image_name=qwen38`). The optional QSA
+`image_name=qwen38`). The optional QSA
 `flash_attn_3` wheel (needed only for `ppu_fa3`) is deliberately not baked
 in. The validated stacks:
 
