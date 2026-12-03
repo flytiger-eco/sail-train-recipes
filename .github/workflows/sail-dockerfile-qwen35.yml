@@ -117,7 +117,7 @@ jobs:
             echo "EOF"
           } >> "${GITHUB_OUTPUT}"
 
-          # Dockerfile.Qwen35 的基础镜像写死在 FROM 中, 仅支持 GIT_PROXY / GIT_SSL_VERIFY
+          # Dockerfile.Qwen35 的基础镜像写死在 FROM 中；可覆盖 GIT_PROXY / GIT_SSL_VERIFY / MEGATRON_REF。
           {
             echo "build_args<<EOF"
             if [ -n "${GIT_PROXY}" ]; then
