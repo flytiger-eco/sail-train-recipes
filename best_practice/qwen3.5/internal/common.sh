@@ -65,9 +65,11 @@ case "${SCRIPT:-}" in
     ""|train_qwen35_vl_mimo.py|./train_qwen35_vl_mimo.py|train_qwen35_vl_vlm.py|./train_qwen35_vl_vlm.py) ;;
     *) ENTRYPOINT="${ENTRYPOINT:-$SCRIPT}" ;;
 esac
-ENTRYPOINT="${ENTRYPOINT:-${_HERE}/../pretrain_qwen35.py}"
+ENTRYPOINT_OVERRIDE="${ENTRYPOINT:-}"
+source "${_HERE}/upstream_optimizations.sh"
 source "${_HERE}/sail_optimizations.sh"
-sail_model_optimization_defaults
+apply_upstream_optimizations
+apply_sail_optimizations  # Comment out to use only upstream optimizations.
 
 # ─── Profiling window (one-based, inclusive) ────────────────────────────────
 ENABLE_PROFILER="${ENABLE_PROFILER:-0}"
@@ -206,11 +208,12 @@ if [[ "$DATASET_PROVIDER" == mock && "$USE_PACKED_SEQUENCE" == 0 && "$CP" == 1 ]
 fi
 CALCULATE_PER_TOKEN_LOSS="${CALCULATE_PER_TOKEN_LOSS:-$CALCULATE_PER_TOKEN_LOSS_DEFAULT}"
 
+"$MODEL_RUNTIME_DEFAULTS" || exit $?
 qwen_model_resolve
+"$OPTIMIZATION_DEFAULTS" || exit $?
 # Restore the measured Bridge defaults for dense models. MoE wrappers set
 # their own defaults before sourcing this file.
 if (( NUM_EXPERTS == 0 )); then
-    sail_dense_optimization_defaults
     # Bridge's scheduler overwrote the optimizer's 0.1 with constant 0.033.
     WEIGHT_DECAY="${WEIGHT_DECAY:-0.033}"
     LR="${LR:-5e-6}"; MIN_LR="${MIN_LR:-5e-7}"
@@ -220,7 +223,6 @@ if (( NUM_EXPERTS == 0 )); then
     EVAL_INTERVAL="${EVAL_INTERVAL:-0}"; EVAL_ITERS="${EVAL_ITERS:-0}"
     LOG_PARAMS_NORM="${LOG_PARAMS_NORM:-0}"
 else
-    sail_moe_optimization_defaults
     WEIGHT_DECAY="${WEIGHT_DECAY:-0.1}"
     LR="${LR:-1.2e-4}"; MIN_LR="${MIN_LR:-1.2e-5}"
     LR_WARMUP_ITERS="${LR_WARMUP_ITERS:-100}"
@@ -239,15 +241,16 @@ COPY_ENGINE_WRAPPER="${COPY_ENGINE_WRAPPER:-0}"
 
 # ─── Command assembly ───────────────────────────────────────────────────────
 build_megatron_args() {
-    sail_optimization_args || exit $?
+    "$OPTIMIZATION_ARGS_BUILDER" || exit $?
     qwen_model_args || exit $?
+    [[ "$QWEN35_RUNTIME" != sail ]] || sail_model_args || exit $?
     parallel_args
     training_args || exit $?
     MEGATRON_ARGS=(
         --tokenizer-type HuggingFaceTokenizer
         --tokenizer-model "${TOKENIZER_MODEL:-$HF_MODEL}"
         "${TRAINING_ARGS[@]}"
-        ${SAIL_OPTIMIZATION_ARGS[@]+"${SAIL_OPTIMIZATION_ARGS[@]}"}
+        ${OPTIMIZATION_ARGS[@]+"${OPTIMIZATION_ARGS[@]}"}
         "${PARALLEL_ARGS[@]}"
         "${LOGGING_ARGS[@]}"
         "${QWEN_MODEL_ARGS[@]}"
@@ -276,7 +279,7 @@ run_megatron() {
     echo ""
     echo "════════════════════════════════════════════════════════"
     echo "  EXP : ${tag}"
-    echo "  RUN : Megatron-LM-for-sail entry point"
+    echo "  RUN : ${QWEN35_RUNTIME} (${ENTRYPOINT})"
     echo "  LOG : ${log_file}"
     [[ "$PROFILE_MODE" != "off" ]] && echo "  PROF: ${PROFILE_MODE} steps ${PROFILE_STEP_START}-${PROFILE_STEP_END} -> ${profile_dir}"
     echo "════════════════════════════════════════════════════════"
@@ -342,6 +345,7 @@ run_megatron() {
         echo "master_addr=${MASTER_ADDR}"
         echo "master_port=${MASTER_PORT}"
         echo "entrypoint=${ENTRYPOINT}"
+        echo "qwen35_runtime=${QWEN35_RUNTIME}"
         echo "megatron_lm_path=${MEGATRON_LM_PATH}"
         echo "hf_model=${HF_MODEL}"
         echo "model_variant=${MODEL_VARIANT}"

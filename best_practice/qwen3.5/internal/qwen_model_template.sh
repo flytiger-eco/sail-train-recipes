@@ -107,19 +107,10 @@ qwen_model_args() {
         --use-vanilla-collate-fn
         --image-token-id 248056
         --image-size "$IMAGE_SIZE"
-        --num-images "$NUM_IMAGES"
         --total-seq-length "$SEQ_LEN"
         --image-seq-length "$IMAGE_SEQ_LENGTH"
         --vision-num-layers "$VISION_NUM_LAYERS"
     )
-    [[ -n "$IMAGE_SIZE_W" ]] && multimodal_args+=( --image-size-w "$IMAGE_SIZE_W" )
-    [[ -n "$MODEL_IMAGE_SIZE_H" ]] && multimodal_args+=( --image-size-h "$MODEL_IMAGE_SIZE_H" )
-    # A text-only run never calls the encoder; Megatron-FSDP hangs on an unused
-    # unit because it never receives gradients, so omit it from the model.
-    if (( DISABLE_VISION_ENCODER_OVERRIDE == 1 )) || { (( NUM_IMAGES == 0 )) && [[ "$DATASET_PROVIDER" == "mock" ]]; }; then
-        multimodal_args+=( --disable-vision-encoder )
-
-    fi
     (( USE_PACKED_SEQUENCE == 1 )) && multimodal_args+=( --use-packed-sequence )
 
     local -a language_args=(

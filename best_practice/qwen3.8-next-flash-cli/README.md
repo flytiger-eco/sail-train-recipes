@@ -34,12 +34,11 @@ clone is needed):
 ```bash
 docker build -f dockers/Dockerfile.Qwen35 \
   --build-arg MEGATRON_REF=feat/qwen38-next-flash \
-  --build-arg APPLY_MULTIMODAL_PATCH=false \
   -t ppu-qwen38:M890 .
 ```
 
 On GitHub, dispatch the `sail-dockerfile-qwen35.yml` workflow with
-`megatron_ref=feat/qwen38-next-flash`, `apply_multimodal_patch=false`,
+`megatron_ref=feat/qwen38-next-flash`,
 `image_name=qwen38` to build and push the same image to GHCR.
 
 **2 — start the container** (per node, host shell with docker; then exec in):
@@ -123,18 +122,17 @@ flags (`--data-path` and friends) via `EXTRA_ARGS`.
 
 The recipe reuses `dockers/Dockerfile.Qwen35` — the Qwen4-Exp/QSA support
 rides on the Megatron checkout the image already clones, so the Qwen3.8 build
-only flips two build args (no patch; the QSA kernels are gated by greps):
+only overrides MEGATRON_REF (no model patch; the QSA kernels are gated by greps):
 
 ```bash
 docker build -f dockers/Dockerfile.Qwen35 \
   --build-arg MEGATRON_REF=feat/qwen38-next-flash \
-  --build-arg APPLY_MULTIMODAL_PATCH=false \
   -t ppu-qwen38:M890 .
 ```
 
 The same switches are exposed as `workflow_dispatch` inputs on the
 `sail-dockerfile-qwen35.yml` workflow (`megatron_ref` /
-`apply_multimodal_patch` / `image_name=qwen38`). The optional QSA
+`image_name=qwen38`). The optional QSA
 `flash_attn_3` wheel (needed only for `ppu_fa3`) is deliberately not baked
 in. The validated stacks:
 

@@ -428,12 +428,65 @@ CUDA graphs off unless `CUDA_GRAPH_MODULES` is set.
 | `internal/qwen_model_template.sh` | Qwen3.5 architecture table and every model-side flag. |
 | `internal/parallel_template.sh` | Topology checks, parallel flags and Megatron-FSDP flags. |
 | `internal/training_template.sh` | Optimizer/schedule/precision, TE CUDA graphs, logging, recompute, checkpoints. |
-| `internal/sail_optimizations.sh` | SAIL optimization defaults, CLI flags, validation and PPU environment. |
+| `internal/upstream_optimizations.sh` | NVIDIA entry point, common optimization arguments and environment. |
+| `internal/sail_optimizations.sh` | Optional Recipes entry point, SAIL-specific arguments, model defaults and PPU environment. |
 | `pretrain_qwen35.py`, `qwen35_recipe/` | Recipe-owned mock data, vision/parallel policies and profiling callbacks, registered through MCore extension points. |
 | `internal/smoke.sh` | End-to-end check (proxy variant, THD packing, vision CP, no checkpoint). |
 | `internal/capture_report.sh` | Fail-closed `PROFILE=asys` capture wrapper. |
 | `tune_varlen_*.sh`, `train_qwen35_varlen.py` | Variable-length SFT (LLaVA-NeXT JSONL, THD packing); Megatron-Bridge stack on `dockers/Dockerfile.Qwen35_varlen`, unchanged. |
 | `../../dockers/Dockerfile.Qwen35` | Image for the entry points (replaces the Megatron-Bridge image): Megatron-LM-for-sail at the merged revision, without the legacy multimodal patch. |
+
+## Selecting upstream or SAIL
+
+The fixed-length launchers select the two optimization policies in
+`internal/common.sh`:
+
+```bash
+source "${_HERE}/upstream_optimizations.sh"
+source "${_HERE}/sail_optimizations.sh"
+apply_upstream_optimizations
+apply_sail_optimizations  # Comment out this one line for NVIDIA upstream.
+```
+
+The SAIL apply extends the common policy. It selects `pretrain_qwen35.py`,
+adds `--qwen35-implementation`, the FLA CE implementation, DeepEP autotuning,
+recipe vision options and PPU environment settings. The common policy keeps
+upstream-supported GDN fusion, communication overlap, CUDA Graph argument
+assembly, per-model graph defaults and activation-offload options. The SAIL
+recipe additionally supplies its mRoPE capture adapter; that adapter does not
+make CUDA Graph configuration a SAIL-only feature.
+Sourcing the SAIL file alone does not enable its behavior.
+
+After commenting out the SAIL apply, point at an unmodified NVIDIA **dev** checkout
+with Qwen3.5 support and use its supported CUDA/PyTorch/TE environment:
+
+```bash
+MEGATRON_LM_PATH=/path/to/NVIDIA/Megatron-LM \
+HF_MODEL=/path/to/Qwen3.5-2B \
+bash tune_2b.sh
+```
+
+This invokes NVIDIA's `examples/multimodal_dev/pretrain_multimodal.py` directly;
+it does not import `qwen35_recipe` or require the SAIL registry/factory hooks.
+An explicit `ENTRYPOINT` override still takes precedence. `QWEN35_IMPLEMENTATION=native`
+with the SAIL apply enabled remains the existing Recipes/native-model combination;
+it is different from selecting the unmodified upstream entry point.
+
+Upstream's native mock provider uses **one square image of `IMAGE_SIZE`**.
+The launcher prints this choice: recipe-only `NUM_IMAGES`, `IMAGE_SIZE_W/H`,
+vision CP, vision offload and text-only encoder removal do not carry over.
+The modes therefore do not represent identical data workloads for performance
+comparisons. Qwen3.5 EP overlap requires the recipe schedule and is rejected
+if explicitly requested in upstream mode. CUDA Graph defaults and explicit
+module/warmup overrides remain active in both modes; the selected upstream
+MCore/TE version determines whether a specific capture/replay combination works.
+Other topology, dependency and feature constraints also remain those of that checkout.
+
+Validation for this split: the 42 SAIL matrix commands retain their original
+argument values; six model launchers were checked with only the SAIL apply line
+commented out, including absence of SAIL flags and PPU environment variables.
+NVIDIA `dev` option declarations were checked at `5182cb5176b6a653944db29bf3c37f289dec1bbe`.
+These are launcher checks, not a new NVIDIA GPU training or full CI run.
 
 ## Common Options
 

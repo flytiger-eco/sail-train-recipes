@@ -2,9 +2,8 @@
 # Megatron-Bridge: the recipe entry uses the native MCore training loop.
 #
 # The same file also serves best_practice/qwen3.8-next-flash-cli: build with
-# MEGATRON_REF=feat/qwen38-next-flash and APPLY_MULTIMODAL_PATCH=false (the
-# Qwen3.8 checkout needs no patch; the greps then gate its model entry point
-# and the vendored QSA sparse kernels instead).
+# MEGATRON_REF=feat/qwen38-next-flash (the checks then gate its model entry
+# point and the vendored QSA sparse kernels instead).
 #
 # Build (add --build-arg GIT_PROXY=... if GitHub is not directly reachable):
 #   docker build -f dockers/Dockerfile.Qwen35 -t ppu-qwen35:M890 .
@@ -44,12 +43,8 @@ WORKDIR /workspace/Megatron-LM-for-sail
 ARG MEGATRON_REF=401c023386a959c306af0a37f46f692fd57439ae
 
 # Qwen3.5 uses the merged recipe interfaces without applying model patches.
-# Retain the existing false selector for the separate Qwen3.8 image build.
-ARG APPLY_MULTIMODAL_PATCH="false"
 RUN git checkout "$MEGATRON_REF" \
-    && if [ "$APPLY_MULTIMODAL_PATCH" != "false" ]; then \
-        echo "Qwen3.5 no longer uses image patches; use the pinned MCore revision" >&2; exit 2; \
-    elif [ -f examples/multimodal_dev/models/qwen35_vl/sail_model.py ]; then \
+    && if [ -f examples/multimodal_dev/models/qwen35_vl/sail_model.py ]; then \
         grep -q -- '--qwen35-implementation' examples/multimodal_dev/arguments.py; \
     else \
         test -f pretrain_hybrid.py \
