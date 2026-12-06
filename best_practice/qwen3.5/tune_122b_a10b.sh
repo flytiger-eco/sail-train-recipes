@@ -78,7 +78,7 @@ if [[ -z "${TP1_OFFLOAD:-}" ]]; then
 fi
 if [[ "$TP1_OFFLOAD" == 1 ]]; then
     ENABLE_FINE_OFFLOAD="${ENABLE_FINE_OFFLOAD:-1}"
-    OFFLOAD_MODULES="${OFFLOAD_MODULES:-qkv_linear,core_attn,attn_proj,expert_fc1,moe_act}"
+    OFFLOAD_MODULES="${OFFLOAD_MODULES:-qkv_linear,core_attn,attn_proj,gdp_qkv,expert_fc1,moe_act}"
 fi
 
 # Recompute follows SEQ_LEN (full at 8192 and above, off below); an explicit
