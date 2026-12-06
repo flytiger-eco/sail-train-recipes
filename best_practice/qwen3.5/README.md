@@ -83,7 +83,7 @@ The six fixed-length launchers were checked against MCore `401c023386a959c306af0
 Additional checks passed:
 
 - 2B with `QWEN35_IMPLEMENTATION=native`: seven steps, CUDA Graph capture/replay, Torch trace and memory snapshot export.
-- Full 35B-A3B text with EP overlap: three eager steps and seven steps with the default attention/router/preprocess CUDA Graph combination.
+- Full 35B-A3B text with EP overlap: three eager steps and seven steps with 32 DeepEP SMs (eager, no CUDA Graph: capture crashes above 20 SMs and the 32-SM eager path is faster than graph replay at 20 SMs).
 - Proxy model with CP=2, THD packing and vision CP: three steps plus final evaluation.
 - Full 0.8B with `--deterministic-mode`: three steps using the native fallbacks (two cards, sequence 128, one 64×64 image). This checks strict-mode execution, not repeat-run bitwise reproducibility.
 
@@ -359,7 +359,7 @@ export HF_MODEL="Qwen/Qwen3.5-35B-A3B"
 
 All dense results above were measured on the previous (Megatron-Bridge) stack with the full dense optimization set, which the current scripts still apply by default: `FLA_CACHE_MODE=default`, `PYTORCH_ENABLE_PPU_ELEMENTWISE_OPT=1`, `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`, `NVTE_CPU_OFFLOAD_V1=1`, `NVTE_USE_CUTLASS_GROUPED_GEMM=1`, and the PCCL communication knobs (`PCCL_CTA_POLICY`, `PCCL_GRAPH_REGISTER=0`). The chunkwise CP dispatch is also passed by the scripts, so no command block needs to repeat it.
 
-The 35B-A3B launcher uses the DeepEP flex dispatcher, forced router balancing for mock data, gradient overlap and DeepEP autotuning. MTP defaults to zero; set `MTP_NUM_LAYERS` explicitly to enable it. Fixed-length text can opt into the recipe EP-overlap schedule with `ENABLE_EP_OVERLAP=1`. These switches and their constraints are maintained in `internal/sail_optimizations.sh`. The historical copy-engine comparison above is not a new measurement of this migrated entry point.
+The 35B-A3B launcher uses the DeepEP flex dispatcher, forced router balancing for mock data, gradient overlap and DeepEP autotuning. MTP defaults to zero; set `MTP_NUM_LAYERS` explicitly to enable it. Fixed-length text can opt into the recipe EP-overlap schedule with `ENABLE_EP_OVERLAP=1`; that cell runs eager with `MOE_DEEPEP_NUM_SMS=32` by default (graph capture is unsupported above 20 SMs, and 32 SMs measured 9.39 s/step versus 9.85 with the previous graph-on/20-SM configuration). These switches and their constraints are maintained in `internal/upstream_optimizations.sh`. The historical copy-engine comparison above is not a new measurement of this migrated entry point.
 
 ## Qwen3.5-122B-A10B (MoE, FSDP)
 
