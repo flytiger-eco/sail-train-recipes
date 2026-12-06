@@ -155,10 +155,8 @@ upstream_optimization_args() {
         fi
         local -a offload_args=()
         if [[ "${ENABLE_FINE_OFFLOAD:-0}" == 1 ]]; then
-            if [[ -z "$CUDA_GRAPH_MODULES" ]]; then
-                echo "ENABLE_FINE_OFFLOAD=1 requires TE CUDA graphs" >&2
-                return 2
-            fi
+            # The MCore offload hooks run on their own streams and do not need
+            # CUDA graph capture; graph modules only change what is captured.
             IFS=, read -r -a offload_modules <<< "${OFFLOAD_MODULES:-core_attn,qkv_linear}"
             offload_args=( --fine-grained-activation-offloading --offload-modules "${offload_modules[@]}" )
         fi

@@ -77,12 +77,8 @@ if [[ -z "${TP1_OFFLOAD:-}" ]]; then
     fi
 fi
 if [[ "$TP1_OFFLOAD" == 1 ]]; then
-    ENABLE_TE_GRAPH="${ENABLE_TE_GRAPH:-1}"
-    if [[ "$ENABLE_TE_GRAPH" == 1 ]]; then
-        CUDA_GRAPH_MODULES="${CUDA_GRAPH_MODULES:-attn}"
-        ENABLE_FINE_OFFLOAD="${ENABLE_FINE_OFFLOAD:-1}"
-        OFFLOAD_MODULES="${OFFLOAD_MODULES:-qkv_linear,core_attn,attn_proj,expert_fc1,moe_act}"
-    fi
+    ENABLE_FINE_OFFLOAD="${ENABLE_FINE_OFFLOAD:-1}"
+    OFFLOAD_MODULES="${OFFLOAD_MODULES:-qkv_linear,core_attn,attn_proj,expert_fc1,moe_act}"
 fi
 
 # Recompute follows SEQ_LEN (full at 8192 and above, off below); an explicit
