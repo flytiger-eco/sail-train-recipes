@@ -26,14 +26,11 @@ apply_upstream_optimizations() {
             ;;
         35b_a3b)
             ENABLE_EP_OVERLAP="${ENABLE_EP_OVERLAP:-0}"
-            if [[ "$ENABLE_EP_OVERLAP" == 1 ]]; then
-                # DeepEP capture crashes above 20 SMs, and the 32-SM eager path
-                # (9.39s/step) beats graph replay at 20 SMs (9.85s); leave graphs
-                # off for the EP-overlap cell. An explicit override still wins.
-                CUDA_GRAPH_MODULES="${CUDA_GRAPH_MODULES-}"
-            else
-                CUDA_GRAPH_MODULES="${CUDA_GRAPH_MODULES-attn}"
-            fi
+            # All 35B cells run eager: CUDA Graph capture crashes above 20 SMs,
+            # and the 32-SM eager path beats every graph combination measured
+            # (text 9.39 vs 9.85, 4k-text 4.94 vs 5.09, 4k-2img 11.45 vs 12.33,
+            # cp2 11.42 vs 11.79). An explicit override still wins.
+            CUDA_GRAPH_MODULES="${CUDA_GRAPH_MODULES-}"
             ;;
         122b_a10b)
             if [[ "${ENABLE_TE_GRAPH:-0}" == 1 ]]; then
@@ -50,13 +47,9 @@ upstream_optimization_defaults() {
         CP_COMM_TYPE="${CP_COMM_TYPE:-p2p}"
         ENABLE_GRAD_OVERLAP="${ENABLE_GRAD_OVERLAP:-1}"
         ENABLE_GDN_FUSED_PRE_GDR="${ENABLE_GDN_FUSED_PRE_GDR:-1}"
-        if [[ "${ENABLE_EP_OVERLAP:-0}" == 1 ]]; then
-            # EP overlap is text-only: give DeepEP's dispatch/combine and layout
-            # kernels more SMs so the per-layer host wait stops starving compute.
-            MOE_DEEPEP_NUM_SMS="${MOE_DEEPEP_NUM_SMS:-32}"
-        else
-            MOE_DEEPEP_NUM_SMS="${MOE_DEEPEP_NUM_SMS:-20}"
-        fi
+        # Every 35B cell runs eager (see the graph-module policy), so all of them
+        # get 32 DeepEP SMs; 20 SMs measured 3-7% slower per cell.
+        MOE_DEEPEP_NUM_SMS="${MOE_DEEPEP_NUM_SMS:-32}"
     fi
     # 122B-A10B has a single KV head, so a2a cannot split K/V across CP ranks.
     if [[ "$MODEL_VARIANT" == 122b_a10b ]] && (( CP > 1 )); then
