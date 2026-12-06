@@ -66,10 +66,31 @@ apply_recipe_parallel_defaults() {
     fi
 }
 
+# Long sequences at TP=1 trade recomputation for fine-grained activation
+# offloading: qkv_linear/core_attn/attn_proj and the MoE expert activations
+# dominate the footprint, and the offload hooks ride on TE CUDA graphs.
+if [[ -z "${TP1_OFFLOAD:-}" ]]; then
+    if [[ "$TP" == 1 ]] && (( SEQ_LEN > 4096 )); then
+        TP1_OFFLOAD=1
+    else
+        TP1_OFFLOAD=0
+    fi
+fi
+if [[ "$TP1_OFFLOAD" == 1 ]]; then
+    ENABLE_TE_GRAPH="${ENABLE_TE_GRAPH:-1}"
+    if [[ "$ENABLE_TE_GRAPH" == 1 ]]; then
+        CUDA_GRAPH_MODULES="${CUDA_GRAPH_MODULES:-attn}"
+        ENABLE_FINE_OFFLOAD="${ENABLE_FINE_OFFLOAD:-1}"
+        OFFLOAD_MODULES="${OFFLOAD_MODULES:-qkv_linear,core_attn,attn_proj,expert_fc1,moe_act}"
+    fi
+fi
+
 # Recompute follows SEQ_LEN (full at 8192 and above, off below); an explicit
-# RECOMPUTE always wins.
+# RECOMPUTE always wins. TP=1 long sequences prefer offloading to recompute.
 if [[ -z "${RECOMPUTE:-}" ]]; then
-    if (( SEQ_LEN >= 8192 )); then
+    if [[ "$TP1_OFFLOAD" == 1 ]]; then
+        RECOMPUTE=0
+    elif (( SEQ_LEN >= 8192 )); then
         RECOMPUTE=1
     else
         RECOMPUTE=0

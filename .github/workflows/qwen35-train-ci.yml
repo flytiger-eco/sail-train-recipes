@@ -340,15 +340,14 @@ jobs:
           - cell: 122b-8k-text
             tune: 122b_fsdp
             hf_dir: Qwen3.5-122B-A10B
-            tp: 2
+            # TP=1 keeps the DP=64 shape. The tune script turns on fine-grained
+            # activation offloading (qkv/core_attn/attn_proj/expert_fc1/moe_act)
+            # for long sequences at TP=1, which replaces the full recompute the
+            # TP=2 shape needed to fit 8k per rank.
+            tp: 1
             enable_sp: 1
             seq_len: 8192
             num_images: 0
-            # 8k per rank does not fit without recompute at tp=1, and selective
-            # only frees ~9 GiB per microbatch: measured OOM at 134.7/144 GB on
-            # 2026-11-17. Recompute stays on here so the cell keeps the shape the
-            # 2026-11-17 baseline was measured in.
-            recompute_mode: full
             nodes: 8
             timeout: 120
           - cell: 122b-8k-4img-1080p
