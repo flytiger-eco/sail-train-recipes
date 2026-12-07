@@ -88,13 +88,13 @@ RUN SP="$(python3 -c 'import site; print(site.getsitepackages()[0])')" && \
 # adapted image tree; plain git apply fails loudly on a wrong base image.
 
 COPY dockers/patches/qwen35-golongrl-verl.patch /tmp/qwen35-golongrl-verl.patch
-COPY dockers/patches/qwen35-golongrl-megatron.patch /tmp/qwen35-golongrl-megatron.patch
+COPY dockers/patches/qwen35-golongrl-verl-megatron.patch /tmp/qwen35-golongrl-verl-megatron.patch
 
 RUN python3 -c "import importlib.metadata as m; v=m.version('transformer_engine'); assert v=='2.16+v0.1.0.ppu2.2.0', v" && \
     SP="$(python3 -c 'import site; print(site.getsitepackages()[0])')" && \
     git -C /opt/verl apply /tmp/qwen35-golongrl-verl.patch && \
-    git -C "${SP}" apply /tmp/qwen35-golongrl-megatron.patch && \
-    rm -f /tmp/qwen35-golongrl-verl.patch /tmp/qwen35-golongrl-megatron.patch
+    git -C "${SP}" apply /tmp/qwen35-golongrl-verl-megatron.patch && \
+    rm -f /tmp/qwen35-golongrl-verl.patch /tmp/qwen35-golongrl-verl-megatron.patch
 
 # Static landing checks: patch-effect anchors (real code features) + py_compile
 # of touched files. Functional import validation runs in the final guard below.

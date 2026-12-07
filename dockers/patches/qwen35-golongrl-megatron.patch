@@ -1,307 +1,6 @@
---- a/megatron/core/inference/contexts/dynamic_context.py
-+++ b/megatron/core/inference/contexts/dynamic_context.py
-@@ -66,7 +66,16 @@
- try:
-     from torch_memory_saver import torch_memory_saver
- 
--    torch_memory_saver.hook_mode = "torch"
-+    # hook_mode='torch' (MemPool) is incompatible with expandable_segments
-+    # (TMS _sanity_checks raises); skip the override so the default preload
-+    # mode takes over when expandable_segments is requested (requires the
-+    # process to be spawned with the preload .so in LD_PRELOAD).
-+    import os as _os
-+    if "expandable_segments:True" not in (
-+        _os.environ.get("PYTORCH_CUDA_ALLOC_CONF", "")
-+        + "," + _os.environ.get("PYTORCH_ALLOC_CONF", "")
-+    ):
-+        torch_memory_saver.hook_mode = "torch"
-     HAVE_TORCH_MEMORY_SAVER = True
- except ImportError:
-     HAVE_TORCH_MEMORY_SAVER = False
---- a/megatron/core/packed_seq_params.py
-+++ b/megatron/core/packed_seq_params.py
-@@ -1,11 +1,26 @@
- # Copyright (c) 2024, NVIDIA CORPORATION. All rights reserved.
- from dataclasses import dataclass
-+from typing import TYPE_CHECKING, Literal
-+
-+if TYPE_CHECKING:
-+    from megatron.core.context_parallel_layout.types import ThdCpRoute
- 
- import torch
- import torch.distributed as dist
- from torch import Tensor
- 
- 
-+def resolve_cp_group(default_group, packed_seq_params=None):
-+    """Prefer the CP group explicitly specified by the current microbatch."""
-+    group = getattr(packed_seq_params, "cp_group", None)
-+    group = group if group is not None else default_group
-+    local_size = getattr(packed_seq_params, "local_cp_size", None)
-+    actual_size = group.size() if group is not None else 1
-+    if local_size is not None and local_size != actual_size:
-+        raise ValueError(f"local_cp_size={local_size} does not match CP group size {actual_size}")
-+    return group
-+
-+
- @dataclass
- class PackedSeqParams:
-     '''
-@@ -24,6 +39,16 @@
-     cp_group: dist.ProcessGroup = None
-     total_tokens: int = None
-     seq_idx: Tensor = None
-+    # CP sequence partition layout of the rank-local rows. verl's data plane
-+    # (postprocess_packed_seqs) overwrites this per microbatch with the active
-+    # cp_layout; "zigzag" is the safe default for the legacy headwise GDN path.
-+    cp_partition_mode: Literal["zigzag", "contiguous"] = "zigzag"
-+    cp_partition_route: "ThdCpRoute | None" = None
-+    # Marks the allgather-CP (contiguous) data plane: each CP rank holds a
-+    # contiguous slice of the global packed stream and cu_seqlens carries the
-+    # ORIGINAL global boundaries. GDN chunkwise consumes it natively; the
-+    # full-attention layers convert to TE's zigzag layout via one all-to-all.
-+    allgather_cp: bool = False
- 
-     def __post_init__(self):
-         """Pre-compute seq_idx for Mamba mixer CUDA graph compatibility.
---- a/megatron/core/ssm/gated_delta_net.py
-+++ b/megatron/core/ssm/gated_delta_net.py
-@@ -6,6 +6,7 @@
- # LICENSE file in the root directory of this source tree.
- 
- import logging
-+from copy import copy
- from dataclasses import dataclass, replace
- from typing import List, Optional, Tuple, Union
- 
-@@ -19,7 +20,8 @@
- from megatron.core.fp8_utils import get_fp8_align_size
- from megatron.core.inference.contexts import BaseInferenceContext
- from megatron.core.jit import jit_fuser
--from megatron.core.packed_seq_params import PackedSeqParams
-+from megatron.core.context_parallel_layout import convert_module_input_tensors_cp_partition_mode
-+from megatron.core.packed_seq_params import PackedSeqParams, resolve_cp_group
- from megatron.core.process_groups_config import ProcessGroupCollection
- from megatron.core.ssm.mamba_context_parallel import (
-     _all_to_all_cp2hp,
-@@ -53,6 +55,11 @@
- 
-     HAVE_FLA = False
- 
-+try:
-+    from fla.ops.cp import build_cp_context
-+except ImportError:
-+    build_cp_context = None
-+
- logger = logging.getLogger(__name__)
- 
- 
-@@ -302,6 +309,20 @@
-             # TODO: support inference
-             raise NotImplementedError("GDN does not support inference for now.")
- 
-+        # chunkwise CP: split the global packed token stream contiguously and pass
-+        # conv/GDN boundary states across ranks via FLA cp_context (no head a2a).
-+        linear_cp_mode = getattr(self.config, "linear_cp_mode", "headwise")
-+        if linear_cp_mode == "chunkwise" and self.cp_size > 1:
-+            return self._forward_chunkwise(hidden_states, attention_mask, packed_seq_params)
-+        if linear_cp_mode not in ("headwise", "chunkwise"):
-+            raise ValueError(f"unsupported linear_cp_mode: {linear_cp_mode}")
-+        if self.cp_size > 1:
-+            source_mode = getattr(
-+                packed_seq_params, "cp_partition_mode", getattr(self.config, "cp_partition_mode", "zigzag")
-+            )
-+            if source_mode != "zigzag":
-+                raise ValueError("headwise CP input must use the zigzag layout")
-+
-         if packed_seq_params is not None and packed_seq_params.qkv_format == 'thd':
-             assert batch == 1, "Packed sequence expects batch dimension to be 1"
-             assert (
-@@ -522,15 +543,17 @@
-         return y
- 
-     @jit_fuser
--    def _prepare_qkv_for_gated_delta_rule(self, qkv, gate, beta, alpha, batch, seq_len):
-+    def _prepare_qkv_for_gated_delta_rule(self, qkv, gate, beta, alpha, batch, seq_len, cp_size=None):
-         """
-         Prepare query, key, value, gate, beta, alpha tensors for gated delta rule.
-         Fuses split, reshape, L2 norm, repeat_interleave, and contiguous operations.
-         """
-+        # chunkwise keeps all TP-local heads; only headwise splits heads further across CP.
-+        cp_size = self.cp_size if cp_size is None else cp_size
-         # Split qkv into query_key and value
-         query_key, value = torch.split(
-             qkv,
--            [2 * self.qk_dim_local_tp // self.cp_size, self.v_dim_local_tp // self.cp_size],
-+            [2 * self.qk_dim_local_tp // cp_size, self.v_dim_local_tp // cp_size],
-             dim=-1,
-         )
- 
-@@ -543,7 +566,7 @@
-             query_key = l2norm(query_key.contiguous())
- 
-         # Split query and key
--        split_size = self.qk_dim_local_tp // self.key_head_dim // self.cp_size
-+        split_size = self.qk_dim_local_tp // self.key_head_dim // cp_size
-         query, key = torch.split(query_key, [split_size, split_size], dim=2)
- 
-         # Expand query and key if needed (grouped query attention)
-@@ -598,6 +621,99 @@
- 
-         return cu_seqlens
- 
-+    def _forward_chunkwise(self, hidden_states, attention_mask, packed_seq_params):
-+        """Contiguous split of the global packed token stream; conv/GDN boundary states passed via FLA."""
-+        if build_cp_context is None:
-+            raise ImportError("chunkwise CP requires fla.ops.cp.build_cp_context")
-+        if self.config.deterministic_mode:
-+            raise ValueError("chunkwise CP does not support the torch deterministic kernel")
-+        if hidden_states.shape[1] != 1:
-+            raise NotImplementedError("chunkwise CP requires THD packed input or SBHD input with batch=1")
-+        cp_group = resolve_cp_group(self.pg_collection.cp, packed_seq_params)
-+        if cp_group is None or cp_group.size() != self.cp_size:
-+            raise NotImplementedError("changing the CP group size at runtime is not supported yet")
-+        seq_len = hidden_states.shape[0] * self.sp_size
-+        global_len = seq_len * cp_group.size()
-+
-+        # copy keeps the prebuilt routes without mutating layout metadata shared with the caller/recompute.
-+        local_params = copy(packed_seq_params) if packed_seq_params is not None else None
-+        if local_params is not None and local_params.qkv_format == "thd":
-+            cu_q = self._resolve_cu_seqlens(
-+                local_params.cu_seqlens_q_padded, local_params.cu_seqlens_q,
-+                global_len, "cu_seqlens_q", cp_size=1,
-+            )
-+            cu_kv = self._resolve_cu_seqlens(
-+                local_params.cu_seqlens_kv_padded, local_params.cu_seqlens_kv,
-+                global_len, "cu_seqlens_kv", cp_size=1,
-+            )
-+            if not torch.equal(cu_q, cu_kv):
-+                raise ValueError("chunkwise GDN requires identical Q/KV sequence boundaries")
-+            if cu_q.numel() < 2 or (cu_q[1:] <= cu_q[:-1]).any():
-+                raise ValueError("chunkwise GDN requires strictly increasing packed sequence boundaries")
-+            local_params.cp_group = cp_group
-+        else:
-+            cu_q = torch.tensor([0, global_len], dtype=torch.int32, device=hidden_states.device)
-+
-+        hidden_states, restore = convert_module_input_tensors_cp_partition_mode(
-+            hidden_states=hidden_states,
-+            packed_seq_params=local_params,
-+            target_partition_mode="contiguous",
-+            sequence_parallel=self.config.sequence_parallel,
-+            config=self.config,
-+            cp_group=cp_group,
-+            tp_group=self.pg_collection.tp,
-+            tp_cp_group=getattr(self.pg_collection, "tp_cp", None),
-+            attention_mask=attention_mask,
-+        )
-+        # Cache immutable metadata only; never cache activations or recurrent states carrying autograd graphs.
-+        cp_context = build_cp_context(
-+            cu_seqlens=cu_q, group=cp_group, conv1d_kernel_size=self.conv_kernel_dim,
-+        )
-+        nvtx_range_push(suffix="in_proj")
-+        qkvzba, _ = self.in_proj(hidden_states)
-+        nvtx_range_pop(suffix="in_proj")
-+        qkvzba = qkvzba.transpose(0, 1)
-+        # chunkwise keeps all TP-local heads (no head a2a, no CP head split).
-+        qkv, gate, beta, alpha = torch.split(
-+            qkvzba,
-+            [self.conv_dim_local_tp, self.v_dim_local_tp,
-+             self.num_v_heads_local_tp, self.num_v_heads_local_tp],
-+            dim=-1,
-+        )
-+        gate = gate.reshape(1, seq_len, -1, self.value_head_dim)
-+        nvtx_range_push(suffix="conv1d")
-+        qkv, _ = causal_conv1d(
-+            x=qkv, weight=self.conv1d.weight.squeeze(1),
-+            bias=self.conv1d.bias if self.conv_bias else None,
-+            activation=self.activation, initial_state=None, output_final_state=False,
-+            cu_seqlens=cu_q, cp_context=cp_context,
-+        )
-+        nvtx_range_pop(suffix="conv1d")
-+        query, key, value, gate, beta, alpha = self._prepare_qkv_for_gated_delta_rule(
-+            qkv, gate, beta, alpha, 1, seq_len, cp_size=1,
-+        )
-+        # Keep the same numerical path as headwise; A_log/dt_bias are full TP-local (not CP-split).
-+        g, beta = self._compute_g_and_beta(self.A_log, self.dt_bias, alpha, beta)
-+        nvtx_range_push(suffix="gated_delta_rule")
-+        core_out, _ = self.gated_delta_rule(
-+            query, key, value, g=g, beta=beta,
-+            initial_state=None, output_final_state=False,
-+            use_qk_l2norm_in_kernel=False, cu_seqlens=cu_q, cp_context=cp_context,
-+        )
-+        nvtx_range_pop(suffix="gated_delta_rule")
-+
-+        norm_out = self._gated_norm_chunkwise(core_out, gate, seq_len)
-+        nvtx_range_push(suffix="out_proj")
-+        out, out_bias = self.out_proj(norm_out)
-+        nvtx_range_pop(suffix="out_proj")
-+        if restore is not None:
-+            out = restore.convert(out, seq_dim=0, sequence_parallel=self.config.sequence_parallel)
-+        return out, out_bias
-+
-+    def _gated_norm_chunkwise(self, core_out, gate, seq_len):
-+        """chunkwise skips the headwise a2a; the outer layout is restored after out_proj."""
-+        return self._apply_gated_norm(core_out, gate).reshape(1, seq_len, -1).transpose(0, 1).contiguous()
-+
-     def sharded_state_dict(self, prefix="", sharded_offsets=(), metadata=None, tp_group=None):
-         """Provide a sharded state dictionary for distributed checkpointing."""
-         # Guard for cases metadata is not provided
---- a/megatron/core/transformer/transformer_config.py
-+++ b/megatron/core/transformer/transformer_config.py
-@@ -322,6 +322,19 @@
-     linear_num_value_heads: Optional[int] = 32
-     """Number of value and gate heads for the gated delta net."""
- 
-+    linear_cp_mode: Literal["headwise", "chunkwise"] = "headwise"
-+    """Context-parallel strategy for gated delta net (GDN) layers.
-+    - headwise: legacy all-to-all that shards heads across CP (requires zigzag input
-+      and linear_num_*_heads divisible by tensor_model_parallel_size * context_parallel_size).
-+    - chunkwise: contiguous sequence/chunk split with FLA cp_context passing conv/GDN
-+      boundary states across ranks; only requires divisibility by tensor_model_parallel_size,
-+      which unlocks TP1 / high-CP combinations. Requires context_parallel_size > 1 to take effect."""
-+
-+    cp_partition_mode: Literal["zigzag", "contiguous"] = "zigzag"
-+    """Default CP sequence partition layout of the model's rank-local tokens.
-+    The data plane may override this per microbatch via PackedSeqParams.cp_partition_mode.
-+    chunkwise GDN consumes a contiguous layout; headwise GDN and TE full-attention use zigzag."""
-+
-     ####################
-     # initialization
-     ####################
-@@ -1242,15 +1255,27 @@
-                 f"linear_num_key_heads ({self.linear_num_key_heads})."
-             )
- 
--            # Check tensor parallelism compatibility
--            tp_cp_size = self.tensor_model_parallel_size * self.context_parallel_size
--            assert self.linear_num_key_heads % tp_cp_size == 0, (
-+            # Check tensor parallelism compatibility.
-+            # headwise shards heads across CP too, so heads must be divisible by TP*CP;
-+            # chunkwise keeps all TP-local heads on every CP rank, so only TP must divide.
-+            if self.linear_cp_mode == "chunkwise":
-+                head_parallel_size = self.tensor_model_parallel_size
-+                if self.context_parallel_size > 1 and self.deterministic_mode:
-+                    raise ValueError(
-+                        "chunkwise GDN CP does not support deterministic_mode "
-+                        "(the FLA cp_context kernel is non-deterministic)."
-+                    )
-+            else:
-+                head_parallel_size = self.tensor_model_parallel_size * self.context_parallel_size
-+            assert self.linear_num_key_heads % head_parallel_size == 0, (
-                 f"{self.linear_num_key_heads=} must be a multiple of "
--                f"({self.tensor_model_parallel_size=} * {self.context_parallel_size=})."
-+                f"{head_parallel_size} (linear_cp_mode={self.linear_cp_mode}, "
-+                f"{self.tensor_model_parallel_size=} * {self.context_parallel_size=})."
-             )
--            assert self.linear_num_value_heads % tp_cp_size == 0, (
-+            assert self.linear_num_value_heads % head_parallel_size == 0, (
-                 f"{self.linear_num_value_heads=} must be a multiple of "
--                f"({self.tensor_model_parallel_size=} * {self.context_parallel_size=})."
-+                f"{head_parallel_size} (linear_cp_mode={self.linear_cp_mode}, "
-+                f"{self.tensor_model_parallel_size=} * {self.context_parallel_size=})."
-             )
-         elif self.experimental_attention_variant == "dsa":
-             pass
+diff --git a/megatron/core/context_parallel_layout/__init__.py b/megatron/core/context_parallel_layout/__init__.py
+new file mode 100644
+index 0000000..06bb67e
 --- /dev/null
 +++ b/megatron/core/context_parallel_layout/__init__.py
 @@ -0,0 +1,31 @@
@@ -336,6 +35,9 @@
 +    "finalize_packed_seq_params",
 +    "prebuild_thd_cp_partition_routes",
 +]
+diff --git a/megatron/core/context_parallel_layout/conversion.py b/megatron/core/context_parallel_layout/conversion.py
+new file mode 100644
+index 0000000..2dcf750
 --- /dev/null
 +++ b/megatron/core/context_parallel_layout/conversion.py
 @@ -0,0 +1,668 @@
@@ -1007,6 +709,9 @@
 +    else:
 +        output = received_segments.flip(0).reshape(input_contiguous.shape)
 +    return output.contiguous()
+diff --git a/megatron/core/context_parallel_layout/routes.py b/megatron/core/context_parallel_layout/routes.py
+new file mode 100644
+index 0000000..94c4fae
 --- /dev/null
 +++ b/megatron/core/context_parallel_layout/routes.py
 @@ -0,0 +1,339 @@
@@ -1349,6 +1054,9 @@
 +    packed_seq_params.cp_partition_route = route
 +    packed_seq_params.thd_cp_host_cu_seqlens_q = host_q
 +    packed_seq_params.thd_cp_host_cu_seqlens_kv = host_kv
+diff --git a/megatron/core/context_parallel_layout/types.py b/megatron/core/context_parallel_layout/types.py
+new file mode 100644
+index 0000000..97a54be
 --- /dev/null
 +++ b/megatron/core/context_parallel_layout/types.py
 @@ -0,0 +1,25 @@
@@ -1377,6 +1085,9 @@
 +    zigzag_split_sizes: List[int]
 +    contiguous_index: Optional[torch.Tensor]
 +    contiguous_split_sizes: List[int]
+diff --git a/megatron/core/context_parallel_layout/utils.py b/megatron/core/context_parallel_layout/utils.py
+new file mode 100644
+index 0000000..722b714
 --- /dev/null
 +++ b/megatron/core/context_parallel_layout/utils.py
 @@ -0,0 +1,58 @@
@@ -1438,9 +1149,279 @@
 +    packed_seq_params.cp_group = cp_group
 +    prebuild_thd_cp_partition_routes(packed_seq_params, cp_group)
 +    return packed_seq_params
+diff --git a/megatron/core/extensions/transformer_engine.py b/megatron/core/extensions/transformer_engine.py
+index 8f0117c..47e7abf 100644
+--- a/megatron/core/extensions/transformer_engine.py
++++ b/megatron/core/extensions/transformer_engine.py
+@@ -1940,6 +1940,9 @@ class TEDotProductAttention(te.pytorch.DotProductAttention):
+         self.kept_packed_seq_params.discard("total_tokens")
+         self.kept_packed_seq_params.discard("seq_idx")
+         self.kept_packed_seq_params.discard("tokens_per_sample")
++        self.kept_packed_seq_params.discard("cp_partition_mode")
++        self.kept_packed_seq_params.discard("cp_partition_route")
++        self.kept_packed_seq_params.discard("allgather_cp")
+ 
+         if get_te_version() < PkgVersion("2.2.0"):
+             self.kept_packed_seq_params.discard("pad_between_seqs")
+diff --git a/megatron/core/packed_seq_params.py b/megatron/core/packed_seq_params.py
+index 1c26af5..087d4a0 100644
+--- a/megatron/core/packed_seq_params.py
++++ b/megatron/core/packed_seq_params.py
+@@ -1,11 +1,26 @@
+ # Copyright (c) 2024, NVIDIA CORPORATION. All rights reserved.
+ from dataclasses import dataclass
++from typing import TYPE_CHECKING, Literal
++
++if TYPE_CHECKING:
++    from megatron.core.context_parallel_layout.types import ThdCpRoute
+ 
+ import torch
+ import torch.distributed as dist
+ from torch import Tensor
+ 
+ 
++def resolve_cp_group(default_group, packed_seq_params=None):
++    """Prefer the CP group explicitly specified by the current microbatch."""
++    group = getattr(packed_seq_params, "cp_group", None)
++    group = group if group is not None else default_group
++    local_size = getattr(packed_seq_params, "local_cp_size", None)
++    actual_size = group.size() if group is not None else 1
++    if local_size is not None and local_size != actual_size:
++        raise ValueError(f"local_cp_size={local_size} does not match CP group size {actual_size}")
++    return group
++
++
+ @dataclass
+ class PackedSeqParams:
+     '''
+@@ -26,6 +41,13 @@ class PackedSeqParams:
+     seq_idx: Tensor = None
+     tokens_per_sample: int = None
+     pad_between_seqs: bool = None
++    cp_partition_mode: Literal["zigzag", "contiguous"] = "contiguous"
++    cp_partition_route: "ThdCpRoute | None" = None
++    # Marks the allgather-CP (contiguous) data plane: each CP rank holds a
++    # contiguous slice of the global packed stream and cu_seqlens carries the
++    # ORIGINAL global boundaries. GDN chunkwise consumes it natively; the
++    # full-attention layers convert to TE's zigzag layout via one all-to-all.
++    allgather_cp: bool = False
+ 
+     def __post_init__(self):
+         """Pre-compute seq_idx for Mamba mixer CUDA graph compatibility.
+diff --git a/megatron/core/ssm/gated_delta_net/__init__.py b/megatron/core/ssm/gated_delta_net/__init__.py
+index 6514f7b..2b684ec 100644
+--- a/megatron/core/ssm/gated_delta_net/__init__.py
++++ b/megatron/core/ssm/gated_delta_net/__init__.py
+@@ -9,6 +9,7 @@ at the same import path; the names below preserve that module's public surface.
+ from megatron.core.ssm.gated_delta_net.common import (
+     HAVE_FLA,
+     GatedDeltaNetSubmodules,
++    build_cp_context,
+     causal_conv1d,
+     chunk_gated_delta_rule,
+     get_parameter_local_cp,
+@@ -23,6 +24,7 @@ __all__ = [
+     "HAVE_FLA",
+     "GatedDeltaNet",
+     "GatedDeltaNetSubmodules",
++    "build_cp_context",
+     "causal_conv1d",
+     "chunk_gated_delta_rule",
+     "get_parameter_local_cp",
+diff --git a/megatron/core/ssm/gated_delta_net/common.py b/megatron/core/ssm/gated_delta_net/common.py
+index 7ddaf6c..9cce18d 100644
+--- a/megatron/core/ssm/gated_delta_net/common.py
++++ b/megatron/core/ssm/gated_delta_net/common.py
+@@ -53,6 +53,11 @@ except ImportError:
+ 
+     HAVE_FLA = False
+ 
++try:
++    from fla.ops.cp import build_cp_context
++except ImportError:
++    build_cp_context = None
++
+ logger = logging.getLogger(__name__)
+ 
+ 
+@@ -386,6 +391,7 @@ class _GDNBase(MegatronModule):
+         batch: int,
+         seq_len: int,
+         *gate_feats: tuple[torch.Tensor],
++        cp_size: int | None = None,
+     ) -> tuple[torch.Tensor, ...]:
+         """
+         Prepare the query, key, value, gate, and variant gate-feature tensors for the
+@@ -395,10 +401,11 @@ class _GDNBase(MegatronModule):
+         ``gate_feats`` holds the variant-specific in_proj sections, which are returned
+         contiguous for the decay/gating computation in ``forward``.
+         """
+-        # Split qkv into query_key and value
++        # chunkwise keeps all TP-local heads; only headwise splits heads further across CP.
++        cp_size = self.cp_size if cp_size is None else cp_size
+         query_key, value = torch.split(
+             qkv,
+-            [2 * self.qk_dim_local_tp // self.cp_size, self.v_dim_local_tp // self.cp_size],
++            [2 * self.qk_dim_local_tp // cp_size, self.v_dim_local_tp // cp_size],
+             dim=-1,
+         )
+ 
+@@ -411,7 +418,7 @@ class _GDNBase(MegatronModule):
+             query_key = l2norm(query_key.contiguous())
+ 
+         # Split query and key
+-        split_size = self.qk_dim_local_tp // self.key_head_dim // self.cp_size
++        split_size = self.qk_dim_local_tp // self.key_head_dim // cp_size
+         query, key = torch.split(query_key, [split_size, split_size], dim=2)
+ 
+         # Expand query and key if needed (grouped query attention)
+diff --git a/megatron/core/ssm/gated_delta_net/gdn.py b/megatron/core/ssm/gated_delta_net/gdn.py
+index 65d9dc7..6250be8 100644
+--- a/megatron/core/ssm/gated_delta_net/gdn.py
++++ b/megatron/core/ssm/gated_delta_net/gdn.py
+@@ -5,7 +5,11 @@
+ # This source code is licensed under the Apache license found in the
+ # LICENSE file in the root directory of this source tree.
+ 
++from copy import copy
+ from functools import partial
++
++from megatron.core.context_parallel_layout import convert_module_input_tensors_cp_partition_mode
++from megatron.core.packed_seq_params import resolve_cp_group
+ from typing import Optional
+ 
+ import torch
+@@ -18,6 +22,7 @@ from megatron.core.ssm.gated_delta_net.common import (
+     _build_head_perm_for_split_sections,
+     _build_thd_cp_a2a_perm,
+     _GDNBase,
++    build_cp_context,
+     causal_conv1d,
+     chunk_gated_delta_rule,
+     get_parameter_local_cp,
+@@ -92,6 +97,14 @@ class GatedDeltaNet(_GDNBase):
+             # TODO: support inference
+             raise NotImplementedError("GDN does not support inference for now.")
+ 
++        if self.config.linear_cp_mode == "chunkwise" and self.cp_size > 1:
++            return self._forward_chunkwise(hidden_states, attention_mask, packed_seq_params)
++        if self.config.linear_cp_mode not in ("headwise", "chunkwise"):
++            raise ValueError(f"unsupported linear_cp_mode: {self.config.linear_cp_mode}")
++        source_mode = getattr(packed_seq_params, "cp_partition_mode", self.config.cp_partition_mode)
++        if self.cp_size > 1 and source_mode != "zigzag":
++            raise ValueError("headwise CP input must use the zigzag layout")
++
+         if packed_seq_params is not None and packed_seq_params.qkv_format == 'thd':
+             assert batch == 1, "Packed sequence expects batch dimension to be 1"
+             assert (
+@@ -276,3 +289,102 @@ class GatedDeltaNet(_GDNBase):
+             self.norm_out_checkpoint.discard_output_and_register_recompute(out)
+ 
+         return out, out_bias
++
++    def _forward_chunkwise(self, hidden_states, attention_mask, packed_seq_params):
++        """Contiguous split of the global packed token stream; conv/GDN boundary states passed via FLA."""
++        if build_cp_context is None:
++            raise ImportError("chunkwise CP requires fla.ops.cp.build_cp_context")
++        if self.config.deterministic_mode:
++            raise ValueError("chunkwise CP does not support the torch deterministic kernel")
++        if hidden_states.shape[1] != 1:
++            raise NotImplementedError("chunkwise CP requires THD packed input or SBHD input with batch=1")
++        cp_group = resolve_cp_group(self.pg_collection.cp, packed_seq_params)
++        if cp_group is None or cp_group.size() != self.cp_size:
++            raise NotImplementedError("changing the CP group size at runtime is not supported yet")
++        seq_len = hidden_states.shape[0] * self.sp_size
++        global_len = seq_len * cp_group.size()
++
++        # copy keeps the prebuilt routes without mutating layout metadata shared with the caller/recompute.
++        local_params = copy(packed_seq_params) if packed_seq_params is not None else None
++        if local_params is not None and local_params.qkv_format == "thd":
++            cu_q = self._resolve_cu_seqlens(
++                local_params.cu_seqlens_q_padded, local_params.cu_seqlens_q,
++                global_len, "cu_seqlens_q", cp_size=1,
++            )
++            cu_kv = self._resolve_cu_seqlens(
++                local_params.cu_seqlens_kv_padded, local_params.cu_seqlens_kv,
++                global_len, "cu_seqlens_kv", cp_size=1,
++            )
++            if not torch.equal(cu_q, cu_kv):
++                raise ValueError("chunkwise GDN requires identical Q/KV sequence boundaries")
++            if cu_q.numel() < 2 or (cu_q[1:] <= cu_q[:-1]).any():
++                raise ValueError("chunkwise GDN requires strictly increasing packed sequence boundaries")
++            local_params.cp_group = cp_group
++        else:
++            cu_q = torch.tensor([0, global_len], dtype=torch.int32, device=hidden_states.device)
++
++        hidden_states, restore = convert_module_input_tensors_cp_partition_mode(
++            hidden_states=hidden_states,
++            packed_seq_params=local_params,
++            target_partition_mode="contiguous",
++            sequence_parallel=self.config.sequence_parallel,
++            config=self.config,
++            cp_group=cp_group,
++            tp_group=self.tp_group,
++            tp_cp_group=getattr(self.pg_collection, "tp_cp", None),
++            attention_mask=attention_mask,
++        )
++        # Cache immutable metadata only; never cache activations or recurrent states carrying autograd graphs.
++        cp_context = build_cp_context(
++            cu_seqlens=cu_q, group=cp_group, conv1d_kernel_size=self.conv_kernel_dim,
++        )
++        nvtx_range_push(suffix="in_proj")
++        qkvzba, _ = self.in_proj(hidden_states)
++        nvtx_range_pop(suffix="in_proj")
++        qkvzba = qkvzba.transpose(0, 1)
++        qkv, gate, beta, alpha = torch.split(
++            qkvzba,
++            [self.conv_dim_local_tp, self.v_dim_local_tp,
++             self.num_v_heads_local_tp, self.num_v_heads_local_tp],
++            dim=-1,
++        )
++        gate = gate.reshape(1, seq_len, -1, self.value_head_dim)
++        nvtx_range_push(suffix="conv1d")
++        qkv, _ = causal_conv1d(
++            x=qkv, weight=self.conv1d.weight.squeeze(1),
++            bias=self.conv1d.bias if self.conv_bias else None,
++            activation=self.activation, initial_state=None, output_final_state=False,
++            cu_seqlens=cu_q, cp_context=cp_context,
++        )
++        nvtx_range_pop(suffix="conv1d")
++        query, key, value, gate, beta, alpha = self._prepare_input_for_gated_delta_rule(
++            qkv, gate, 1, seq_len, beta, alpha, cp_size=1,
++        )
++        # Keep the same numerical path as headwise; no extra optional fusions introduced.
++        g, beta = self._compute_g_and_beta(self.A_log, self.dt_bias, alpha, beta)
++        nvtx_range_push(suffix="gated_delta_rule")
++        core_out, _ = self.gated_delta_rule(
++            query, key, value, g=g, beta=beta,
++            initial_state=None, output_final_state=False,
++            use_qk_l2norm_in_kernel=False, cu_seqlens=cu_q, cp_context=cp_context,
++        )
++        nvtx_range_pop(suffix="gated_delta_rule")
++
++        norm_func = partial(self._gated_norm_chunkwise, seq_len=seq_len)
++        if self.recompute_norm_out:
++            self.norm_out_checkpoint = tensor_parallel.CheckpointWithoutOutput()
++            norm_out = self.norm_out_checkpoint.checkpoint(norm_func, core_out, gate)
++        else:
++            norm_out = norm_func(core_out, gate)
++        nvtx_range_push(suffix="out_proj")
++        out, out_bias = self.out_proj(norm_out)
++        nvtx_range_pop(suffix="out_proj")
++        if self.recompute_norm_out:
++            self.norm_out_checkpoint.discard_output_and_register_recompute(out)
++        if restore is not None:
++            out = restore.convert(out, seq_dim=0, sequence_parallel=self.config.sequence_parallel)
++        return out, out_bias
++
++    def _gated_norm_chunkwise(self, core_out, gate, seq_len):
++        """chunkwise skips the headwise a2a; the outer zigzag layout is restored after out_proj."""
++        return self._apply_gated_norm(core_out, gate).reshape(1, seq_len, -1).transpose(0, 1).contiguous()
+diff --git a/megatron/core/transformer/attention.py b/megatron/core/transformer/attention.py
+index 3a5876b..8f608fd 100644
 --- a/megatron/core/transformer/attention.py
 +++ b/megatron/core/transformer/attention.py
-@@ -11,6 +11,7 @@
+@@ -11,6 +11,7 @@ import torch
  from torch import Tensor
  
  from megatron.core import tensor_parallel
@@ -1448,7 +1429,7 @@
  from megatron.core.extensions.transformer_engine import HAVE_TE
  from megatron.core.inference.contexts import BaseInferenceContext
  from megatron.core.inference.utils import InferenceMode
-@@ -1055,6 +1056,51 @@
+@@ -1325,6 +1326,51 @@ class Attention(MegatronModule, ABC):
  
          inference_context = deprecate_inference_params(inference_context, inference_params)
  
@@ -1500,8 +1481,8 @@
          if inference_context and inference_context.is_dynamic_batching():
              assert (
                  HAVE_FA4 or HAVE_FA3 or is_fa_min_version("2.7.3")
-@@ -1346,6 +1392,12 @@
-             )
+@@ -1618,6 +1664,12 @@ class Attention(MegatronModule, ABC):
+         output = attn_proj_manager.group_offload(output, forced_released_tensors=[core_attn_out])
          nvtx_range_pop(suffix="linear_proj")
  
 +        if a2a_cp_back_converter is not None:
@@ -1513,36 +1494,50 @@
          return output, bias
  
      @jit_fuser
---- a/megatron/core/extensions/transformer_engine.py
-+++ b/megatron/core/extensions/transformer_engine.py
-@@ -1752,6 +1752,11 @@
-         # total_tokens and seq_idx are only for Mamba and should not be forwarded to TE attention.
-         self.kept_packed_seq_params.discard("total_tokens")
-         self.kept_packed_seq_params.discard("seq_idx")
-+        # CP layout metadata is consumed by Megatron (GDN chunkwise / attention layout
-+        # conversion), not by TE attention kernels; do not forward it as a kwarg.
-+        self.kept_packed_seq_params.discard("cp_partition_mode")
-+        self.kept_packed_seq_params.discard("cp_partition_route")
-+        self.kept_packed_seq_params.discard("allgather_cp")
+diff --git a/megatron/core/transformer/transformer_config.py b/megatron/core/transformer/transformer_config.py
+index 4f9de54..938fef2 100644
+--- a/megatron/core/transformer/transformer_config.py
++++ b/megatron/core/transformer/transformer_config.py
+@@ -353,6 +353,12 @@ class TransformerConfig(ModelParallelConfig):
+     - An integer N: Represents a (N-1):N ratio, meaning (N-1) LA layers for every 1 SDPA layer
+     - A list that defines a custom pattern, e.g.: [1,1,1,0,1,1,1,0,1,1,1,0]"""
  
-         if config.qk_clip or config.log_max_attention_logit:
-             # qk-clip is only supported in TE 2.9.0 and later
---- a/sglang/srt/managers/scheduler_update_weights_mixin.py
-+++ b/sglang/srt/managers/scheduler_update_weights_mixin.py
-@@ -181,7 +181,15 @@
-             del self.stashed_model_static_state
++    cp_partition_mode: Literal["zigzag", "contiguous"] = "contiguous"
++    """CP layout at module boundaries; defaults to contiguous, consumed natively by GDN chunkwise."""
++
++    linear_cp_mode: Literal["headwise", "chunkwise"] = "chunkwise"
++    """CP mode for GDN; defaults to chunkwise."""
++
+     linear_conv_kernel_dim: Optional[int] = 4
+     """Conv kernel dimension for the gated delta net."""
  
-         if GPU_MEMORY_TYPE_KV_CACHE in tags:
--            self.memory_saver_adapter.resume(GPU_MEMORY_TYPE_KV_CACHE)
-+            # PPU: driver deadlocks (Xid 16258, hw deadlock across multiple
-+            # processes) when all TP ranks remap the large KV pool via
-+            # cuMemCreate at the same time. Resume one rank at a time with
-+            # inter-rank barriers, same serialization recipe as the
-+            # weight-sync bucket barrier patch.
-+            for _r in range(self.tp_size):
-+                if self.tp_rank == _r:
-+                    self.memory_saver_adapter.resume(GPU_MEMORY_TYPE_KV_CACHE)
-+                torch.distributed.barrier(self.tp_cpu_group)
+@@ -1370,15 +1376,21 @@ class TransformerConfig(ModelParallelConfig):
+                 f"linear_num_key_heads ({self.linear_num_key_heads})."
+             )
  
-         return ResumeMemoryOccupationReqOutput()
- 
+-            # Check tensor parallelism compatibility
+-            tp_cp_size = self.tensor_model_parallel_size * self.context_parallel_size
+-            assert self.linear_num_key_heads % tp_cp_size == 0, (
+-                f"{self.linear_num_key_heads=} must be a multiple of "
+-                f"({self.tensor_model_parallel_size=} * {self.context_parallel_size=})."
++            if self.linear_cp_mode not in ("headwise", "chunkwise"):
++                raise ValueError(f"unsupported linear_cp_mode: {self.linear_cp_mode}")
++            if self.cp_partition_mode not in ("zigzag", "contiguous"):
++                raise ValueError(f"unsupported cp_partition_mode: {self.cp_partition_mode}")
++            if self.linear_cp_mode == "chunkwise" and self.context_parallel_size > 1 and self.deterministic_mode:
++                raise ValueError("chunkwise CP requires the FLA CP kernel and does not support deterministic_mode")
++            # chunkwise splits heads only across TP; CP partitions the sequence.
++            head_parallel_size = self.tensor_model_parallel_size
++            if self.linear_cp_mode == "headwise":
++                head_parallel_size *= self.context_parallel_size
++            assert self.linear_num_key_heads % head_parallel_size == 0, (
++                f"{self.linear_num_key_heads=} must be divisible by {head_parallel_size=}"
+             )
+-            assert self.linear_num_value_heads % tp_cp_size == 0, (
+-                f"{self.linear_num_value_heads=} must be a multiple of "
+-                f"({self.tensor_model_parallel_size=} * {self.context_parallel_size=})."
++            assert self.linear_num_value_heads % head_parallel_size == 0, (
++                f"{self.linear_num_value_heads=} must be divisible by {head_parallel_size=}"
+             )
+         elif self.experimental_attention_variant == "dsa":
+             _validate_dsa_kernel_backend_dependencies(self.dsa_kernel_backend)
