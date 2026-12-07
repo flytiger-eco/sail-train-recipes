@@ -68,8 +68,18 @@ upstream_optimization_defaults() {
 }
 
 upstream_optimization_env() {
+    # _ProcessGroupWrapper (installed by TORCH_DISTRIBUTED_DEBUG=DETAIL) does
+    # not implement the coalesced collectives Megatron-FSDP requires; it fails
+    # the first parameter unshard with "Backend nccl does not support
+    # allgather_into_tensor_coalesced".
+    if [[ "${TORCH_DISTRIBUTED_DEBUG:-}" == "DETAIL" ]] &&
+       [[ "${USE_FSDP:-0}" == 1 || "${ENABLE_FINE_OFFLOAD:-0}" == 1 ]]; then
+        echo "warning: TORCH_DISTRIBUTED_DEBUG=DETAIL breaks Megatron-FSDP coalesced" >&2
+        echo "all-gathers via _ProcessGroupWrapper; disabling it for this run." >&2
+        unset TORCH_DISTRIBUTED_DEBUG
+    fi
     export PYTHONPATH="${MEGATRON_LM_PATH}${PYTHONPATH:+:$PYTHONPATH}"
-    export PYTORCH_CUDA_ALLOC_CONF="expandable_segments:True"
+    export PYTORCH_CUDA_ALLOC_CONF="${PYTORCH_CUDA_ALLOC_CONF:-expandable_segments:True}"
     export FLA_CACHE_MODE="${FLA_CACHE_MODE:-default}"
     export NCCL_GRAPH_REGISTER=0
     export MEGATRON_LOGGING_LEVEL=20
@@ -140,9 +150,22 @@ upstream_optimization_args() {
         if [[ "${ENABLE_GDN_GATED_OUTPUT_NORM_FUSION:-0}" == 1 ]]; then
             gdn_output_norm_arg=--gdn-gated-output-norm-fusion
         fi
+        # Fine-grained activation offload is supported eager (no CUDA Graph
+        # requirement) on the 35B hybrid MoE, including with Megatron-FSDP.
+        local -a fine_offload_args=()
+        if [[ "${ENABLE_FINE_OFFLOAD:-0}" == 1 ]]; then
+            local offload_modules_csv="${OFFLOAD_MODULES:-expert_fc1,moe_act,gdp_qkv,attn_norm,mlp_norm}"
+            local -a offload_modules
+            IFS=',' read -r -a offload_modules <<< "$offload_modules_csv"
+            fine_offload_args=(
+                --fine-grained-activation-offloading
+                --offload-modules "${offload_modules[@]}"
+            )
+        fi
         OPTIMIZATION_ARGS+=(
             ${ep_overlap_arg:+"$ep_overlap_arg"} ${delay_wgrad_arg:+"$delay_wgrad_arg"}
             ${gdn_output_norm_arg:+"$gdn_output_norm_arg"}
+            ${fine_offload_args[@]+"${fine_offload_args[@]}"}
         )
     elif [[ "$MODEL_VARIANT" == 122b_a10b ]]; then
         local -a legacy_graph_args=()
