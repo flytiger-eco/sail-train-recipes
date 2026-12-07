@@ -52,7 +52,15 @@ MTP_NUM_LAYERS="${MTP_NUM_LAYERS:-1}"
 apply_recipe_parallel_defaults() {
     if [[ "$CP" == "1" ]]; then
         LINEAR_CP_MODE="${LINEAR_CP_MODE:-chunkwise}"
-        DISPATCHER="${DISPATCHER:-${MOE_DISPATCHER_TYPE:-flex}}"
+        # The DeepEP legacy IPC buffer is sized from the per-rank dispatch and
+        # overruns the driver shared-memory limit for 8k/vision cells (observed
+        # as HGGC_ERROR_INVALID_VALUE in shared_memory.hpp). All-to-all avoids
+        # the DeepEP buffer entirely, the same reason CP>1 already uses it.
+        local default_dispatcher=flex
+        if (( SEQ_LEN >= 8192 )) || (( NUM_IMAGES > 0 )); then
+            default_dispatcher=alltoall
+        fi
+        DISPATCHER="${DISPATCHER:-${MOE_DISPATCHER_TYPE:-$default_dispatcher}}"
         MOE_DISPATCHER_BACKEND="${MOE_DISPATCHER_BACKEND:-deepep}"
         FORCE_LOAD_BALANCING="${FORCE_LOAD_BALANCING:-1}"
         ENABLE_GRAD_OVERLAP="${ENABLE_GRAD_OVERLAP:-${ENABLE_GRAD_OVERLAP_DEFAULT:-0}}"
