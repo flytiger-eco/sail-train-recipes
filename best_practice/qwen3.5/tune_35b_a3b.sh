@@ -49,7 +49,13 @@ MANUAL_GC_INTERVAL="${MANUAL_GC_INTERVAL:-100}"
 EVAL_INTERVAL="${EVAL_INTERVAL:-0}"
 EVAL_ITERS="${EVAL_ITERS:-0}"
 LOG_PARAMS_NORM="${LOG_PARAMS_NORM:-0}"
-DISPATCHER="${DISPATCHER:-flex}"
+# The DeepEP legacy buffer (flex backend) fails across nodes on this image:
+# Buffer.runtime.sync raises HGGC_ERROR_INVALID_VALUE on the first MoE
+# dispatch of both CP=1 and CP>1 cells. The plain all-to-all dispatcher is
+# the path the 122B cells already train on; headwise keeps the GDN
+# context-parallel path off the deadlocking chunkwise schedule.
+DISPATCHER="${DISPATCHER:-alltoall}"
+LINEAR_CP_MODE="${LINEAR_CP_MODE:-headwise}"
 MOE_DISPATCHER_BACKEND="${MOE_DISPATCHER_BACKEND:-deepep}"
 MOE_ROUTER_LOAD_BALANCING_TYPE="${MOE_ROUTER_LOAD_BALANCING_TYPE:-global_aux_loss}"
 FORCE_LOAD_BALANCING="${FORCE_LOAD_BALANCING:-1}"
