@@ -129,8 +129,7 @@ run_exp() {
         --save-interval "$SAVE_INTERVAL"
         "${recompute_args[@]}"
         "${sp_args[@]}"
-        --moe-dispatcher-type flex
-        --moe-dispatcher-backend deepep
+        --moe-dispatcher-type alltoall
         "${moe_lb_args[@]}"
         "${extra_args[@]}"
     )
