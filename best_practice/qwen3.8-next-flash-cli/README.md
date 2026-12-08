@@ -6,24 +6,24 @@ ms-swift.
 
 Division of labor: **Megatron-LM-for-sail supplies the functional components**
 (the Qwen4-Exp model implementation, `pretrain_hybrid.py`, the QSA/GDN/Engram
-kernels and the parity harness, branch `feat/qwen38-next-flash`); **these
-scripts assemble the command line** — model shape, parallel layout, backend
-selection, optimizer and data layout are decided here.
+kernels and the parity harness, pinned to commit `4e7d388`); **these scripts
+assemble the command line** — model shape, parallel layout, backend selection,
+optimizer and data layout are decided here.
 
 There are two entry paths: build the dedicated image below (the pinned
 checkout is baked in), or run inside an existing cluster image with a manual
 checkout:
 
 ```bash
-git clone -b feat/qwen38-next-flash \
-  https://github.com/flytiger-eco/Megatron-LM-for-sail /workspace/Megatron-LM-for-sail
+git clone https://github.com/flytiger-eco/Megatron-LM-for-sail /workspace/Megatron-LM-for-sail
+git -C /workspace/Megatron-LM-for-sail checkout 4e7d388b683fdf85098f3eb85bc190486251f4aa
 ```
 
-The branch pin is **temporary**: the Qwen4-Exp/QSA support rides on
+The commit pin is **temporary**: the Qwen4-Exp/QSA support rides on
 `feat/qwen38-next-flash` (PR #52) and is not in `sail/dev` yet, so merge is
-deliberately deferred. Once the branch lands in `sail/dev`, switch the clone
-to `-b dev`. `internal/ppu_env.sh` gates the checkout on the QSA backend
-files themselves, so a wrong checkout fails fast instead of at import time.
+deliberately deferred. Once it lands in `sail/dev`, move the pin to a `dev`
+commit. `internal/ppu_env.sh` gates the checkout on the QSA backend files
+themselves, so a wrong checkout fails fast instead of at import time.
 
 ## Quickstart: build the image, start the container, run the preset
 
@@ -33,12 +33,12 @@ clone is needed):
 
 ```bash
 docker build -f dockers/Dockerfile.Qwen35 \
-  --build-arg MEGATRON_REF=feat/qwen38-next-flash \
+  --build-arg MEGATRON_REF=4e7d388b683fdf85098f3eb85bc190486251f4aa \
   -t ppu-qwen38:M890 .
 ```
 
 On GitHub, dispatch the `sail-dockerfile-qwen35.yml` workflow with
-`megatron_ref=feat/qwen38-next-flash`,
+`megatron_ref=4e7d388b683fdf85098f3eb85bc190486251f4aa`,
 `image_name=qwen38` to build and push the same image to GHCR.
 
 **2 — start the container** (per node, host shell with docker; then exec in):
@@ -126,7 +126,7 @@ only overrides MEGATRON_REF (no model patch; the QSA kernels are gated by greps)
 
 ```bash
 docker build -f dockers/Dockerfile.Qwen35 \
-  --build-arg MEGATRON_REF=feat/qwen38-next-flash \
+  --build-arg MEGATRON_REF=4e7d388b683fdf85098f3eb85bc190486251f4aa \
   -t ppu-qwen38:M890 .
 ```
 

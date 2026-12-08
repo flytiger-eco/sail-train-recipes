@@ -2,8 +2,9 @@
 # Megatron-Bridge: the recipe entry uses the native MCore training loop.
 #
 # The same file also serves best_practice/qwen3.8-next-flash-cli: build with
-# MEGATRON_REF=feat/qwen38-next-flash (the checks then gate its model entry
-# point and the vendored QSA sparse kernels instead).
+# MEGATRON_REF=4e7d388b683fdf85098f3eb85bc190486251f4aa, the pinned Qwen3.8
+# commit (the checks then gate its model entry point and the vendored QSA
+# sparse kernels instead).
 #
 # Build (add --build-arg GIT_PROXY=... if GitHub is not directly reachable):
 #   docker build -f dockers/Dockerfile.Qwen35 -t ppu-qwen35:M890 .
@@ -70,10 +71,10 @@ RUN python -m pip install --upgrade pip \
         wheel \
     && python -m pip install -e ./ --no-deps --no-build-isolation
 
-# Replace the base image's flash-linear-attention with the for-sail v0.5.2 fork
-# (GDN context-parallel kernels). FLA_REF tracks the branch head; pin it to get a
-# reproducible build.
-ARG FLA_REF="v0.5.2"
+# Replace the base image's flash-linear-attention with the for-sail 0.5.2 fork
+# (GDN context-parallel kernels), pinned to the release tag for reproducible
+# builds.
+ARG FLA_REF="0.5.2+v0.1.0"
 RUN python -m pip uninstall -y flash-linear-attention \
     && SITE=$(python -c 'import site; print(site.getsitepackages()[0])') \
     && rm -rf "$SITE"/fla \
@@ -97,10 +98,10 @@ RUN export CAUSAL_CONV1D_FORCE_BUILD=TRUE \
     && rm -rf /tmp/causal-conv1d /tmp/causal-conv1d-sm89.patch \
     && python -c "import causal_conv1d, causal_conv1d_cuda; print('causal_conv1d ok')"
 
-# TransformerEngine 2.18 from the for-sail fork, built against the image's torch
-# (the index has no torch 2.10 wheel). numpy is pinned to 1.26 because TE's deps
-# otherwise resolve numpy 2.
-ARG TE_REF="v2.18-SAIL"
+# TransformerEngine 2.18 from the for-sail fork, pinned to the release tag and
+# built against the image's torch (the index has no torch 2.10 wheel). numpy is
+# pinned to 1.26 because TE's deps otherwise resolve numpy 2.
+ARG TE_REF="2.18+v0.2.0"
 RUN python -m pip uninstall -y transformer_engine \
     && python -m pip install \
         "numpy==1.26.4" \
