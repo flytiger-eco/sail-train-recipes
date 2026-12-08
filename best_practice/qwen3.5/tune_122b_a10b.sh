@@ -66,14 +66,19 @@ apply_recipe_parallel_defaults() {
     fi
 }
 
-# Recompute follows SEQ_LEN (full at 8192 and above, off below); an explicit
-# RECOMPUTE always wins.
-if [[ -z "${RECOMPUTE:-}" ]]; then
-    if (( SEQ_LEN >= 8192 )); then
-        RECOMPUTE=1
-    else
-        RECOMPUTE=0
+# 8k performance defaults: the measured fastest 8192+ arm runs without
+# recompute, offloads the reduced activation set (qkv/core-attn/moe-act/GDN
+# projections) and fuses cross entropy; it is validated eager, no CUDA graph.
+# Every value is only a default: an explicit RECOMPUTE / RECOMPUTE_MODE /
+# ENABLE_FINE_OFFLOAD / OFFLOAD_MODULES / CROSS_ENTROPY_FUSION_IMPL still wins.
+RECOMPUTE="${RECOMPUTE:-0}"
+if (( SEQ_LEN >= 8192 )); then
+    if [[ -z "${RECOMPUTE_MODE:-}" && "$RECOMPUTE" == "0" ]]; then
+        RECOMPUTE_MODE=none
     fi
+    ENABLE_FINE_OFFLOAD="${ENABLE_FINE_OFFLOAD:-1}"
+    OFFLOAD_MODULES="${OFFLOAD_MODULES:-qkv_linear,core_attn,moe_act,gdn_qkv,gdn_core_attn}"
+    CROSS_ENTROPY_FUSION_IMPL="${CROSS_ENTROPY_FUSION_IMPL:-native}"
 fi
 
 source "$(dirname "${BASH_SOURCE[0]}")/internal/common.sh"
