@@ -353,7 +353,7 @@ export HF_MODEL="Qwen/Qwen3.5-35B-A3B"
 
 `†` = measured with TE CUDA graphs off (`CUDA_GRAPH_MODULES=`). The chunkwise CP path runs with graph off, and some configurations also hang during CUDA Graph capture (previously 9B CP=4/32768, 9B CP=8/65536).
 
-`‡` = measured on the previous stack with EP overlap. The native recipe supports this for fixed-length text with TP=CP=PP=1, EP>1, MTP=0 and FSDP/recompute disabled. The historical throughput values have not been re-measured by the short functional validation.
+`‡` = measured on the previous stack with EP overlap. The native recipe supports this for fixed-length text with TP=CP=PP=1, EP>1, MTP=0 and recompute disabled. Megatron-FSDP is supported on this path; a cold container may need a larger `DEEPEP_TIMEOUT_SECONDS` than the 100s default while peers finish RTC compilation. The historical throughput values have not been re-measured by the short functional validation.
 
 > **Refresh status (2026-11-03).** All dense rows were re-measured on the previous stack with the full optimization set above: the 2B/4B/9B text-only and image-heavy rows, their CP grids, and the 27B TP=2 8k-base grid including CP=8 at 65536. The 35B-A3B rows were re-measured on the same day: all four base rows, the two pure-text CP=1 rows of the CP table (with EP overlap), and the CP=2/4/8 rows (CUDA Graph off). Every 35B-A3B number above comes from that sweep.
 

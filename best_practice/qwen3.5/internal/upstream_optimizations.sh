@@ -133,9 +133,9 @@ upstream_optimization_args() {
         local delay_wgrad_arg=""
         if [[ "${ENABLE_EP_OVERLAP:-0}" == 1 ]]; then
             if (( NUM_IMAGES != 0 || USE_PACKED_SEQUENCE != 0 || TP != 1 || CP != 1 || PP != 1 ||
-                  EP < 2 || MTP_NUM_LAYERS != 0 || USE_FSDP != 0 || RECOMPUTE != 0 )) ||
+                  EP < 2 || MTP_NUM_LAYERS != 0 || RECOMPUTE != 0 )) ||
                [[ ${RECOMPUTE_MODE:-none} != none ]]; then
-                echo "EP overlap requires fixed-length text, TP=CP=PP=1, EP>1, and MTP/FSDP/recompute off" >&2
+                echo "EP overlap requires fixed-length text, TP=CP=PP=1, EP>1, and MTP/recompute off" >&2
                 return 2
             fi
             if [[ -n "$CUDA_GRAPH_MODULES" && ! "$CUDA_GRAPH_MODULES" =~ ^(attn|moe_router|moe_preprocess)(,(attn|moe_router|moe_preprocess))*$ ]]; then
