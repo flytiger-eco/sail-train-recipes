@@ -3,7 +3,7 @@
 # Qwen3.8-Flash-Next (Qwen4-Exp) proxy preset — one node, eight PPUs.
 #
 # Assembles the full pretrain_hybrid.py command from the Megatron-LM-for-sail
-# checkout (branch feat/qwen38-next-flash): gated-residual hybrid spec, MTP
+# checkout (pinned 4e7d388): gated-residual hybrid spec, MTP
 # depth 1, Engram/PLE with EP row-sharded tables, QSA with the PPU-tuned miles
 # Triton kernel.  No megatron.bridge anywhere; Megatron-LM supplies the model
 # implementation, this script supplies the training decisions.

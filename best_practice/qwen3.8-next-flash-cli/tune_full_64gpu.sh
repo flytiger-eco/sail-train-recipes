@@ -3,7 +3,7 @@
 # Qwen3.8-Flash-Next full 48-layer / 512-expert body — 8 nodes x 8 PPUs (64 GPUs).
 #
 # Assembles the full pretrain_hybrid.py command from the Megatron-LM-for-sail
-# checkout (branch feat/qwen38-next-flash).  Defaults follow the upstream
+# checkout (pinned 4e7d388).  Defaults follow the upstream
 # weights-only resume shape (Muon on 16x4 GB300, EP64) adapted to a PPU-feasible
 # TP2/EP16 layout; the first PPU run is a validation run — activations are
 # ~130 GiB at any EP, so check the layout before scaling up.
