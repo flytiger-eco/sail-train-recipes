@@ -42,7 +42,7 @@ WORKDIR /workspace/Megatron-LM-for-sail
 
 # Recipes are validated against this dev commit (GDN fine-grained offload merged
 # as #67); override MEGATRON_REF to move.
-ARG MEGATRON_REF=dc5fb39b94fb3f50a45cfbc5705291a47827fe5a
+ARG MEGATRON_REF=6fddc778031bc75baae03f83b239abe99f76597d
 
 # Qwen3.5 uses the merged recipe interfaces without applying model patches.
 RUN git checkout "$MEGATRON_REF" \
