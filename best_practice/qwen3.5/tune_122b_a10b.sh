@@ -10,8 +10,9 @@
 # gradients and optimizer state across the DP ranks.
 #
 # CP handling:
-#   * --linear-cp-mode is chunkwise at CP=1 and headwise at CP>1: chunkwise
-#     deadlocks at the first GDN layer on this model at CP>1.
+#   * --linear-cp-mode is chunkwise at every CP. The older headwise fallback
+#     (chunkwise used to deadlock at the first GDN layer on this model at CP>1)
+#     is still available with LINEAR_CP_MODE=headwise.
 #   * At CP>1 the all-to-all dispatcher replaces the DeepEP flex dispatcher and
 #     forced routing is dropped.
 #   * The vision tower runs on the language ranks, so --enable-vision-cp
@@ -58,9 +59,10 @@ apply_recipe_parallel_defaults() {
         ENABLE_GRAD_OVERLAP="${ENABLE_GRAD_OVERLAP:-${ENABLE_GRAD_OVERLAP_DEFAULT:-0}}"
         DEEPEP_NUM_MAX_ICN_PEERS="${DEEPEP_NUM_MAX_ICN_PEERS:-$EP}"
     else
-        # Headwise avoids a GDN deadlock. All-to-all avoids the DeepEP buffer
-        # limit and the fabric peer map that only covers CP=1.
-        LINEAR_CP_MODE="${LINEAR_CP_MODE:-headwise}"
+        # Chunkwise is the default for every CP. All-to-all avoids the DeepEP
+        # buffer limit and the fabric peer map that only covers CP=1;
+        # LINEAR_CP_MODE=headwise restores the old GDN-deadlock fallback.
+        LINEAR_CP_MODE="${LINEAR_CP_MODE:-chunkwise}"
         DISPATCHER="${DISPATCHER:-${MOE_DISPATCHER_TYPE:-alltoall}}"
         DEEPEP_NUM_MAX_ICN_PEERS="${DEEPEP_NUM_MAX_ICN_PEERS:-1}"
     fi

@@ -27,7 +27,7 @@ The `tune_*.sh` scripts apply the dense optimization set from the M890 image, in
 |--------------|------------|------------|
 | FLA 0.5.2 | image | 2B / 4B / 9B / 27B |
 | causal-conv1d 1.7.0 (sm89) | image | 2B / 4B / 9B / 27B |
-| Chunkwise CP (`--linear-cp-mode chunkwise`) | script default (inert at CP=1) | 2B / 4B / 9B / 27B; 122B-A10B only at CP=1 — at CP>1 the script uses headwise because chunkwise deadlocks on that model |
+| Chunkwise CP (`--linear-cp-mode chunkwise`) | script default (inert at CP=1) | 2B / 4B / 9B / 27B / 122B-A10B at every CP (`headwise` is still selectable with `LINEAR_CP_MODE=headwise` if the historical GDN deadlock on 122B at CP>1 recurs) |
 | FLA kernel cache (`FLA_CACHE_MODE=default`) | script default | 2B / 4B / 9B / 27B / 122B-A10B |
 | PCCL comm knobs (`PCCL_CTA_POLICY`, `PCCL_GRAPH_REGISTER=0`) | script default | 2B / 4B / 9B / 27B / 122B-A10B |
 | PPU elementwise/broadcast opt, expandable segments | script default | all models |
@@ -223,13 +223,13 @@ NNODES=2 RANK=0 MASTER_ADDR=<MASTER_ADDR> MASTER_PORT=<MASTER_PORT> SEQ_LEN=8192
 
 Context Parallel (CP) splits the sequence across GPUs, extending the total sequence length while keeping the per-GPU sequence length fixed. The GDN context-parallel support ships in the pinned Megatron-LM-for-sail commit (the paths below are relative to that checkout); `dockers/Dockerfile.Qwen35` applies no CP patch.
 
-- `ssm/gated_delta_net/gdn.py` (L131): `linear_cp_mode` dispatch — two CP modes are available: chunkwise (sequence sharding + CP-aware linear kernels, no head all-to-all; **recommended, and used by the CP rows refreshed on 2026-11-03**) and headwise (Ulysses-style head all-to-all). At CP=1 the mode has no effect. Exception: 122B-A10B at CP>1 must use headwise — chunkwise deadlocks at the first GDN layer (py-spy: ranks split between `build_cp_context` and MoE allgather, CP all-to-all watchdog on a 8192x3072 qkvzba transfer), so `tune_122b_a10b.sh` passes `headwise` for CP>1.
+- `ssm/gated_delta_net/gdn.py` (L131): `linear_cp_mode` dispatch — two CP modes are available: chunkwise (sequence sharding + CP-aware linear kernels, no head all-to-all; **recommended, and used by the CP rows refreshed on 2026-11-03**) and headwise (Ulysses-style head all-to-all). At CP=1 the mode has no effect. 122B-A10B also defaults to chunkwise at CP>1; the historical chunkwise deadlock on that model (ranks split between `build_cp_context` and MoE allgather, CP all-to-all watchdog on a 8192x3072 qkvzba transfer) can be avoided with `LINEAR_CP_MODE=headwise` if it recurs.
 - `ssm/gdn_head_pack.py` (L211): vectorized head-pack CUDA kernel — used by the headwise path only. It packs head segments with 16-byte vectorized memory access before the headwise all-to-all, replacing the `index_select` gather with a single unsegmented a2a.
 - `ssm/gated_delta_net/common.py` (L698): falls back to the generic head-perm path when a segment is not 16-byte aligned (e.g. the gate segment of 9B CP8), keeping every configuration usable.
 
 > Note: the `ssm/gdn_head_pack.py` optimization has a large impact on compute efficiency **when the headwise mode is used**. The M890 has relatively few CUDA cores, so native kernels of this kind are at a disadvantage; the vectorized memory access mitigates the problem. However, when the linear head count per rank after CP sharding no longer satisfies the vectorization requirements, the code falls back to the original implementation and efficiency degrades.
 
-> **How the CP rows below are launched.** Every `tune_*.sh` passes `--linear-cp-mode chunkwise` (except `tune_122b_a10b.sh` at CP>1, which passes `headwise`) itself, so the commands only vary the sequence length, the parallel layout and — for CP>1 — `CUDA_GRAPH_MODULES=` (empty):
+> **How the CP rows below are launched.** Every `tune_*.sh` passes `--linear-cp-mode chunkwise` (including `tune_122b_a10b.sh` at CP>1; set `LINEAR_CP_MODE=headwise` to restore the old fallback) itself, so the commands only vary the sequence length, the parallel layout and — for CP>1 — `CUDA_GRAPH_MODULES=` (empty):
 >
 > - `--linear-cp-mode chunkwise` is the Mcore default and is inert at CP=1, so the CP=1 row in each grid reproduces the base measurement.
 > - The chunkwise CP path runs with TE CUDA graphs off: the 2B/4B/9B commands set `CUDA_GRAPH_MODULES=` (empty) for CP>1, and the 27B wrapper leaves graphs off by default. The 35B-A3B CP grid keeps EP=16, which no longer divides DP once CP>1, so only its CP=1 rows run on this path.
@@ -375,8 +375,9 @@ activation without changing EP=16. FSDP shards parameters, gradients and
 optimizer state across the DP ranks, so the fp32 master weights and Adam moments
 that forced `--optimizer-cpu-offload` under DDP stay on the devices. gbs = MBS(1)
 x DP x GA(2) = 128 at TP=1 and 64 at TP=2. A CP cell shrinks DP to 64/(TP·CP)
-and runs the headwise GDN context-parallel path (`--linear-cp-mode headwise`)
-because the chunkwise path deadlocks on this model at CP>1.
+and runs the chunkwise GDN context-parallel path (`--linear-cp-mode chunkwise`);
+set `LINEAR_CP_MODE=headwise` to fall back to the old path if the historical
+chunkwise GDN deadlock on this model recurs at CP>1.
 
 The script defaults to 256x256 images and one image per sample; the 8k 4-image
 row below ran 1920x1080 on the previous stack; the mock provider does not resize, so its command uses
