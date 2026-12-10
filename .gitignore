@@ -12,6 +12,7 @@ wandb/
 output/
 outputs/
 EmbodiedAI.SuperMimic-HybridRobotics_workspace/
+EmbodiedAI.Isaac-Velocity-Rough-G1_workspace/
 # Keep the legacy workspace rule to exclude historical training artifacts.
 scene_f_workspace/
 

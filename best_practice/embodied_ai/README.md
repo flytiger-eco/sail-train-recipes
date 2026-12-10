@@ -5,5 +5,6 @@ This directory contains robotics simulation and embodied training recipes. Docke
 | Recipe | Task | Hardware | Guide |
 | --- | --- | --- | --- |
 | EmbodiedAI.SuperMimic-HybridRobotics | SuperMimic-GenCoord-G1: G1 motion-tracking training | Zhenwu M890, single card | [Build and train](./EmbodiedAI.SuperMimic-HybridRobotics/README.md) |
+| EmbodiedAI.Isaac-Velocity-Rough-G1 | Isaac-Velocity-Rough-G1: G1 rough-terrain velocity-tracking PPO | Zhenwu M890, single card | [Build and train](./EmbodiedAI.Isaac-Velocity-Rough-G1/README.md) |
 
-Add future embodied recipes in separate subdirectories. Do not include this recipe's development acceptance workflows or historical artifacts.
+Add future embodied recipes in separate subdirectories. Keep development acceptance workflows and full historical artifacts out of the training payload.
