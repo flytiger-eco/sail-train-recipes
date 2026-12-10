@@ -1,0 +1,187 @@
+# EmbodiedAI.SuperMimic-HybridRobotics M890 Training Recipe
+
+Build a Docker image and run the official SuperMimic training entry point at pinned source revisions. No source checkout, venv, or training artifacts from the author's machine are required. The training workflow does not run cross-card comparisons, three-seed precision probes, or historical acceptance protocols.
+
+Recipes follow `EmbodiedAI.<Project>-<UpstreamOrganization>`. This recipe uses [`HybridRobotics/supermimic`](https://github.com/HybridRobotics/supermimic). `SuperMimic-GenCoord-G1` is the upstream training task ID, not the recipe filename. Docker image and container names use lowercase `embodiedai-supermimic-hybridrobotics`.
+
+## Components and Changes
+
+| Component | Pinned version / commit |
+| --- | --- |
+| Base image | SAIL SDK 2.2.0, Torch 2.10.0, Python 3.12, CUDA 13 |
+| Warp | `f4c57f26f1e3936a89afd283e39fcabf6d548dc7` (1.17) |
+| mjlab_research | `6ea3e574b08605b79a290a6d464a812a26acd6fd` |
+| SuperMimic | `698ea39bc901d8fe733b3c8621df3199d241f7e4` |
+| Simulation overlay | mujoco-core 4.0.1, mujoco-warp 4.0.1 |
+
+- Dockerfile: [`dockers/Dockerfile.EmbodiedAI.SuperMimic-HybridRobotics`](../../../dockers/Dockerfile.EmbodiedAI.SuperMimic-HybridRobotics). Build from the repository root.
+- Warp patch: [`EmbodiedAI.SuperMimic-HybridRobotics.warp117.patch`](../../../dockers/patches/embodied_ai/EmbodiedAI.SuperMimic-HybridRobotics.warp117.patch). Fixes SDK 2D nearest-neighbor texture addressing and includes the texture header revision in NVRTC cache inputs.
+- [`build_warp_m890.py`](../../../dockers/embodied_ai/build_warp_m890.py) rebuilds for `sm_89` and checks dynamic linkage to the SDK runtime/NVRTC. The upstream wheel binaries must be replaced. Development acceptance scripts are not included.
+- Keep the mjlab_research and SuperMimic worktrees clean. Use `PYTHONPATH` to import the research sources rather than the identically named PyPI mjlab wheel. Run directly from source, without editable installation, using the matching Python 3.12 dependency set.
+- [`EmbodiedAI.SuperMimic-HybridRobotics.runtime.txt`](../../../dockers/requirements/embodied_ai/EmbodiedAI.SuperMimic-HybridRobotics.runtime.txt) pins runtime and transitive dependencies. All wheels are installed with `--no-deps` to prevent upstream metadata from reinstalling Torch.
+- The `--system-site-packages` venv inherits Torch from the image. Setup checks its version and actual import path before and after installation; it does not download or reinstall Torch. Install viser separately from the pinned SDK wheel.
+- `assets/stand_motion.npz` is the only bundled training input (approximately 143 KiB), with its original data and SHA256 preserved. No external dataset or pretrained weights are included. Other training motions are outside this recipe's scope.
+
+## Prerequisites
+
+The host requires Docker, an M890 driver, and the corresponding `/dev/alixpu*` devices. Build and setup require access to the FlyTiger image / wheel services, GitHub, official PyPI metadata, and public wheel mirrors. Git downloads support retries and fallback remotes; the 900-second limit applies to each fetch, not the entire build.
+
+Public wheels default to the USTC mirror with eight exact HTTP Range workers, then fall back to other mirrors and the official source. Full package sizes and SHA256 values are checked against official metadata. Retries after HTTP 429 or timeouts do not indicate installation success; check the exit code and final `OK` message.
+
+## 1. Build the Image
+
+Run from a clean source checkout. Do not place local environments, logs, or checkpoints in the build context.
+
+```bash
+cd /path/to/sail-train-recipes
+export WORKROOT="$PWD/EmbodiedAI.SuperMimic-HybridRobotics_workspace"
+export CONTAINER=embodiedai-supermimic-hybridrobotics
+export IMAGE=embodiedai-supermimic-hybridrobotics:M890
+DOCKER_BUILDKIT=1 docker build --no-cache --network=host \
+  -f dockers/Dockerfile.EmbodiedAI.SuperMimic-HybridRobotics -t "$IMAGE" .
+```
+
+The Dockerfile uses the same public base image as the Cosmos3 recipe in this repository. If the tag is unavailable in your registry, override it with `--build-arg BASE_IMAGE=<compatible-image>`. The build checks Python 3.12 and Torch 2.10.0. The complete build chain for this public tag was not revalidated during this release preparation.
+
+If only the legacy builder is available, change `DOCKER_BUILDKIT=1` to `0`. No recipe-specific build filter is provided; rebuild from a clean source copy. `.gitignore` excludes the default workspace, venv, and common training artifacts from Git, but neither filters the Docker build context nor deletes training results.
+
+## 2. Create the Container and an Empty Workspace
+
+For initial setup, use a nonexistent or empty `WORKROOT` with the same path on the host and in the container. Do not move an existing directory while installation or training is active.
+
+```bash
+mkdir -p "$WORKROOT"
+docker run -d --name "$CONTAINER" --network=host --ipc=host \
+  --cap-add=IPC_LOCK --ulimit memlock=-1:-1 \
+  --device=/dev/alixpu --device=/dev/alixpu_ctl \
+  --device=/dev/alixpu_ppu0 --device=/dev/alixpu_ppu1 \
+  --device=/dev/alixpu_ppu2 --device=/dev/alixpu_ppu3 \
+  --device=/dev/alixpu_ppu4 --device=/dev/alixpu_ppu5 \
+  --device=/dev/alixpu_ppu6 --device=/dev/alixpu_ppu7 \
+  -v "$WORKROOT:$WORKROOT" "$IMAGE" sleep infinity
+```
+
+## 3. Set Up the Environment
+
+```bash
+docker exec -e ROOT="$WORKROOT" "$CONTAINER" \
+  bash /opt/EmbodiedAI.SuperMimic-HybridRobotics/setup_EmbodiedAI.SuperMimic-HybridRobotics.sh
+```
+
+Setup copies the sources from the image, creates the venv, installs pinned wheels, rebuilds Warp, installs the simulation overlay, and copies only the motion input with checksum verification. `OK: workspace assembled at ...` confirms assembly, not training convergence or successful standing behavior. Rerun the same command after a network failure to resume downloads. Setup does not automatically uninstall an existing venv's Torch that shadows the system installation.
+
+Add `-e EMBODIEDAI_SUPERMIMIC_DOWNLOAD_MIRROR=tencent -e EMBODIEDAI_SUPERMIMIC_DOWNLOAD_WORKERS=4` to `docker exec` to adjust downloads. Mirror options are `ustc`, `aliyun`, `tencent`, and `tuna`; the worker count must be 1–16.
+
+## 4. Start Training
+
+Ensure the selected card is not used by another training job. This recipe does not stop other services.
+
+```bash
+GPU=7 bash best_practice/embodied_ai/EmbodiedAI.SuperMimic-HybridRobotics/train_EmbodiedAI.SuperMimic-HybridRobotics.sh
+```
+
+Defaults are `NUM_ENVS=4096`, `MAX_ITERS=5000`, and `GPU=0`, with W&B offline. The entry point sets the source search paths and working directory, then checks the training sources, venv, and motion input before launch. Example overrides:
+
+```bash
+GPU=7 NUM_ENVS=64 MAX_ITERS=801 RUN_NAME=learning_check \
+  bash best_practice/embodied_ai/EmbodiedAI.SuperMimic-HybridRobotics/train_EmbodiedAI.SuperMimic-HybridRobotics.sh
+```
+
+`MAX_ITERS=20` is only a smoke test and does not trigger a learning update. With 64 environments, 801 iterations check the learning path, not full-scale convergence. The first launch includes Warp JIT overhead.
+
+Both setup and training default to `$WORKROOT/ppu_work/customer_scope`. Motion input and overlays are placed in `$WORKROOT/ppu_work/EmbodiedAI.SuperMimic-HybridRobotics/`. If you override `SCOPE`, use the same value in setup's `docker exec -e SCOPE=...` and the host-side training invocation.
+
+The renamed entry points, image payload directory, and default workspace require an image built and set up with this Dockerfile. Repository edits do not update existing images or containers or migrate previous workspaces. The legacy workspace ignore rule is retained only to prevent accidental commits of historical artifacts.
+
+The official entry point writes logs and model checkpoints to:
+
+```text
+$WORKROOT/ppu_work/customer_scope/supermimic/logs/SuperMimic-GenCoord-G1/<timestamp>/
+```
+
+`SAVE_INTERVAL` defaults to `MAX_ITERS-1`. The pinned official training entry point controls checkpoint saving; this wrapper does not delete checkpoints or old logs.
+
+## 5. Training Results and RTX 5090 Comparison
+
+The following are two independent historical experiments: M890 training with 4096 environments × 5000 iterations, and a three-seed M890 / RTX 5090 comparison with 1024 environments × 300 iterations. Their scales and statistical windows differ and must not be combined. Neither is a new measurement of this recipe's Torch 2.10.0 image.
+
+### M890: 5000-Iteration Training Results
+
+The task is `SuperMimic-GenCoord-G1`, the motion input is `stand_motion.npz`, and the run name is `g1_4096_5000`. The log contains 500 records, one every 10 sampling iterations, covering iterations 0–4990. The last recorded cumulative environment-step count is 20,443,136; this is an observation, not a count inferred from the configuration.
+
+![Historical M890 training curves](reports/EmbodiedAI.SuperMimic-HybridRobotics.training-curves.png)
+
+Thin lines show raw logged values; thick lines show trailing averages over 20 log points (200 sampling iterations). The shaded region is the final 10% window. Loss and gradient-norm panels use logarithmic y-axes. The table uses unsmoothed logs: the early window is `0 ≤ iteration < 500`, and the late window is `4500 ≤ iteration ≤ 4990`. Missing fields are not filled with zeros; the listed metrics have 48–49 valid early points and 50 late points.
+
+| Training metric | Early-window mean | Late-window mean |
+| --- | ---: | ---: |
+| Mean episode reward `Mean reward` | 2.2467 | 45.8246 |
+| Mean episode length `Mean episode length` | 51.5648 | 500.0000 |
+| Policy reward `Policy/reward` | 2.263818 | 14.482142 |
+| State loss `Loss/state` | 0.052853 | 0.001012 |
+| Joint velocity loss `Loss/joint_vel` | 0.234331 | 0.007654 |
+| Body position error `Metrics/motion/error_body_pos` | 0.321882 | 0.058822 |
+| Joint position error `Metrics/motion/error_joint_pos` | 2.113804 | 0.375206 |
+
+Relative to the early window, late-window state loss decreased by **98.09%** and body position error by **81.73%**. All 50 late-window logged episode-length means are 500. These observations show improvements in reward, loss, and tracking error on the training motion, but do not replace independent policy playback, standing success-rate evaluation, or unseen-motion generalization tests.
+
+### M890 / RTX 5090: Training Curves
+
+The historical short-run protocol uses 1024 environments × 300 iterations, `log_interval=10`, seeds `42/1337/2026`, eager execution, environment motion sampling `external`, and historical Torch 2.13 PPU / CUDA builds. Original per-seed captures are available on both sides; the previous summary-only presentation omitted this evidence. The recorded runner configuration still lists its default `sampling_mode=return`; the frozen probe overrides the environment motion command to `external` before construction.
+
+![M890 and RTX 5090 per-seed training curves](reports/EmbodiedAI.SuperMimic-HybridRobotics.rtx5090-comparison.png)
+
+Each column is one seed. Blue is M890; orange is RTX 5090. The x-axis is sampling iteration, derived as `log_it × 10`, not seed index or wall time. Each run contains 30 log rows at iterations 0–290. Lines connect original logged values without smoothing or interpolating missing records: state loss and policy reward first appear at iteration 10 for all seeds; episode reward and episode length first appear at iteration 20 for seeds 42 and 2026, and iteration 30 for seed 1337 on both cards. State loss uses a logarithmic y-axis; shading marks the last 50% window (iterations 150–290). These short-run trajectories are not a 5000-iteration cross-card convergence test.
+
+The table below uses the mean of the final 15 log rows per seed, then averages the three seeds equally.
+
+| Metric (three-seed mean) | M890 | RTX 5090 | M890 relative to RTX 5090 |
+| --- | ---: | ---: | ---: |
+| State loss `Loss/state` (lower is better) | 0.051239 | 0.050976 | +0.52% |
+| Mean episode reward `Train/mean_reward` | 2.249249 | 2.228903 | +0.91% |
+| Mean episode length `Train/mean_episode_length` | 48.180667 | 47.932000 | +0.52% |
+| Policy reward `Policy/reward` | 1.829238 | 1.771132 | +3.28% |
+
+Relative differences are `100 × (M890 / RTX 5090 − 1)`. Positive values indicate a higher metric, not necessarily a better result. These are observed short-window metric differences, not speedups or evidence of complete cross-card numerical agreement or behavioral acceptance.
+
+### Performance and Timing Definitions
+
+| Experiment / performance metric | M890 | RTX 5090 | Cross-card difference |
+| --- | ---: | ---: | --- |
+| 4096 environments × 5000 iterations: late-window environment throughput, mean ± population standard deviation | 6794.8 ± 31.7 steps/s | No same-configuration result provided | Not computable |
+| Same run: late-window throughput range | 6720–6829 steps/s | Not provided | Not computable |
+| Same run: accumulated training time in the last log | 00:53:42 | Not provided | Not computable |
+| 1024 environments × 300 iterations: measured durations for seeds 42 / 1337 / 2026 | 132.8 / 129.3 / 127.9 s | 176.8 / 176.4 / 183.1 s | See mean below |
+| Same short runs: three-seed mean duration | 130.0 s | 178.8 s | M890 duration −27.28% |
+| Same short runs: final-50% logged throughput, three-seed mean | 5544.0 steps/s | 9355.0 steps/s | RTX 5090 / M890 = 1.69× |
+| Same short runs: final-50% collection time, three-seed mean | 0.5154 s/log interval | 0.4632 s/log interval | M890 +11.27% |
+| Same short runs: final-50% world-model learning time, three-seed mean | 0.2280 s/log interval | 0.1417 s/log interval | M890 +60.93% |
+| Same short runs: final-50% policy learning time, three-seed mean | 1.1035 s/log interval | 0.4936 s/log interval | M890 +123.58% |
+
+![M890 and RTX 5090 logged throughput and timing curves](reports/EmbodiedAI.SuperMimic-HybridRobotics.rtx5090-performance.png)
+
+Thin lines show each seed; thick lines show the three-seed mean at each sampling iteration, without temporal smoothing. Shading marks iterations 150–290. Performance table values first average each seed's 15 final log rows, then average the seeds equally. Throughput is the arithmetic mean of recorded FPS, not total steps divided by total time.
+
+- Long-run `Steps per second` divides environment steps by collection, world-model learning, and policy-learning time combined. `Time elapsed` accumulates those times; it is not container end-to-end wall time and cannot estimate the full deployment duration.
+- Short-run timing starts before dependency imports and ends when `runner.run()` returns, including environment and runner initialization. It excludes subsequent weight summaries and report writing and differs from the long-run Logger timing definition.
+- The long-run dependency listing contains both Torch `2.10.0+v0.2.0.ppu2.2.0` and `2.13.0+v0.1.0.ppu2.2.0`; the actual `torch.__file__` was not saved. Its throughput therefore cannot be attributed to this recipe's Torch 2.10.0 image.
+- RTX 5090's observed final-window throughput is 1.69× M890's in this historical protocol, while its whole short-run duration is longer. These measure different windows: imports, initialization, and first-learning startup affect wall time; the late window excludes startup. The wall-time ratio must not be described as steady-state hardware speedup. These are historical software-stack measurements, not results for this recipe's current image.
+
+### Data Sources and Offline Replotting
+
+The [plot data JSON](reports/EmbodiedAI.SuperMimic-HybridRobotics.training-results.json) and [plotting script](reports/plot_EmbodiedAI.SuperMimic-HybridRobotics.py) are bundled. The v2 JSON retains the 500 long-run log points plus 30 original cross-card records per seed per card (180 total), selected training/performance metrics, per-seed durations, shared runner settings, window statistics, and original-source SHA256 values. Full original logs, probes, weight fingerprints, and checkpoints are not bundled. The long-run source ID is `offline-run-20261209_130429-iqt00opp/output.log`; cross-card records come from the archived `env_f_precision_890_s*.json` and `env_f_precision_5090B_s*.json` captures. Each capture is checked against its original `SHA256SUMS`, and its recomputed final-window training means are checked against the historical protocol summary before plotting.
+
+From the repository root, run the following in an analysis environment with `matplotlib` and `numpy`. Replotting is offline and starts neither Docker nor training. The output directory must not contain the same plot filenames; the script refuses to overwrite existing files.
+
+```bash
+RECIPE=best_practice/embodied_ai/EmbodiedAI.SuperMimic-HybridRobotics
+python3 "$RECIPE/reports/plot_EmbodiedAI.SuperMimic-HybridRobotics.py" \
+  --data "$RECIPE/reports/EmbodiedAI.SuperMimic-HybridRobotics.training-results.json" \
+  --output-dir /tmp/EmbodiedAI.SuperMimic-HybridRobotics-replot
+```
+
+## Validation Scope
+
+Release preparation includes script syntax, pinned-input SHA256, path and dependency closure, launch arguments, offline tool tests, and plots generated from historical evidence. Docker build, full setup, and training were not rerun. Historical metric improvements do not establish convergence or standing acceptance for this image.
+
+Development precision probes, complete historical protocol summaries, watchers, acceptance READMEs, venvs, source worktrees, caches, raw logs, and checkpoints are not bundled. Plot JSON retains only the necessary source verification values. Docker fetches the upstream repositories at pinned commits, preserving their respective licenses. See the root `LICENSE` for this repository's license.

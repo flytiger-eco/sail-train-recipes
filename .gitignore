@@ -11,6 +11,9 @@ runs/
 wandb/
 output/
 outputs/
+EmbodiedAI.SuperMimic-HybridRobotics_workspace/
+# Keep the legacy workspace rule to exclude historical training artifacts.
+scene_f_workspace/
 
 # Secrets and keys
 .env

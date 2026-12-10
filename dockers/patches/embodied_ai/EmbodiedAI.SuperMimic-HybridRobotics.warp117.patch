@@ -1,0 +1,116 @@
+diff --git a/warp/_src/build.py b/warp/_src/build.py
+index f10db0a..cc0a934 100644
+--- a/warp/_src/build.py
++++ b/warp/_src/build.py
+@@ -83,6 +83,10 @@ def build_cuda(
+ ) -> None:
+     with open(cu_path, "rb") as src_file:
+         src = src_file.read()
++    # Include the texture header revision in local SDK NVRTC inputs.
++    # Prevent reuse of artifacts compiled against an older header.
++    texture_revision = hashlib.sha256(Path(warp_home, "native", "texture.h").read_bytes()).hexdigest()
++    src = f"// Warp texture revision: {texture_revision}\n".encode() + src
+     cu_path_bytes = cu_path.encode("utf-8")
+     program_name_bytes = os.path.basename(cu_path).encode("utf-8")
+     inc_path = os.path.join(warp_home, "native").encode("utf-8")
+diff --git a/warp/native/texture.h b/warp/native/texture.h
+index 2cbd7ed..d74396b 100644
+--- a/warp/native/texture.h
++++ b/warp/native/texture.h
+@@ -471,16 +471,9 @@ inline float cpu_sample_2d_channel_at_level(const Texture* tex, int level, float
+     float ty = cpu_apply_address_mode_1d(coord_v, h, tex->address_mode_v);
+ 
+     if (tex->filter_mode == WP_TEXTURE_FILTER_CLOSEST) {
+-        int x = (int)floor(tx + 0.5f);
+-        int y = (int)floor(ty + 0.5f);
+-
+-        if (tex->address_mode_u != WP_TEXTURE_ADDRESS_BORDER) {
+-            x = cpu_clamp_index(x, w);
+-        }
+-        if (tex->address_mode_v != WP_TEXTURE_ADDRESS_BORDER) {
+-            y = cpu_clamp_index(y, h);
+-        }
+-
++        // Floor nearest-neighbor coordinates before addressing to avoid clamping WRAP seams to the last column.
++        int x = cpu_apply_address_mode_index((int)floor(coord_u * w), w, tex->address_mode_u);
++        int y = cpu_apply_address_mode_index((int)floor(coord_v * h), h, tex->address_mode_v);
+         return cpu_fetch_texel_2d(tex, level, x, y, channel);
+     } else {
+         int x0 = (int)floor(tx);
+@@ -674,6 +667,49 @@ template <typename T> __device__ T tex3DLod(unsigned long long texObj, float x,
+ }
+ #endif
+ 
++#if defined(__CUDA_ARCH__)
++#if defined(__PPU10_TEX_SAMPLE_H__)
++// SDK 2.2 point sampling truncates negative coordinates and misaddresses negative WRAP periods.
++// Correct only 2D nearest-neighbor addressing; retain SDK data loading and channel decoding.
++__device__ inline int ppu_texture_address(int index, int size, int mode)
++{
++    if (mode == STS_SAMP_ADDRESS_WRAP) {
++        int r = index % size;
++        return r < 0 ? r + size : r;
++    }
++    if (mode == STS_SAMP_ADDRESS_MIRROR) {
++        int r = index % (2 * size);
++        if (r < 0)
++            r += 2 * size;
++        return r < size ? r : 2 * size - 1 - r;
++    }
++    if (mode == STS_SAMP_ADDRESS_CLAMP)
++        return index < 0 ? 0 : (index >= size ? size - 1 : index);
++    return index;
++}
++#endif
++
++template <typename T> __device__ inline T texture_fetch_2d(uint64 handle, float u, float v)
++{
++#if defined(__PPU10_TEX_SAMPLE_H__)
++    const auto sampler = *Ppu10::GetStsSampler(handle);
++    if (sampler.filter_mode == STS_SAMP_FILTER_POINT) {
++        const auto image = *Ppu10::GetStsImage(handle);
++        const int w = Ppu10::GetImageWidth(image);
++        const int h = Ppu10::GetImageHeight(image);
++        int x = (int)floorf(sampler.norm_coord ? u * w : u);
++        int y = (int)floorf(sampler.norm_coord ? v * h : v);
++        x = ppu_texture_address(x, w, sampler.address_u);
++        y = ppu_texture_address(y, h, sampler.address_v);
++        if (x < 0 || x >= w || y < 0 || y >= h)
++            return T {};
++        return Ppu10::TextureLoad2D<T>(image, x, y);
++    }
++#endif
++    return tex2D<T>(handle, u, v);
++}
++#endif
++
+ // Helper to convert CUDA types to Warp types
+ //
+ // Each ``sample_*`` helper accepts a single ``lod`` argument. When ``lod`` is negative
+@@ -704,7 +740,7 @@ template <> struct texture_sample_helper<float> {
+     {
+ #if defined(__CUDA_ARCH__)
+         if (lod < 0.0f)
+-            return tex2D<float>(tex.tex, u, v);
++            return texture_fetch_2d<float>(tex.tex, u, v);
+         return tex2DLod<float>(tex.tex, u, v, lod);
+ #else
+         if (tex.tex == 0)
+@@ -756,7 +792,7 @@ template <> struct texture_sample_helper<vec2f> {
+     static CUDA_CALLABLE vec2f sample_2d(const texture2d_t& tex, float u, float v, float lod)
+     {
+ #if defined(__CUDA_ARCH__)
+-        float2 val = (lod < 0.0f) ? tex2D<float2>(tex.tex, u, v) : tex2DLod<float2>(tex.tex, u, v, lod);
++        float2 val = (lod < 0.0f) ? texture_fetch_2d<float2>(tex.tex, u, v) : tex2DLod<float2>(tex.tex, u, v, lod);
+         return vec2f(val.x, val.y);
+ #else
+         if (tex.tex == 0)
+@@ -816,7 +852,7 @@ template <> struct texture_sample_helper<vec4f> {
+     static CUDA_CALLABLE vec4f sample_2d(const texture2d_t& tex, float u, float v, float lod)
+     {
+ #if defined(__CUDA_ARCH__)
+-        float4 val = (lod < 0.0f) ? tex2D<float4>(tex.tex, u, v) : tex2DLod<float4>(tex.tex, u, v, lod);
++        float4 val = (lod < 0.0f) ? texture_fetch_2d<float4>(tex.tex, u, v) : tex2DLod<float4>(tex.tex, u, v, lod);
+         return vec4f(val.x, val.y, val.z, val.w);
+ #else
+         if (tex.tex == 0)

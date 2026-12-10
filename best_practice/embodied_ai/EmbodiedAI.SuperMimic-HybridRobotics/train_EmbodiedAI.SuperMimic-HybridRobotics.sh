@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Run the official SuperMimic train.py without cross-card comparisons or acceptance grading.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
+WORKROOT=${WORKROOT:-$REPO_ROOT/EmbodiedAI.SuperMimic-HybridRobotics_workspace}
+CONTAINER=${CONTAINER:-embodiedai-supermimic-hybridrobotics}
+GPU=${GPU:-0}
+VENV=${VENV:-$WORKROOT/venv}
+NUM_ENVS=${NUM_ENVS:-4096}
+MAX_ITERS=${MAX_ITERS:-5000}
+RUN_NAME=${RUN_NAME:-g1_${NUM_ENVS}_${MAX_ITERS}}
+SAVE_INTERVAL=${SAVE_INTERVAL:-$((MAX_ITERS - 1))}
+
+WORK=$WORKROOT/ppu_work
+SCOPE=${SCOPE:-$WORK/customer_scope}
+
+# Check container paths first to prevent OCI chdir errors with old images or custom workspaces.
+docker exec "$CONTAINER" test -f "$SCOPE/supermimic/src/supermimic/scripts/train.py" \
+  || { echo "FAIL: training sources missing: $SCOPE/supermimic; run matching setup or set SCOPE explicitly" >&2; exit 1; }
+docker exec "$CONTAINER" test -x "$VENV/bin/python" \
+  || { echo "FAIL: training environment missing: $VENV; run setup first" >&2; exit 1; }
+docker exec "$CONTAINER" test -f "$WORK/EmbodiedAI.SuperMimic-HybridRobotics/stand_motion.npz" \
+  || { echo "FAIL: motion input missing; run setup first" >&2; exit 1; }
+
+# Setup supplies sources and overlays; no user-provided module search path is needed.
+exec docker exec \
+  -e CUDA_VISIBLE_DEVICES="$GPU" \
+  -e TORCHDYNAMO_DISABLE=1 \
+  -e WANDB_MODE=offline \
+  -e PYTHONPATH="$SCOPE/mjlab_research/src:$SCOPE/supermimic/src:$WORK/EmbodiedAI.SuperMimic-HybridRobotics/overlays_mjlab" \
+  -w "$SCOPE/supermimic" \
+  "$CONTAINER" "$VENV/bin/python" \
+  src/supermimic/scripts/train.py SuperMimic-GenCoord-G1 \
+  --motion-file "$WORK/EmbodiedAI.SuperMimic-HybridRobotics/stand_motion.npz" \
+  --num-envs "$NUM_ENVS" \
+  --runner.max-iterations "$MAX_ITERS" \
+  --runner.save-interval "$SAVE_INTERVAL" \
+  --runner.run_name "$RUN_NAME"
