@@ -32,6 +32,22 @@ docker run --privileged --ipc=host --pid=host --network=host -v /etc/environment
   ppu-qwen35:M890 /bin/bash
 ```
 
+## Variable-length SFT on LLaVA-NeXT
+
+The five `tune_varlen_*.sh` launchers use BF16, dynamic CP, ZeRO-2 (`optim_grads`), logical MBS 12 and GA 8. PP and static CP are 1. The cap below is the token budget per rank for dynamic packing. On the reference corpus the fastest measured configurations used CP1 packs. Rows spanning multiple ranks use native GDN headwise CP, which is supported by the FLA build in this image.
+
+| Launcher | Nodes × PPUs | TP / DP / EP | Global batch | Tokens per rank | Packing and compute |
+|---|---:|---:|---:|---:|---|
+| `tune_varlen_2b.sh` | 1 × 8 | 1 / 8 / 1 | 768 | 14,336 | Native planner, vocabulary projection at supervised positions |
+| `tune_varlen_4b.sh` | 1 × 8 | 1 / 8 / 1 | 768 | 12,288 | Balance ranks within each logical microbatch, supervised projection |
+| `tune_varlen_9b.sh` | 1 × 8 | 1 / 8 / 1 | 768 | 10,240 | Native planner, supervised projection |
+| `tune_varlen_27b.sh` | 2 × 8 | 2 / 8 / 1 | 768 | 8,192 | 24-layer block recompute, ordered FP32 gradient reduction, TE vocabulary-parallel cross-entropy |
+| `tune_varlen_35b_a3b.sh` | 2 × 8 | 1 / 16 / 16 | 1,536 | 10,240 | All-to-all, balanced logical microbatches, supervised projection, no activation recompute |
+
+From this directory in the TE 2.18 container, run `bash tune_varlen_4b.sh` for a single-node example. For a two-node run, start `MASTER_ADDR=<rank-0-IP> RANK=0 bash tune_varlen_27b.sh` on the first node and the same command with `RANK=1` on the second. Set `DYNAMIC_CP=0` on every node to use ordinary in-batch packing with the same sampler and per-token loss. Set `PRINT_COMMAND_ONLY=1` to inspect the launch command. Core and Bridge come from the active container environment.
+
+The launchers use the Megatron `single` sampler, zero data-loader workers and TE fused cross-entropy. With the reference LLaVA-NeXT dataset and sequence length 8,192, each node caches native image and text tensors in `/dev/shm/qwen35_te218_paired`. The first run builds its index and needs about 20 GiB for the sample tensors. Set `PACK_PREPARED_CACHE` to another writable directory or set it to an empty string on every node to process live inputs. Other datasets and sequence lengths use live preprocessing. The 27B and 35B-A3B launchers use a recipe-local worker to give each rank its own Triton cache on multi-node runs. The SAIL Core and companion Bridge patches are applied by `dockers/Dockerfile.Qwen35_varlen_dcp_fsdp`. The Dockerfile builds SAIL TE at `d0ad7318` for its corrected RTC grouped GEMM headers. Existing containers can install the corresponding PPU wheel in the active training environment with `python -m pip install --no-deps /path/to/transformer_engine-2.18.0+d0ad7318-cp312-cp312-linux_x86_64.whl`.
+
 ## Performance Results
 
 Image resolution: 1920x1080 unless stated otherwise.

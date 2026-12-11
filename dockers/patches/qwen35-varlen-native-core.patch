@@ -1,0 +1,856 @@
+diff --git a/megatron/core/datasets/data_schedule.py b/megatron/core/datasets/data_schedule.py
+index cf956cef..90205dbf 100644
+--- a/megatron/core/datasets/data_schedule.py
++++ b/megatron/core/datasets/data_schedule.py
+@@ -536,10 +536,12 @@ class SequencePackingPlan:
+     Args:
+         assignments: Sample IDs per round and rank. CP replicas reference the same pack.
+         dynamic_cp: Whether to use the caller's pre-created runtime CP groups.
++        preserves_microbatches: Each round retains the input sampler's logical microbatch.
+     """
+ 
+     assignments: tuple[tuple[tuple[int, ...], ...], ...]
+     dynamic_cp: bool
++    preserves_microbatches: bool = False
+ 
+     def cp_group(
+         self, round_index: int, pg_collection: ProcessGroupCollection
+@@ -562,11 +564,50 @@ class SequencePackingPlan:
+         return group
+ 
+ 
++def _balance_logical_microbatches(rows, replicas, micro_batch_size, capacity):
++    """Keep each contiguous global microbatch intact when its native rows fit at CP1.
++
++    Input descriptors are concatenated in DP-rank order. Each rank's single-sample
++    stream is strided by DP size in the original sampler. A native microbatch instead
++    takes a contiguous micro_batch_size-wide block per replica.
++    """
++    if len(rows) % (replicas * micro_batch_size):
++        return None
++    per_replica = len(rows) // replicas
++    lengths = dict(rows)
++    result = []
++    for start in range(0, len(rows), replicas * micro_batch_size):
++        original = []
++        for rank in range(replicas):
++            first = start + rank * micro_batch_size
++            pack = tuple(
++                rows[(index % replicas) * per_replica + index // replicas][0]
++                for index in range(first, first + micro_batch_size)
++            )
++            if sum(lengths[index] for index in pack) > capacity:
++                return None
++            original.append(pack)
++        ids = [index for pack in original for index in pack]
++        positions = {index: pos for pos, index in enumerate(ids)}
++        packs = [[] for _ in range(replicas)]
++        used = [0] * replicas
++        for index in sorted(ids, key=lambda item: -lengths[item]):
++            available = (rank for rank in range(replicas) if len(packs[rank]) < micro_batch_size)
++            rank = min(available, key=lambda rank: (used[rank], rank))
++            packs[rank].append(index)
++            used[rank] += lengths[index]
++        if max(used) <= capacity:
++            original = [tuple(sorted(pack, key=positions.__getitem__)) for pack in packs]
++        result.append(tuple(original))
++    return tuple(result)
++
++
+ def build_sequence_packing_plan(
+     sample_id_seqlens: Sequence[tuple[int, int]],
+     config: Any,
+     *,
+     pg_collection: ProcessGroupCollection,
++    logical_micro_batch_size: Optional[int] = None,
+ ) -> SequencePackingPlan:
+     """Build a length-only plan; callers route arbitrary tensor payloads by sample ID.
+ 
+@@ -574,6 +615,9 @@ def build_sequence_packing_plan(
+         sample_id_seqlens: Globally unique sample IDs and physical packing lengths.
+         config: Scheduler, capacity, and dynamic CP configuration.
+         pg_collection: Caller-owned fixed pools and pre-created compute groups.
++        logical_micro_batch_size: For rank-strided single-sample inputs, balance CP1 rows
++            within native microbatches. Falls back to the configured scheduler if a row
++            needs a larger group or the batch is incomplete.
+ 
+     Returns:
+         An immutable plan that neither reads nor transfers sample payloads.
+@@ -591,6 +635,31 @@ def build_sequence_packing_plan(
+     if len(set(ids)) != len(ids) or any(length <= 0 for length in lengths):
+         raise ValueError("Packing sample IDs must be unique and lengths must be positive.")
+     scheduler = _create_packing_scheduler(config, pg_collection)
++    if logical_micro_batch_size is not None:
++        if logical_micro_batch_size < 1:
++            raise ValueError("logical_micro_batch_size must be positive")
++        if (
++            config.sequence_packing_scheduler.lower() == "default_dynamic_cp"
++            and config.dynamic_context_parallel
++            and config.min_dynamic_context_parallel_size == 1
++            and 1 in pg_collection.dynamic_cp
++            and not scheduler.pad_sequences
++            and scheduler.microbatch_group_size_per_vp_stage is None
++            and (
++                scheduler.max_num_seqs is None or logical_micro_batch_size <= scheduler.max_num_seqs
++            )
++            and (pg_collection.gtp_remat is None or pg_collection.gtp_remat.size() == 1)
++            and pg_collection.cp.size() == 1
++            and pg_collection.dp.size() == pg_collection.dp_cp.size()
++        ):
++            stages = _balance_logical_microbatches(
++                sample_id_seqlens,
++                pg_collection.dp.size(),
++                logical_micro_batch_size,
++                config.max_seqlen_per_dp_cp_rank,
++            )
++            if stages is not None:
++                return SequencePackingPlan(stages, dynamic_cp=True, preserves_microbatches=True)
+     stages = scheduler.get_groups_and_subsamples(list(enumerate(lengths)))
+     assignments = tuple(
+         tuple(tuple(ids[index] for index in pack) for pack in stage) for stage in stages
+diff --git a/megatron/core/distributed/distributed_data_parallel_config.py b/megatron/core/distributed/distributed_data_parallel_config.py
+index bd3872bf..6bcc948c 100644
+--- a/megatron/core/distributed/distributed_data_parallel_config.py
++++ b/megatron/core/distributed/distributed_data_parallel_config.py
+@@ -114,13 +114,17 @@ class DistributedDataParallelConfig:
+     megatron_fsdp_version: int = 1
+     """Megatron-FSDP implementation version. Valid values are 1 and 2."""
+ 
++    megatron_fsdp_ordered_grad_reduce: bool = False
++    """Issue ready ZeRO-2 buckets in a replica-independent order during backward."""
++
+     megatron_fsdp_track_grad_usage: bool = False
+     """Track conditional parameter usage in V1 to skip globally unused masters and moments.
+ 
+-    Currently requires a caller-owned fixed DPxCP pool and ZeRO2 with TP1/PP1/EP1.
+-    Reductions run in fixed bucket order at each backward's root callback, retaining
+-    full gradient buckets until then and disabling backward/communication overlap.
+-    Persistent communication-buffer pools and CUDA graph mode are not supported.
++    ZeRO-2 uses a fixed DPxCP pool per tensor shard at PP1. Expert parameters
++    synchronize usage across replicas of the same expert. By default, the root
++    backward callback zero-fills unused gradients and drains all buckets. Dense
++    models can enable megatron_fsdp_ordered_grad_reduce to drain ready buckets
++    earlier. Tracking requires unpooled gradient buffers and eager backward hooks.
+     """
+ 
+     overlap_outer_communication: bool = False
+@@ -420,6 +424,12 @@ class DistributedDataParallelConfig:
+                 )
+         if self.megatron_fsdp_version not in (1, 2):
+             raise ValueError("megatron_fsdp_version must be either 1 or 2")
++        if self.megatron_fsdp_ordered_grad_reduce and not (
++            self.megatron_fsdp_track_grad_usage and self.overlap_grad_reduce
++        ):
++            raise ValueError(
++                "Ordered gradient reduction requires tracked ZeRO-2 and gradient overlap."
++            )
+         if self.megatron_fsdp_track_grad_usage and (
+             not self.use_megatron_fsdp
+             or self.megatron_fsdp_version != 1
+diff --git a/megatron/core/distributed/fsdp/mcore_adapter_v1.py b/megatron/core/distributed/fsdp/mcore_adapter_v1.py
+index 08cccc04..7f4c22ff 100644
+--- a/megatron/core/distributed/fsdp/mcore_adapter_v1.py
++++ b/megatron/core/distributed/fsdp/mcore_adapter_v1.py
+@@ -168,12 +168,35 @@ class FullyShardedDataParallelV1(_BaseDataParallel):
+                 )
+             if pg_collection is None or pg_collection.dp_cp is None:
+                 raise ValueError("Gradient usage tracking requires an explicit fixed DPxCP group.")
+-            if (
+-                config.tensor_model_parallel_size != 1
+-                or config.pipeline_model_parallel_size != 1
++            if config.pipeline_model_parallel_size != 1:
++                raise ValueError("Gradient usage tracking requires a single pipeline stage.")
++            if config.tensor_model_parallel_size > 1 and (
++                config.context_parallel_size != 1
+                 or config.expert_model_parallel_size != 1
++                or pg_collection.tp is None
++                or pg_collection.tp.size() != config.tensor_model_parallel_size
++            ):
++                raise ValueError(
++                    "Tracked tensor shards require TP-local DP pools, static CP1 and EP1."
++                )
++            if (
++                config.expert_model_parallel_size > 1
++                and ddp_config.megatron_fsdp_ordered_grad_reduce
+             ):
+-                raise ValueError("Gradient usage tracking currently requires TP1/PP1/EP1.")
++                raise ValueError(
++                    "Early ordered gradient reduction currently supports dense replica pools."
++                )
++            if config.expert_model_parallel_size > 1 and (
++                config.context_parallel_size != 1
++                or config.tensor_model_parallel_size != 1
++                or getattr(config, "expert_tensor_parallel_size", 1) not in (1, None)
++                or pg_collection.expt_dp is None
++                or pg_collection.ep is None
++                or pg_collection.ep.size() != config.expert_model_parallel_size
++            ):
++                raise ValueError(
++                    "Tracked experts require TP1/ETP1, static CP1 and explicit EP/EDP groups."
++                )
+         log_single_rank(
+             logger,
+             logging.INFO,
+diff --git a/megatron/core/distributed/fsdp/src/megatron_fsdp/megatron_fsdp.py b/megatron/core/distributed/fsdp/src/megatron_fsdp/megatron_fsdp.py
+index 622db7c8..1ff488e7 100644
+--- a/megatron/core/distributed/fsdp/src/megatron_fsdp/megatron_fsdp.py
++++ b/megatron/core/distributed/fsdp/src/megatron_fsdp/megatron_fsdp.py
+@@ -18,6 +18,7 @@ from .mixed_precision import (
+     fp8_discard_transpose_cache,
+     is_float8tensor,
+ )
++from .ordered_gradients import _OrderedGradients
+ from .param_and_grad_buffer import (
+     AllGatherPipeline,
+     BucketingPolicy,
+@@ -599,6 +600,11 @@ class MegatronFSDP(torch.nn.Module):
+             None
+         """
+ 
++        ordered_gradients = (
++            _OrderedGradients(self)
++            if getattr(self.ddp_config, "megatron_fsdp_ordered_grad_reduce", False)
++            else None
++        )
+         # Initialize module training state.
+         for m in root_module.modules():
+             setattr(m, "_training_state", TrainingState.IDLE)
+@@ -851,7 +857,9 @@ class MegatronFSDP(torch.nn.Module):
+             else:
+                 params_to_reduce = [p for p in param_list if self._reduces_grad_every_backward(p)]
+ 
+-            if params_to_reduce and not self.track_grad_usage:
++            if ordered_gradients is not None and params_to_reduce:
++                ordered_gradients.submit(params_to_reduce)
++            elif params_to_reduce and not self.track_grad_usage:
+                 # Launch asynchronous reduce-scatter of gradients before the optimizer
+                 # step. This requires a later call to finish_grad_sync() to wait for
+                 # completion.
+@@ -988,14 +996,17 @@ class MegatronFSDP(torch.nn.Module):
+                     params_to_reduce = [
+                         p for p in ordered_params if self._reduces_grad_every_backward(p)
+                     ]
+-                self.grad_reduce_pipeline.reduce_gradients(
+-                    params_to_reduce,
+-                    suggested_queue_capacity=self.suggested_RS_queue_capacity,
+-                    outer_fsdp_group_grad_reduce=(
+-                        self.dist_index.use_hybrid_fsdp
+-                        and (is_last_microbatch or self.model_auto_sync)
+-                    ),
+-                )
++                if ordered_gradients is not None:
++                    ordered_gradients.finish(params_to_reduce)
++                else:
++                    self.grad_reduce_pipeline.reduce_gradients(
++                        params_to_reduce,
++                        suggested_queue_capacity=self.suggested_RS_queue_capacity,
++                        outer_fsdp_group_grad_reduce=(
++                            self.dist_index.use_hybrid_fsdp
++                            and (is_last_microbatch or self.model_auto_sync)
++                        ),
++                    )
+                 self.grad_reduce_pipeline.reset()
+ 
+             # Reset root_pre_backward_hook_issued flag.
+@@ -1490,22 +1501,27 @@ class MegatronFSDP(torch.nn.Module):
+ 
+     def _apply_global_grad_usage(self):
+         """Keep globally unused gradients as None with pack-independent fixed-pool collectives."""
+-        parameters = sorted(
+-            [
+-                param
+-                for group in self.param_and_grad_buffer.parameter_groups
+-                if group.requires_grad
+-                for param in group.params
+-            ],
+-            key=lambda param: self.param_and_grad_buffer.param_to_name[param],
+-        )
+-        flags = torch.tensor(
+-            [int(getattr(param, "_fsdp_local_grad_used", False)) for param in parameters],
+-            dtype=torch.int32,
+-            device=self.device,
+-        )
+-        torch.distributed.all_reduce(flags, group=self.grad_usage_group)
+-        used = dict(zip(parameters, flags.cpu().tolist()))
++        buffer = self.param_and_grad_buffer
++        dense, experts = [], []
++        for group in buffer.parameter_groups:
++            if group.requires_grad:
++                (experts if group.is_expert_param else dense).extend(group.params)
++
++        def replica_usage(parameters, group):
++            parameters.sort(key=buffer.param_to_name.__getitem__)
++            local = [bool(getattr(p, "_fsdp_local_grad_used", False)) for p in parameters]
++            if group is not None:
++                flags = torch.tensor(local, dtype=torch.int32, device=self.device)
++                torch.distributed.all_reduce(flags, group=group)
++                local = flags.cpu().tolist()
++            return dict(zip(parameters, local))
++
++        used = replica_usage(dense, self.grad_usage_group) if dense else {}
++        if experts:
++            # Different EP ranks own different parameters; only EDP ranks are replicas.
++            expert_group = self.dist_index.get_dp_group(is_expert_parallel=True)
++            replicated = torch.distributed.get_world_size(expert_group) > 1
++            used.update(replica_usage(experts, expert_group if replicated else None))
+         for _, master in self.param_and_grad_buffer.optimizer_named_parameters:
+             original = master.orig_param
+             original._fsdp_has_global_grad = bool(used.get(original, False))
+diff --git a/megatron/core/distributed/fsdp/src/megatron_fsdp/ordered_gradients.py b/megatron/core/distributed/fsdp/src/megatron_fsdp/ordered_gradients.py
+new file mode 100644
+index 00000000..2eaec457
+--- /dev/null
++++ b/megatron/core/distributed/fsdp/src/megatron_fsdp/ordered_gradients.py
+@@ -0,0 +1,93 @@
++# Copyright (c) 2026 NVIDIA CORPORATION.  All rights reserved.
++
++"""Readiness and collective ordering for tracked gradient buckets."""
++
++import hashlib
++import json
++
++import torch
++
++
++class _OrderedGradients:
++    """Drain ready ZeRO-2 buckets in the same order on all fixed DP replicas."""
++
++    def __init__(self, model):
++        if not model.track_grad_usage or model.dist_index.use_hybrid_fsdp:
++            raise ValueError("Ordered ZeRO2 requires the fixed gradient-usage pool")
++        self.model = model
++        self.buffer = model.param_and_grad_buffer
++        groups = self.buffer.parameter_groups
++        bucket_sets = set()
++        for bucket, group in enumerate(groups):
++            if group.requires_grad and group.main_grad_buffer is not None:
++                bundle = tuple(
++                    sorted(
++                        b
++                        for b in self.buffer.bucket_to_bucket_group[bucket]
++                        if groups[b].main_grad_buffer is not None
++                    )
++                )
++                bucket_sets.add(bundle)
++
++        # Prefer later forward units, whose gradients typically arrive first.
++        # Root/output/embedding buckets may have a late-arriving shared gradient.
++        def sort_key(bundle):
++            units = [groups[b].fsdp_unit_id for b in bundle]
++            return (-min((u if u is not None else -1) for u in units), bundle)
++
++        self.bundles = []
++        for bundle in sorted(bucket_sets, key=sort_key):
++            params = [param for b in bundle for param in groups[b].params]
++            if any(
++                not p.requires_grad or not model._reduces_grad_every_backward(p) for p in params
++            ):
++                raise ValueError(
++                    "All members of an ordered bucket must shard gradients each backward"
++                )
++            self.bundles.append(params)
++        self.owner = {p: i for i, group in enumerate(self.bundles) for p in group}
++        if len(self.owner) != sum(map(len, self.bundles)):
++            raise ValueError("Overlapping FSDP gradient bucket groups")
++        self.expected = self.owner.keys()
++        manifest = [
++            [(self.buffer.param_to_name[p], tuple(p.shape)) for p in group]
++            for group in self.bundles
++        ]
++        digest = hashlib.sha256(json.dumps(manifest).encode()).hexdigest()
++        signatures = [None] * torch.distributed.get_world_size(model.grad_usage_group)
++        torch.distributed.all_gather_object(signatures, digest, group=model.grad_usage_group)
++        if len(set(signatures)) != 1:
++            raise ValueError("Fixed FSDP pool disagrees on the reduce-scatter order")
++        self.reset()
++
++    def reset(self):
++        self.next = 0
++        self.seen = set()
++        self.missing = [len(group) for group in self.bundles]
++
++    def submit(self, params):
++        for p in params:
++            if p in self.seen:
++                raise RuntimeError("Gradient was ready twice in the same backward")
++            self.seen.add(p)
++            self.missing[self.owner[p]] -= 1
++        while self.next < len(self.bundles) and self.missing[self.next] == 0:
++            # Only the native pipeline launches collectives and reclaims storage.
++            self.model.grad_reduce_pipeline.reduce_gradients(
++                self.bundles[self.next],
++                suggested_queue_capacity=self.model.suggested_RS_queue_capacity,
++                outer_fsdp_group_grad_reduce=False,
++            )
++            self.next += 1
++
++    def finish(self, params):
++        if len(params) != len(self.expected) or set(params) != self.expected:
++            raise RuntimeError(
++                "Final native ZeRO2 reduction did not cover every trainable parameter"
++            )
++        # The stock root callback has now accumulated late gradients and zero-filled
++        # missing local branches. Every rank drains the exact same remaining bundles.
++        self.submit(p for p in params if p not in self.seen)
++        if self.next != len(self.bundles):
++            raise RuntimeError("Incomplete ordered gradient reduction")
++        self.reset()
+diff --git a/megatron/core/extensions/transformer_engine.py b/megatron/core/extensions/transformer_engine.py
+index 91994c67..cb7d2fb1 100644
+--- a/megatron/core/extensions/transformer_engine.py
++++ b/megatron/core/extensions/transformer_engine.py
+@@ -2715,6 +2715,7 @@ class TEDotProductAttention(te.pytorch.DotProductAttention):
+         self.kept_packed_seq_params.discard("cp_partition_mode")
+         self.kept_packed_seq_params.discard("cp_partition_route")
+         self.kept_packed_seq_params.discard("cp_scatter_cache")
++        self.kept_packed_seq_params.discard("router_cu_seqlens")
+         self.kept_packed_seq_params.discard("cp_singleton_group")
+         # Runtime groups belong to MCore layout conversion and CP binding, not TE's forward API.
+         self.kept_packed_seq_params.difference_update({"cp_group", "local_cp_size", "tp_cp_group"})
+diff --git a/megatron/core/models/gpt/gpt_model.py b/megatron/core/models/gpt/gpt_model.py
+index b18af1cc..2d00717c 100644
+--- a/megatron/core/models/gpt/gpt_model.py
++++ b/megatron/core/models/gpt/gpt_model.py
+@@ -1058,6 +1058,30 @@ class GPTModel(LanguageModule, GraphableMegatronModule):
+             # [s b h] => [b s h]
+             return logits.transpose(0, 1).contiguous()
+ 
++        projection_indices = None
++        if (
++            self.config.project_only_supervised_tokens
++            and self.training
++            and inference_context is None
++            and logits is None
++            and not self.config.mtp_num_layers
++            and self.config.tensor_model_parallel_size == 1
++            and labels.ndim == 2
++            and labels.shape[0] == 1
++            and hidden_states.shape[:2] == (labels.shape[1], 1)
++        ):
++            supervised = labels >= 0
++            if loss_mask is not None:
++                if loss_mask.shape != labels.shape:
++                    raise ValueError("Loss mask must match the packed labels.")
++                supervised = supervised & (loss_mask != 0)
++            indices = supervised.reshape(-1).nonzero(as_tuple=True)[0]
++            # An all-ignored pack still runs the native head and its autograd hooks.
++            if 0 < indices.numel() < labels.numel():
++                projection_indices = indices
++                packed_shape = labels.shape
++                hidden_states = hidden_states.index_select(0, indices)
++                labels = labels.index_select(1, indices)
+         output_layer_kwargs = dict(
+             weight=output_weight, runtime_gather_output=runtime_gather_output
+         )
+@@ -1076,6 +1100,12 @@ class GPTModel(LanguageModule, GraphableMegatronModule):
+                 logits = self._scale_logits(logits)
+             loss = self.compute_language_model_loss(labels, logits)
+ 
++        if projection_indices is not None:
++            loss = (
++                loss.new_zeros(packed_shape.numel())
++                .index_copy(0, projection_indices, loss.reshape(-1))
++                .view(packed_shape)
++            )
+         return loss
+ 
+     def build_schedule_plan(
+diff --git a/megatron/core/packed_seq_params.py b/megatron/core/packed_seq_params.py
+index c4912b04..14c068a1 100644
+--- a/megatron/core/packed_seq_params.py
++++ b/megatron/core/packed_seq_params.py
+@@ -49,6 +49,9 @@ class PackedSeqParams:
+     tokens_per_sample: int = None
+     cp_partition_route: Optional["ThdCpRoute"] = None
+     cp_scatter_cache: object = None
++    # Router-visible token counts may differ from alignment-folded attention lengths.
++    # Zero-length segments describe padding-only rows.
++    router_cu_seqlens: Optional[Tensor] = None
+ 
+     def __post_init__(self):
+         """Pre-compute seq_idx for Mamba mixer CUDA graph compatibility.
+diff --git a/megatron/core/transformer/moe/moe_utils.py b/megatron/core/transformer/moe/moe_utils.py
+index c952743c..12e80c30 100644
+--- a/megatron/core/transformer/moe/moe_utils.py
++++ b/megatron/core/transformer/moe/moe_utils.py
+@@ -306,6 +306,7 @@ def get_tokens_per_expert_and_token_count(
+     topk: int = None,
+     with_padding_mask: bool = False,
+     *,
++    require_exact_counts: bool = False,
+     reduce_groups: Optional[Sequence[torch.distributed.ProcessGroup]] = None,
+ ) -> Tuple[torch.Tensor, Union[int, torch.Tensor], Union[int, torch.Tensor]]:
+     """
+@@ -313,6 +314,8 @@ def get_tokens_per_expert_and_token_count(
+ 
+     ``reduce_group`` accepts one group or an ordered tuple of orthogonal groups
+     (for example runtime CP followed by TP). The single-group positional API is preserved.
++    With uneven rank lengths, require_exact_counts derives the token counts from the
++    top-k assignments even when the input has no padding.
+     """
+     local_tokens_per_expert = routing_map.sum(dim=0)
+     if reduce_groups is None:
+@@ -328,11 +331,12 @@ def get_tokens_per_expert_and_token_count(
+         )
+         reduce_world_size *= group.size()
+ 
+-    if with_padding_mask:
+-        local_num_tokens = local_tokens_per_expert.sum() // topk
++    local_num_tokens = (
++        local_tokens_per_expert.sum() // topk if with_padding_mask else routing_map.shape[0]
++    )
++    if with_padding_mask or require_exact_counts:
+         total_num_tokens = global_tokens_per_expert.sum() // topk
+     else:
+-        local_num_tokens = routing_map.shape[0]
+         total_num_tokens = local_num_tokens * reduce_world_size
+     return global_tokens_per_expert, local_num_tokens, total_num_tokens
+ 
+diff --git a/megatron/core/transformer/moe/router.py b/megatron/core/transformer/moe/router.py
+index 4558bf68..ab59cb68 100644
+--- a/megatron/core/transformer/moe/router.py
++++ b/megatron/core/transformer/moe/router.py
+@@ -289,20 +289,20 @@ class TopKRouter(Router):
+             self.qb_histogram = None
+             self.qb_bin_bounds = None
+ 
+-        # Initialize global tokens per expert for global aux loss
++        # Integer counters stay exact when the containing module is cast to BF16/FP16.
+         if self.get_aux_loss_coeff("global_aux_loss") > 0:
+             self.register_buffer(
+                 'global_tokens_per_expert',
+                 torch.zeros(
+                     self.config.num_moe_experts,
+-                    dtype=torch.float32,
++                    dtype=torch.int64,
+                     device=torch.cuda.current_device(),
+                 ),
+                 persistent=False,
+             )
+             self.register_buffer(
+                 'ga_steps',
+-                torch.tensor(0, dtype=torch.float32, device=torch.cuda.current_device()),
++                torch.tensor(0, dtype=torch.int64, device=torch.cuda.current_device()),
+                 persistent=False,
+             )
+         else:
+@@ -743,21 +743,22 @@ class TopKRouter(Router):
+ 
+         # Global aux loss intentionally uses the full static TP x DP x CP domain.
+         # Dynamic CP subgroups only affect local aux/seq-aux domains.
+-        global_tokens_per_expert, local_num_tokens, total_num_tokens = (
++        global_tokens_per_expert, _, total_num_tokens = (
+             get_tokens_per_expert_and_token_count(
+                 routing_map=routing_map,
+                 reduce_group=self.tp_dp_cp_group,
+                 with_padding_mask=with_padding_mask,
+                 topk=self.topk,
++                require_exact_counts=True,
+             )
+         )
+         self.global_tokens_per_expert += global_tokens_per_expert
+         self.ga_steps += 1
+-        averated_tokens_per_expert = self.global_tokens_per_expert / self.ga_steps
++        mean_tokens_per_expert = self.global_tokens_per_expert.float() / self.ga_steps
+ 
+         global_aux_loss = switch_load_balancing_loss_func(
+             probs=scores_for_aux_loss,
+-            tokens_per_expert=averated_tokens_per_expert,
++            tokens_per_expert=mean_tokens_per_expert,
+             total_num_tokens=total_num_tokens,
+             topk=self.topk,
+             num_experts=self.config.num_moe_experts,
+@@ -766,6 +767,13 @@ class TopKRouter(Router):
+             deterministic=self.config.deterministic_mode,
+         )
+ 
++        # Give each DP replica the same backward scale. At equal lengths this is
++        # exactly the original TP x CP token sum. The mean can be fractional.
++        scale_num_tokens = None
++        if self.calculate_per_token_loss:
++            dp_size = self.tp_dp_cp_group.size() // self.tp_cp_group.size()
++            scale_num_tokens = total_num_tokens / dp_size
++
+         probs = self.attach_and_log_load_balancing_loss(
+             probs,
+             global_aux_loss_coeff,
+@@ -773,13 +781,7 @@ class TopKRouter(Router):
+             "global_load_balancing_loss",
+             self.tp_dp_cp_group,
+             needs_dp_avg=False,
+-            valid_token_count=local_num_tokens,
+-            # The global aux-loss statistics/logging domain is TP x DP x CP, but
+-            # per-token-loss gradient normalization already reduces the denominator
+-            # across DP x CP in finalize_model_grads.  Scale the aux-loss numerator
+-            # over TP x CP only, matching the original static behavior while still
+-            # using an exact valid-token count when padding is present.
+-            aux_loss_scale_reduce_groups=(self.tp_cp_group,),
++            aux_loss_scale_num_tokens=scale_num_tokens,
+         )
+         return probs
+ 
+diff --git a/megatron/core/transformer/transformer_config.py b/megatron/core/transformer/transformer_config.py
+index 68df8baa..c03041cd 100644
+--- a/megatron/core/transformer/transformer_config.py
++++ b/megatron/core/transformer/transformer_config.py
+@@ -132,6 +132,9 @@ class TransformerConfig(ModelParallelConfig):
+     num_layers: int = field(default=0, metadata={"argparse_meta": {"default": None}})
+     """Number of transformer layers in a transformer block."""
+ 
++    project_only_supervised_tokens: bool = False
++    """Project only loss-bearing tokens for single-row, TP1 packed training batches."""
++
+     mtp_num_layers: Optional[int] = None
+     """Number of Multi-Token Prediction (MTP) Layers.
+     MTP extends the prediction scope to multiple future tokens at each position.
+diff --git a/tests/unit_tests/data/test_sequence_packing_plan.py b/tests/unit_tests/data/test_sequence_packing_plan.py
+index ce44f862..43067d13 100644
+--- a/tests/unit_tests/data/test_sequence_packing_plan.py
++++ b/tests/unit_tests/data/test_sequence_packing_plan.py
+@@ -100,3 +100,45 @@ def test_empty_pack_uses_a_precreated_group_when_cp1_is_unavailable(monkeypatch)
+     monkeypatch.setattr(torch.distributed, "get_process_group_ranks", lambda item: item.ranks)
+     plan = SequencePackingPlan((((100,), (100,), (), ()),), True)
+     assert plan.cp_group(0, pg) is pg.dynamic_cp[2]
++
++
++def test_balancing_preserves_native_microbatch_membership():
++    cfg = config(True)
++    pg = ProcessGroupCollection(
++        tp=group(1),
++        pp=group(1),
++        cp=group(1),
++        dp=group(2),
++        dp_cp=group(2),
++        dynamic_cp={1: group(1), 2: group(2)},
++    )
++    rows = [(91, 9), (31, 8), (52, 5), (93, 4), (40, 7), (20, 6), (11, 3), (17, 2)]
++    plan = build_sequence_packing_plan(rows, cfg, pg_collection=pg, logical_micro_batch_size=2)
++    assert plan.preserves_microbatches
++    assert plan.assignments == (((91, 20), (40, 31)), ((52, 17), (11, 93)))
++    # A rank that cannot fit its original row falls back to the native dynamic plan.
++    rows[0] = (91, 90)
++    fallback = build_sequence_packing_plan(rows, cfg, pg_collection=pg, logical_micro_batch_size=2)
++    assert not fallback.preserves_microbatches
++    assert (
++        fallback.assignments == build_sequence_packing_plan(rows, cfg, pg_collection=pg).assignments
++    )
++
++
++def test_logical_microbatch_defers_to_native_scheduler_with_a_sequence_limit():
++    cfg = config(True)
++    cfg.thd_max_packed_sequences = 1
++    pg = ProcessGroupCollection(
++        tp=group(1),
++        pp=group(1),
++        cp=group(1),
++        dp=group(2),
++        dp_cp=group(2),
++        dynamic_cp={1: group(1), 2: group(2)},
++    )
++    plan = build_sequence_packing_plan(
++        [(i, 4) for i in range(4)], cfg, pg_collection=pg, logical_micro_batch_size=2
++    )
++    assert not plan.preserves_microbatches
++    native = build_sequence_packing_plan([(i, 4) for i in range(4)], cfg, pg_collection=pg)
++    assert plan.assignments == native.assignments
+diff --git a/tests/unit_tests/distributed/mfsdp_v1/test_mfsdp_param_and_grad_buffer.py b/tests/unit_tests/distributed/mfsdp_v1/test_mfsdp_param_and_grad_buffer.py
+index c654ab93..dc9b9ee5 100644
+--- a/tests/unit_tests/distributed/mfsdp_v1/test_mfsdp_param_and_grad_buffer.py
++++ b/tests/unit_tests/distributed/mfsdp_v1/test_mfsdp_param_and_grad_buffer.py
+@@ -242,7 +242,11 @@ def test_global_gradient_usage_includes_remote_only_parameters(monkeypatch):
+ 
+     monkeypatch.setattr(torch.distributed, "all_reduce", all_reduce)
+     buffer = SimpleNamespace(
+-        parameter_groups=[SimpleNamespace(requires_grad=True, params=[unused, remote, local])],
++        parameter_groups=[
++            SimpleNamespace(
++                requires_grad=True, is_expert_param=False, params=[unused, remote, local]
++            )
++        ],
+         param_to_name=dict(zip(parameters, ["a", "b", "c"])),
+         optimizer_named_parameters=list(zip(["a", "b", "c"], masters)),
+         update_main_grads=lambda: None,
+@@ -440,3 +444,81 @@ def test_per_expert_2d_weights_avoid_lcm_padding():
+             "params": [("layer.experts.linear_fc2", shapes["linear_fc2"])],
+         },
+     ]
++
++
++@pytest.mark.parametrize("edp_size", [1, 2])
++def test_expert_usage_only_crosses_expert_data_replicas(monkeypatch, edp_size):
++    dense, expert = [torch.nn.Parameter(torch.ones(1)) for _ in range(2)]
++    dense._fsdp_local_grad_used = expert._fsdp_local_grad_used = False
++    pool, edp = object(), object()
++    seen = []
++
++    def reduce(flags, *, group):
++        seen.append(group)
++        assert flags.tolist() == [0]
++        flags.fill_(1)
++
++    monkeypatch.setattr(torch.distributed, "all_reduce", reduce)
++    monkeypatch.setattr(
++        torch.distributed, "get_world_size", lambda group: edp_size if group is edp else 8
++    )
++    buffer = SimpleNamespace(
++        parameter_groups=[
++            SimpleNamespace(requires_grad=True, is_expert_param=is_expert, params=[p])
++            for is_expert, p in [(False, dense), (True, expert)]
++        ],
++        param_to_name={dense: "shared", expert: "routed"},
++        optimizer_named_parameters=[("p", SimpleNamespace(orig_param=p)) for p in (dense, expert)],
++        update_main_grads=lambda: None,
++    )
++    model = SimpleNamespace(
++        param_and_grad_buffer=buffer,
++        device="cpu",
++        grad_usage_group=pool,
++        dist_index=SimpleNamespace(get_dp_group=lambda **_: edp),
++    )
++    MegatronFSDP._apply_global_grad_usage(model)
++    assert seen == ([pool] if edp_size == 1 else [pool, edp])
++    assert dense._fsdp_has_global_grad
++    assert expert._fsdp_has_global_grad == (edp_size > 1)
++
++
++def test_ordered_buckets_emit_ready_prefix_and_reset_between_backwards(monkeypatch):
++    from megatron.core.distributed.fsdp.src.megatron_fsdp.ordered_gradients import _OrderedGradients
++
++    params = [torch.nn.Parameter(torch.ones(1)) for _ in range(3)]
++    groups = [
++        SimpleNamespace(
++            requires_grad=True, main_grad_buffer=object(), fsdp_unit_id=unit, params=[p]
++        )
++        for p, unit in zip(params, (2, 1, None))
++    ]
++    emitted = []
++    state = SimpleNamespace(
++        track_grad_usage=True,
++        dist_index=SimpleNamespace(use_hybrid_fsdp=False),
++        param_and_grad_buffer=SimpleNamespace(
++            parameter_groups=groups,
++            param_to_name={p: str(i) for i, p in enumerate(params)},
++            bucket_to_bucket_group={i: [i] for i in range(3)},
++        ),
++        _reduces_grad_every_backward=lambda p: True,
++        suggested_RS_queue_capacity=1,
++        grad_usage_group=object(),
++        grad_reduce_pipeline=SimpleNamespace(
++            reduce_gradients=lambda group, **kwargs: emitted.extend(id(p) for p in group)
++        ),
++    )
++    monkeypatch.setattr(torch.distributed, "get_world_size", lambda pg: 1)
++    monkeypatch.setattr(
++        torch.distributed, "all_gather_object", lambda out, value, group: out.__setitem__(0, value)
++    )
++    queue = _OrderedGradients(state)
++    for arrivals in (params[1:2], params[2:]):
++        emitted.clear()
++        queue.submit(arrivals)
++        assert not emitted
++        queue.submit(params[:1])
++        assert emitted[0] == id(params[0])
++        queue.finish(params)
++        assert emitted == list(map(id, params))
+diff --git a/tests/unit_tests/models/test_gpt_model.py b/tests/unit_tests/models/test_gpt_model.py
+index d3fc3fda..2f5dca7e 100644
+--- a/tests/unit_tests/models/test_gpt_model.py
++++ b/tests/unit_tests/models/test_gpt_model.py
+@@ -1125,3 +1125,51 @@ def test_gpt_builder_uses_experimental_mtp_spec_for_empty_decoder_stage():
+     mock_experimental_specs.assert_called_once_with(config=config)
+     mock_generic_spec.assert_not_called()
+     assert mock_get_mtp.call_args.args[1] is expected_spec
++
++
++@pytest.mark.parametrize("all_ignored", [False, True])
++def test_supervised_projection_retains_losses_and_gradients(all_ignored):
++    from types import SimpleNamespace
++
++    hidden = torch.arange(24, dtype=torch.float64).view(6, 1, 4).div(20).requires_grad_()
++    weight = torch.arange(20, dtype=torch.float64).view(5, 4).div(20).requires_grad_()
++    labels = torch.tensor([[1, -100, 3, -100, -100, 2]])
++    if all_ignored:
++        labels.fill_(-100)
++    calls = []
++
++    def output(input_, **kwargs):
++        calls.append(input_.shape[0])
++        return torch.nn.functional.linear(input_, weight), None
++
++    def ce(target, logits):
++        return torch.nn.functional.cross_entropy(
++            logits[:, 0], target[0], reduction="none", ignore_index=-100
++        ).view_as(target)
++
++    cfg = SimpleNamespace(
++        mtp_num_layers=None,
++        tensor_model_parallel_size=1,
++        config_logger_dir="",
++        project_only_supervised_tokens=False,
++    )
++    model = SimpleNamespace(
++        config=cfg,
++        training=True,
++        post_process=True,
++        share_embeddings_and_output_weights=False,
++        output_layer=output,
++        fuse_linear_cross_entropy=False,
++        compute_language_model_loss=ce,
++        _scale_logits=lambda x: x,
++    )
++    outputs = []
++    for enabled in (False, True):
++        cfg.project_only_supervised_tokens = enabled
++        loss = GPTModel._postprocess(
++            model, hidden, None, None, labels, None, None, None, loss_mask=(labels >= 0).float()
++        )
++        outputs.append((loss, *torch.autograd.grad(loss.sum(), (hidden, weight))))
++    assert calls == [6, 6 if all_ignored else 3]
++    for full, selected in zip(*outputs):
++        torch.testing.assert_close(full, selected, atol=1e-12, rtol=1e-12)
+diff --git a/tests/unit_tests/transformer/moe/test_routers.py b/tests/unit_tests/transformer/moe/test_routers.py
+index 3ed57d2b..2cc20dbe 100644
+--- a/tests/unit_tests/transformer/moe/test_routers.py
++++ b/tests/unit_tests/transformer/moe/test_routers.py
+@@ -868,6 +868,41 @@ class TestTop2Router:
+         assert torch.count_nonzero(values[:-1]) == 0
+         assert values[-1] > 0
+ 
++    @pytest.mark.internal
++    @pytest.mark.parametrize("with_padding_mask", [False, True])
++    @pytest.mark.parametrize("per_token", [False, True])
++    def test_global_aux_loss_uneven_dp_gradient(self, monkeypatch, with_padding_mask, per_token):
++        """Unequal DP shards must give each valid token the centralized auxiliary gradient."""
++        config = dataclasses.replace(
++            self.transformer_config,
++            moe_router_load_balancing_type="global_aux_loss",
++            moe_aux_loss_coeff=1.0,
++            moe_router_aux_loss_fusion=False,
++            calculate_per_token_loss=per_token,
++        )
++        router = TopKRouter(config, pg_collection=get_default_pg_collection()).cuda().bfloat16()
++        group = router.tp_dp_cp_group  # TP1, CP1
++        if group.size() < 2:
++            pytest.skip("requires multiple data-parallel ranks")
++        monkeypatch.setattr(MoEAuxLossAutoScaler, "main_loss_backward_scale", None)
++        # Cross the BF16 exact-integer boundary even on the two-rank test runner.
++        valid = 257 + group.rank()
++        total = 257 * group.size() + group.size() * (group.size() - 1) // 2
++        rows = 257 + group.size() if with_padding_mask else valid
++        scores = torch.tensor([0.4, 0.3, 0.2, 0.1], dtype=torch.float64, device="cuda")
++        scores = scores.repeat(rows, 1).requires_grad_()
++        routes = torch.zeros_like(scores, dtype=torch.bool)
++        routes[:valid, :2] = True
++        masked_scores = scores * (torch.arange(rows, device="cuda") < valid)[:, None]
++        attached = router._apply_global_aux_loss(scores, masked_scores, routes, with_padding_mask)
++        (attached.sum() * 0).backward()
++        assert router.global_tokens_per_expert.tolist() == [total, total, 0, 0]
++
++        # Two selected experts each receive half of the global assignments.
++        expected = torch.zeros_like(scores)
++        expected[:valid, :2] = 2.0 / (group.size() if per_token else total)
++        torch.testing.assert_close(scores.grad, expected, rtol=1e-6, atol=0)
++
+     @pytest.mark.internal
+     @pytest.mark.parametrize("loss_type", ["aux_loss", "seq_aux_loss", "global_aux_loss"])
+     @pytest.mark.parametrize("fused", [False, True])

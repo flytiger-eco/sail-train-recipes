@@ -22,8 +22,11 @@ if [[ "$DYNAMIC_CP" == 1 ]]; then
     GLOBAL_BATCH_PACKING=1
 fi
 if [[ "$GLOBAL_BATCH_PACKING" == 1 && ( "$TP" != 1 || "$PP" != 1 ) ]]; then
-    echo "图文global packing要求显式TP=1 PP=1，不自动修改模型拓扑。" >&2
-    exit 2
+    if [[ "${MODEL_SIZE:-}" != 27b || "$DYNAMIC_CP" != 1 || "$TP:$PP:$CP" != 2:1:1 ||
+          "$FSDP:$FSDP_SHARDING_STRATEGY:$GRAD_OVERLAP" != 1:optim_grads:1 ]] || (( NPROC * NNODES != 16 )); then
+        echo "Global VLM packing supports TP1/PP1 or the 16-device 27B TP2/DP8 ZeRO-2 recipe." >&2
+        exit 2
+    fi
 fi
 if [[ "$GLOBAL_BATCH_PACKING" == 1 && "$FSDP" == 1 ]]; then
     if [[ "$FSDP_SHARDING_STRATEGY" != optim_grads || "$GRAD_OVERLAP" != 1 ]]; then
@@ -46,15 +49,6 @@ fi
 [[ "$GRAD_OVERLAP" == 1 ]] && VARLEN_PARALLEL_ARGS+=(--enable-grad-overlap)
 [[ -n "$RESUME_CHECKPOINT" ]] && VARLEN_PARALLEL_ARGS+=(--resume-checkpoint "$RESUME_CHECKPOINT")
 [[ "$CONFIG_CHECK" == 1 ]] && VARLEN_PARALLEL_ARGS+=(--config-check)
-# 固定生效的源码，避免运行到镜像内旧版本；用户仍可显式覆盖路径。
-MEGATRON_CORE_ROOT="${MEGATRON_CORE_ROOT:-${PPU_RECIPES_ROOT}/Megatron-LM-dcp-fsdp}"
-MEGATRON_BRIDGE_ROOT="${MEGATRON_BRIDGE_ROOT:-${PPU_RECIPES_ROOT}/Megatron-Bridge}"
-if [[ -d "$MEGATRON_CORE_ROOT/megatron/core" && -d "$MEGATRON_BRIDGE_ROOT/src/megatron/bridge" ]]; then
-    export PYTHONPATH="$MEGATRON_BRIDGE_ROOT:$MEGATRON_CORE_ROOT:$MEGATRON_BRIDGE_ROOT/src:$PPU_RECIPES_ROOT/model_prof${PYTHONPATH:+:$PYTHONPATH}"
-elif [[ "$GLOBAL_BATCH_PACKING" == 1 ]]; then
-    echo "global packing需要显式有效的MEGATRON_CORE_ROOT与MEGATRON_BRIDGE_ROOT。" >&2
-    exit 2
-fi
 if [[ "$FSDP" == 1 ]]; then
     export CUDA_DEVICE_MAX_CONNECTIONS="${CUDA_DEVICE_MAX_CONNECTIONS:-8}"
     if [[ "$CUDA_DEVICE_MAX_CONNECTIONS" == 1 ]]; then

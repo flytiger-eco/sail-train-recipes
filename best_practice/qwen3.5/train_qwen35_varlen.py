@@ -383,8 +383,6 @@ def build_config(args: argparse.Namespace) -> ConfigContainer:
     if gbs < dp or gbs % dp:
         raise ValueError("GBS必须是正的DP倍数。")
     global_packing = args.enable_global_batch_packing or args.dynamic_cp
-    if global_packing and (tp != 1 or pp != 1):
-        raise ValueError("图文global packing当前要求显式TP=1 PP=1，不自动修改拓扑。")
     if global_packing and args.pad_to_max_length is True:
         raise ValueError("global packing要求未填充样本，不能启用pad_to_max_length。")
 
@@ -648,6 +646,40 @@ def build_config(args: argparse.Namespace) -> ConfigContainer:
         cfg.profiling.profile_step_end = args.profile_step_end
         cfg.profiling.profile_ranks = [0]
 
+    if getattr(args, "tuned_varlen", False):
+        if args.dynamic_cp and args.linear_cp_mode is None:
+            # The recipe image provides GDN headwise CP for rows spanning multiple ranks.
+            cfg.model.linear_cp_mode = "headwise"
+        # These are native Core/Bridge options. Backend validation owns the
+        # topology and packed-input contracts before distributed initialization.
+        if not hasattr(cfg.model, "project_only_supervised_tokens") or not hasattr(cfg.dataset, "prepared_sample_cache_dir"):
+            raise RuntimeError("This recipe requires the SAIL Core and Bridge varlen patches from its Dockerfile.")
+        dense_tp2 = args.model_size == "27b" and (world_size, tp, pp, cp) == (16, 2, 1, 1)
+        expert_ep16 = args.model_size == "35b_a3b" and (world_size, tp, pp, cp, args.ep, args.etp) == (16, 1, 1, 1, 16, 1)
+        zero2 = args.enable_fsdp and args.fsdp_sharding_strategy == "optim_grads" and args.enable_grad_overlap
+        cfg.dataset.dataloader_type = "single"
+        cfg.model.calculate_per_token_loss = True
+        cfg.ddp.average_in_collective = False
+        cfg.model.project_only_supervised_tokens = tp == pp == cp == 1 and not cfg.model.mtp_num_layers
+        cfg.ddp.megatron_fsdp_ordered_grad_reduce = bool(dense_tp2 and zero2 and args.dynamic_cp)
+        if expert_ep16 and zero2 and cfg.model.moe_token_dispatcher_type == "alltoall":
+            cfg.ddp.overlap_grad_reduce = True
+            if cfg.comm_overlap is not None:
+                cfg.comm_overlap.overlap_grad_reduce = True
+        if args.dynamic_cp and (tp == pp == 1 or dense_tp2) and not args.disable_cross_entropy_fusion and args.cross_entropy_fusion_impl:
+            cfg.model.cross_entropy_loss_fusion = True
+            cfg.model.cross_entropy_fusion_impl = args.cross_entropy_fusion_impl
+        if (Path(data_jsonl).resolve() == Path("/cpfs/datasets/llava-next-data/json/train.jsonl")
+                and schema_adapter is None and args.seq_length == 8192):
+            cfg.dataset.prepared_sample_cache_dir = args.prepared_sample_cache
+        stage = (args.model_size == "4b" and (dp, tp, pp, cp) == (8, 1, 1, 1)) or (
+            expert_ep16 and args.seq_length == 8192 and cfg.model.moe_token_dispatcher_type == "alltoall")
+        if stage and args.dynamic_cp and zero2 and args.min_dynamic_cp == 1 and gbs == args.mbs * dp * args.ga:
+            cfg.dataset.packing_logical_micro_batch_size = args.mbs
+        logger.info("TUNED_VARLEN native model=%s logical_microbatch=%s supervised_head=%s ordered_grad_reduce=%s cache=%s",
+                    args.model_size, cfg.dataset.packing_logical_micro_batch_size, cfg.model.project_only_supervised_tokens,
+                    cfg.ddp.megatron_fsdp_ordered_grad_reduce, cfg.dataset.prepared_sample_cache_dir)
+
     mode = "sft" if args.pretrained_checkpoint else "pretrain"
     logger.info(
         f"Qwen3.5-VL {args.model_size} variable-length: mode={mode} data={data_jsonl} "
@@ -672,6 +704,9 @@ def _build_parser() -> argparse.ArgumentParser:
         description="Qwen3.5-VL variable-length training (must use torchrun)",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
+
+    p.add_argument("--tuned-varlen", action="store_true", help="Use the measured Qwen3.5 varlen SFT configuration")
+    p.add_argument("--prepared-sample-cache", help="Local directory for immutable LLaVA-NeXT training tensors")
 
     # Parallelism
     p.add_argument("--tp", type=int, default=2, help="Tensor parallel size")
@@ -1099,7 +1134,21 @@ def main() -> None:
         from megatron.bridge.training.config import runtime_config_update
 
         runtime_config_update(cfg)
-        logger.info("VARLEN_CONFIG_CHECK_OK model=%s", args.model_size)
+        effective = {
+            "model": args.model_size, "tp": cfg.model.tensor_model_parallel_size,
+            "pp": cfg.model.pipeline_model_parallel_size, "cp": cfg.model.context_parallel_size,
+            "ep": cfg.model.expert_model_parallel_size, "sp": cfg.model.sequence_parallel,
+            "dynamic_cp": getattr(cfg.model, "dynamic_context_parallel", False),
+            "capacity": getattr(cfg.model, "max_seqlen_per_dp_cp_rank", None),
+            "gbs": cfg.train.global_batch_size, "physical_mbs": cfg.train.micro_batch_size,
+            "sampler": cfg.dataset.dataloader_type, "num_workers": cfg.dataset.num_workers,
+            "per_token_loss": cfg.model.calculate_per_token_loss,
+            "average_in_collective": cfg.ddp.average_in_collective,
+            "fused_ce": cfg.model.cross_entropy_fusion_impl if cfg.model.cross_entropy_loss_fusion else None,
+            "zero": cfg.ddp.data_parallel_sharding_strategy, "overlap": cfg.ddp.overlap_grad_reduce,
+            "recompute_layers": cfg.model.recompute_num_layers,
+        }
+        logger.info("VARLEN_CONFIG_CHECK_OK model=%s %s", args.model_size, json.dumps(effective, sort_keys=True))
         return
     callbacks = [MyStepCallback(args.pad_to_max_length, metrics_dir=args.output_dir)]
     forward_step = vlm_step

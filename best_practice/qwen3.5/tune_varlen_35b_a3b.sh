@@ -9,7 +9,7 @@
 set -uo pipefail
 
 SCRIPT_DIR_LOCAL="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PPU_RECIPES_ROOT="${PPU_RECIPES_ROOT:-$(cd "${SCRIPT_DIR_LOCAL}/../../.." && pwd)}"
+source "${SCRIPT_DIR_LOCAL}/varlen_runtime.sh"
 
 # ─── User config ────────────────────────────────────────────────────────────
 MODEL_SIZE="35b_a3b"
@@ -17,6 +17,9 @@ OUTPUT_DIR="${OUTPUT_DIR:-${PPU_RECIPES_ROOT}/output/llava_next_35b_a3b}"
 LOG_DIR="${LOG_DIR:-${PPU_RECIPES_ROOT}/logs}"
 NPROC="${NPROC:-8}"
 NNODES="${NNODES:-2}"
+if (( NNODES > 1 )) && [[ -d /sys/class/net/eth0 ]]; then
+    export NCCL_SOCKET_IFNAME="${NCCL_SOCKET_IFNAME:-eth0}" GLOO_SOCKET_IFNAME="${GLOO_SOCKET_IFNAME:-eth0}"
+fi
 RANK="${RANK:-0}"
 MASTER_ADDR="${MASTER_ADDR:-localhost}"
 MASTER_PORT="${MASTER_PORT:-29501}"
@@ -26,7 +29,7 @@ LOG_INTERVAL="${LOG_INTERVAL:-1}"
 DATA_DIR="${DATA_DIR:-/cpfs/datasets/llava-next-data/json}"
 SCHEMA_ADAPTER="${SCHEMA_ADAPTER:-none}"
 SEQ_LEN="${SEQ_LEN:-8192}"
-NUM_WORKERS="${NUM_WORKERS:-2}"
+NUM_WORKERS="${NUM_WORKERS:-0}"
 DEFAULT_CHECKPOINT_NAME="Qwen3.5-35B-A3B"
 if [[ "${ENABLE_FSDP:-1}" == "1" ]]; then
     DEFAULT_CHECKPOINT_NAME="Qwen3.5-35B-A3B-fsdp_dtensor_ep16"
@@ -44,6 +47,21 @@ PP="${PP:-1}"
 CP="${CP:-1}"
 MBS="${MBS:-12}"
 GA="${GA:-8}"
+DYNAMIC_CP="${DYNAMIC_CP:-1}"
+MAX_SEQLEN_PER_RANK="${MAX_SEQLEN_PER_RANK:-10240}"
+
+DCP_ARGS=()
+DCP_TAG=""
+case "$DYNAMIC_CP" in
+    0) ;;
+    1)
+        DCP_ARGS=(--enable-global-batch-packing --dynamic-cp
+                  --min-dynamic-cp "${MIN_DYNAMIC_CP:-1}"
+                  --max-seqlen-per-rank "$MAX_SEQLEN_PER_RANK")
+        DCP_TAG="_dcp1"
+        ;;
+    *) echo "DYNAMIC_CP must be 0 or 1" >&2; exit 2 ;;
+esac
 
 ENABLE_FSDP="${ENABLE_FSDP:-1}"
 FSDP_SHARDING_STRATEGY="${FSDP_SHARDING_STRATEGY:-optim_grads}"
@@ -148,6 +166,9 @@ run_exp() {
     fi
 
     local -a entry_args=("$SCRIPT")
+    if [[ "${CONFIG_CHECK:-0}" != 1 ]] && (( NNODES > 1 )); then
+        entry_args=("$SCRIPT_DIR_LOCAL/varlen_worker.py" "$SCRIPT")
+    fi
     if [[ "$ENABLE_ASYS" != "1" && -n "${CAPTURE_WORKER_WRAPPER:-}" ]]; then
         entry_args=("$CAPTURE_WORKER_WRAPPER" --worker-script "$SCRIPT")
     fi
@@ -160,6 +181,7 @@ run_exp() {
         --rdzv-endpoint="${MASTER_ADDR}:${MASTER_PORT}"
         --max-restarts=0
         "${entry_args[@]}"
+        "${TUNED_VARLEN_ARGS[@]}"
         --model-size "$MODEL_SIZE"
         --data "$DATA_DIR"
         --schema-adapter "$SCHEMA_ADAPTER"
@@ -180,6 +202,14 @@ run_exp() {
     )
     if [[ -n "$PRETRAINED_CHECKPOINT" ]]; then
         cmd+=(--pretrained-checkpoint "$PRETRAINED_CHECKPOINT")
+    fi
+
+    [[ "${CONFIG_CHECK:-0}" == 1 ]] && cmd+=(--config-check)
+    printf '%q ' "${cmd[@]}" > "$log_dir/command.txt"
+    printf '\n' >> "$log_dir/command.txt"
+    if [[ "${PRINT_COMMAND_ONLY:-0}" == 1 ]]; then
+        printf '%q ' "${cmd[@]}"; printf '\n'
+        return 0
     fi
 
     set +e
@@ -224,7 +254,7 @@ export MEGATRON_LOGGING_LEVEL=20
 export NVTE_CPU_OFFLOAD_V1=1
 export UB_SKIPMC=1
 export NVTE_USE_CUTLASS_GROUPED_GEMM=1
-export NVTE_USE_CUTLASS_GROUPED_GEMM_RTC=1
+export NVTE_USE_CUTLASS_GROUPED_GEMM_RTC="${NVTE_USE_CUTLASS_GROUPED_GEMM_RTC:-1}"
 export TRITON_CACHE_DIR="${TRITON_CACHE_DIR:-${PPU_RECIPES_ROOT}/triton_cache}"
 export PYTORCH_ENABLE_PPU_ELEMENTWISE_OPT="${PYTORCH_ENABLE_PPU_ELEMENTWISE_OPT:-1}"
 export PYTORCH_ENABLE_BROADCAST_SPECIALIZATION=1
@@ -265,6 +295,6 @@ if [[ "$ENABLE_FSDP" == "1" ]]; then
     DIST_TAG="fsdp_${FSDP_SHARDING_STRATEGY}"
 fi
 
-run_exp "llava_next_${MODEL_SIZE}_${MODE}_${SEQ_LEN}seq_${MBS}mbs_${GA}ga_tp${TP}_ep${EP}_${DIST_TAG}_${PAD_TAG}_${CONV_MODE}${TAG_SUFFIX}" \
+run_exp "llava_next_${MODEL_SIZE}_${MODE}_${SEQ_LEN}seq_${MBS}mbs_${GA}ga_tp${TP}_ep${EP}_${DIST_TAG}_${PAD_TAG}_${CONV_MODE}${DCP_TAG}${TAG_SUFFIX}" \
     "$TP" "$PP" "$CP" "$EP" "$MBS" "$GA" \
-    --enable-grad-overlap "${PAD_ARGS[@]}" "${CONV_ARGS[@]}" ${EXTRA_ARGS:-}
+    --enable-grad-overlap "${PAD_ARGS[@]}" "${CONV_ARGS[@]}" "${DCP_ARGS[@]}" ${EXTRA_ARGS:-}

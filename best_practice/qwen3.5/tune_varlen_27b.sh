@@ -9,7 +9,7 @@
 set -uo pipefail
 
 SCRIPT_DIR_LOCAL="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PPU_RECIPES_ROOT="${PPU_RECIPES_ROOT:-$(cd "${SCRIPT_DIR_LOCAL}/../../.." && pwd)}"
+source "${SCRIPT_DIR_LOCAL}/varlen_runtime.sh"
 
 # ─── User config ────────────────────────────────────────────────────────────
 MODEL_SIZE="27b"
@@ -17,6 +17,9 @@ OUTPUT_DIR="${OUTPUT_DIR:-${PPU_RECIPES_ROOT}/output/llava_next_27b}"
 LOG_DIR="${LOG_DIR:-${PPU_RECIPES_ROOT}/logs}"
 NPROC="${NPROC:-8}"
 NNODES="${NNODES:-2}"
+if (( NNODES > 1 )) && [[ -d /sys/class/net/eth0 ]]; then
+    export NCCL_SOCKET_IFNAME="${NCCL_SOCKET_IFNAME:-eth0}" GLOO_SOCKET_IFNAME="${GLOO_SOCKET_IFNAME:-eth0}"
+fi
 RANK="${RANK:-0}"
 MASTER_ADDR="${MASTER_ADDR:-localhost}"
 MASTER_PORT="${MASTER_PORT:-29501}"
@@ -26,19 +29,21 @@ LOG_INTERVAL="${LOG_INTERVAL:-1}"
 DATA_DIR="${DATA_DIR:-/cpfs/datasets/llava-next-data/json}"
 SCHEMA_ADAPTER="${SCHEMA_ADAPTER:-none}"
 SEQ_LEN="${SEQ_LEN:-8192}"
-NUM_WORKERS="${NUM_WORKERS:-8}"
+NUM_WORKERS="${NUM_WORKERS:-0}"
 PRETRAINED_CHECKPOINT="${PRETRAINED_CHECKPOINT:-${PPU_RECIPES_ROOT}/output/megatron_checkpoints/Qwen3.5-27B-fsdp-dtensor}"
 TAG_SUFFIX="${TAG_SUFFIX:-}"
 SAVE_INTERVAL="${SAVE_INTERVAL:-0}"
 # At TP2/DP8 and MBS12, checkpoint the first 12 decoder layers on each stage.
 RECOMPUTE="${RECOMPUTE:-block}"
-BLOCK_RECOMPUTE_LAYERS="${BLOCK_RECOMPUTE_LAYERS:-12}"
+BLOCK_RECOMPUTE_LAYERS="${BLOCK_RECOMPUTE_LAYERS:-24}"
 
 TP="${TP:-2}"
 PP="${PP:-1}"
 CP="${CP:-1}"
 MBS="${MBS:-12}"
 GA="${GA:-8}"
+DYNAMIC_CP="${DYNAMIC_CP:-1}"
+MAX_SEQLEN_PER_RANK="${MAX_SEQLEN_PER_RANK:-8192}"
 
 # FSDP ZeRO-2 + grad/param overlap are the defaults for this sweep; append any
 # extra entrypoint flags through EXTRA_ARGS.
@@ -95,6 +100,10 @@ run_exp() {
     echo "  OUT : ${OUTPUT_DIR}/${tag}"
     echo "════════════════════════════════════════════════════════"
 
+    local -a entry_args=("$SCRIPT")
+    if [[ "$CONFIG_CHECK" != 1 ]] && (( NNODES > 1 )); then
+        entry_args=("$SCRIPT_DIR_LOCAL/varlen_worker.py" "$SCRIPT")
+    fi
     local -a cmd=(
         $TORCHRUN
         --nproc_per_node="$NPROC"
@@ -103,7 +112,8 @@ run_exp() {
         --node-rank="$RANK"
         --rdzv-endpoint="${MASTER_ADDR}:${MASTER_PORT}"
         --max-restarts=0
-        "$SCRIPT"
+        "${entry_args[@]}"
+        "${TUNED_VARLEN_ARGS[@]}"
         --model-size "$MODEL_SIZE"
         --data "$DATA_DIR"
         --schema-adapter "$SCHEMA_ADAPTER"

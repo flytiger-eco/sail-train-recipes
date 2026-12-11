@@ -8,7 +8,7 @@
 set -uo pipefail
 
 SCRIPT_DIR_LOCAL="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PPU_RECIPES_ROOT="${PPU_RECIPES_ROOT:-$(cd "${SCRIPT_DIR_LOCAL}/../../.." && pwd)}"
+source "${SCRIPT_DIR_LOCAL}/varlen_runtime.sh"
 
 # ─── User config ────────────────────────────────────────────────────────────
 MODEL_SIZE="${MODEL_SIZE:-9b}"
@@ -25,18 +25,20 @@ LOG_INTERVAL="${LOG_INTERVAL:-1}"
 DATA_DIR="${DATA_DIR:-/cpfs/datasets/llava-next-data/json}"
 SCHEMA_ADAPTER="${SCHEMA_ADAPTER:-none}"
 SEQ_LEN="${SEQ_LEN:-8192}"
-NUM_WORKERS="${NUM_WORKERS:-2}"
+NUM_WORKERS="${NUM_WORKERS:-0}"
 PRETRAINED_CHECKPOINT="${PRETRAINED_CHECKPOINT:-${PPU_RECIPES_ROOT}/output/megatron_checkpoints/Qwen3.5-9B-fsdp-dtensor}"
 TAG_SUFFIX="${TAG_SUFFIX:-}"
 SAVE_INTERVAL="${SAVE_INTERVAL:-0}"
 
 RECOMPUTE="${RECOMPUTE:-0}"
 
-TP="${TP:-2}"
+TP="${TP:-1}"
 PP="${PP:-1}"
 CP="${CP:-1}"
-MBS="${MBS:-8}"
-GA="${GA:-1}"
+MBS="${MBS:-12}"
+GA="${GA:-8}"
+DYNAMIC_CP="${DYNAMIC_CP:-1}"
+MAX_SEQLEN_PER_RANK="${MAX_SEQLEN_PER_RANK:-10240}"
 
 # FSDP ZeRO-2 + grad/param overlap are the defaults for this sweep; append any
 # extra entrypoint flags through EXTRA_ARGS.
@@ -99,6 +101,7 @@ run_exp() {
         --rdzv-endpoint="${MASTER_ADDR}:${MASTER_PORT}"
         --max-restarts=0
         "$SCRIPT"
+        "${TUNED_VARLEN_ARGS[@]}"
         --model-size "$MODEL_SIZE"
         --data "$DATA_DIR"
         --schema-adapter "$SCHEMA_ADAPTER"
