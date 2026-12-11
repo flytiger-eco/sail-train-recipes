@@ -1,0 +1,6 @@
+# Only the embedded Kit stack; no PhysX backend, GUI, ROS, or rendering recipe.
+isaacsim==6.2.0.0
+isaacsim-kernel==6.2.0.0
+isaacsim-core==6.2.0.0
+isaacsim-extscache-kit==6.2.0.0
+isaacsim-extscache-kit-sdk==6.2.0.0

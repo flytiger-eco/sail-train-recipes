@@ -1,0 +1,11 @@
+# Embodied AI
+
+This directory contains robotics simulation and embodied training recipes. Dockerfiles, build helpers, patches, and pinned dependencies live under the repository's `dockers/` directory. Usage instructions, setup entry points, and training entry points live here.
+
+| Recipe | Task | Hardware | Guide |
+| --- | --- | --- | --- |
+| EmbodiedAI.Humanoid-AMP-isaac-sim | Official IsaacLab Humanoid AMP-Walk with PhysX; historical full-budget results, composite effect gate unmet; migrated-version acceptance pending | Zhenwu M890, single card | [Build and train](./EmbodiedAI.Humanoid-AMP-isaac-sim/README.md) |
+| EmbodiedAI.SuperMimic-HybridRobotics | SuperMimic-GenCoord-G1: G1 motion-tracking training | Zhenwu M890, single card | [Build and train](./EmbodiedAI.SuperMimic-HybridRobotics/README.md) |
+| EmbodiedAI.Isaac-Velocity-Rough-G1 | Isaac-Velocity-Rough-G1: G1 rough-terrain velocity-tracking PPO | Zhenwu M890, single card | [Build and train](./EmbodiedAI.Isaac-Velocity-Rough-G1/README.md) |
+
+Add future embodied recipes in separate subdirectories. Keep development acceptance workflows and full historical artifacts out of the training payload.
