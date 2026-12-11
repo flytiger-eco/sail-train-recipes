@@ -1,0 +1,23 @@
+{
+  "schema": "humanoid_amp_visualization_assets_v1",
+  "source_run_id": "effect_20261210T084557555455Z",
+  "snapshot_sha256": "76ceaf495c43ccd40651dbcfd5c6b8b8faf30f101dfb30724df7ac76eab7bb84",
+  "data_sha256": "ab22de9831cd40573508fe36f2263178927fd650f9db6523c0f39defe7912666",
+  "images": {
+    "training-losses.png": {
+      "sha256": "be115a2757a0f9aee438fbdf8d64181d4965854008394aaf2e5ac741bfb84431",
+      "kind": "Recorded policy, value, and discriminator losses"
+    },
+    "walking-evaluation.png": {
+      "sha256": "02ed037007a9990c43f1c3de6453f3c27aac27ef0bc3b99420de47f184ec5661",
+      "kind": "Measured walking improvements and failed tracking-error gates"
+    },
+    "recorded-motion.png": {
+      "sha256": "04c795417183c4aa8aa0a3b39074f7e13250dae3e37a94bf16eafcae5de3d6ab",
+      "kind": "Recorded evaluation root trajectories, excluding post-reset frames"
+    }
+  },
+  "effect_evaluated": true,
+  "effect_verified": false,
+  "scope": "Historical measured training/evaluation plots, not robot screenshots or migrated-recipe acceptance"
+}

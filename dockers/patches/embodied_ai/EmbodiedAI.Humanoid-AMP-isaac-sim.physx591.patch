@@ -1,0 +1,48 @@
+diff --git a/omni/ovruntime/cmake/ExternalSystemIncludes.cmake b/omni/ovruntime/cmake/ExternalSystemIncludes.cmake
+index b364b7c..4da052a 100644
+--- a/omni/ovruntime/cmake/ExternalSystemIncludes.cmake
++++ b/omni/ovruntime/cmake/ExternalSystemIncludes.cmake
+@@ -69,6 +69,10 @@ function(ovruntime_add_external_system_includes _target)
+     # CUDA
+     if(DEFINED CUDA_DIR)
+         list(APPEND _SYSTEM_DIRS "${CUDA_DIR}/include")
++        # New toolchains place Thrust/CUB under cccl; host C++ compilation also needs this path.
++        if(EXISTS "${CUDA_DIR}/include/cccl/thrust")
++            list(APPEND _SYSTEM_DIRS "${CUDA_DIR}/include/cccl")
++        endif()
+     endif()
+ 
+     # Physics schema (physxSchema, physicsSchemaTools)
+diff --git a/omni/ovruntime/source/omni.physx/bindings/BindingsPhysXReplicator.cpp b/omni/ovruntime/source/omni.physx/bindings/BindingsPhysXReplicator.cpp
+index 11f12bb..42c56ef 100644
+--- a/omni/ovruntime/source/omni.physx/bindings/BindingsPhysXReplicator.cpp
++++ b/omni/ovruntime/source/omni.physx/bindings/BindingsPhysXReplicator.cpp
+@@ -85,7 +85,9 @@ void replicatorAttachGlobal(uint64_t stageId, uint32_t& numExludePaths, uint64_t
+     const CallbackInfo* cbInfo = gMarshalCallbacks.getCallbackInfo((size_t)userData);
+     if (cbInfo && cbInfo->replicatorAttachFn)
+     {
+-        static py::list excludeList = cbInfo->replicatorAttachFn(stageId);
++        // Release Python objects with a live interpreter and the GIL, not during C++ static destruction.
++        py::gil_scoped_acquire gil;
++        py::list excludeList = cbInfo->replicatorAttachFn(stageId);
+         static std::vector<uint64_t> pathsList;
+         pathsList.resize(excludeList.size());
+         for (size_t i = 0; i < excludeList.size(); i++)
+diff --git a/physx/source/cudamanager/src/CudaContextManager.cpp b/physx/source/cudamanager/src/CudaContextManager.cpp
+index 230dcbe..d852d9c 100644
+--- a/physx/source/cudamanager/src/CudaContextManager.cpp
++++ b/physx/source/cudamanager/src/CudaContextManager.cpp
+@@ -552,7 +552,13 @@ CudaCtxMgr::CudaCtxMgr(const PxCudaContextManagerDesc& desc, PxErrorCallback& er
+ 				return;
+ 			}
+ 			
++#if CUDA_VERSION >= 13000
++			// CUDA 13 uses the four-argument v4 API; request neither execution affinity nor graphics interoperability.
++			CUctxCreateParams ctxCreateParams = {};
++			status = cuCtxCreate(&mCtx, &ctxCreateParams, (unsigned int)flags, mDevHandle);
++#else
+ 			status = cuCtxCreate(&mCtx, (unsigned int)flags, mDevHandle);
++#endif
+ 			if (CUDA_SUCCESS != status)
+ 			{
+ 				const size_t bufferSize = 128;

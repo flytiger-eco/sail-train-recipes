@@ -12,6 +12,7 @@ sail-train-recipes/
 └── best_practice/        # Model training/tuning and embodied AI recipes
     ├── cosmos3/
     ├── embodied_ai/
+    │   ├── EmbodiedAI.Humanoid-AMP-isaac-sim/
     │   └── EmbodiedAI.SuperMimic-HybridRobotics/
     ├── qwen3.5/
     ├── qwen3Omni/
@@ -26,6 +27,7 @@ sail-train-recipes/
 | Cosmos3 | [`best_practice/cosmos3`](./best_practice/cosmos3) | Official source plus M890 Nano/Super training changes. |
 | WAN 2.2 5B | [`best_practice/wan2.2`](./best_practice/wan2.2) | M890 TI2V full-parameter training recipe. |
 | Qwen3-Omni | [`best_practice/qwen3Omni`](./best_practice/qwen3Omni) | Qwen3-Omni-30B-A3B thinker-only training (single / multi-node). |
+| Embodied AI / Humanoid AMP-Walk | [`EmbodiedAI.Humanoid-AMP-isaac-sim`](./best_practice/embodied_ai/EmbodiedAI.Humanoid-AMP-isaac-sim/README.md) | Official IsaacLab Humanoid AMP-Walk with rebuilt PhysX on a single M890; Docker-to-training workflow and historical 4096 × 80000 results. Walking-effect gates remain unmet; migrated-image end-to-end acceptance is pending. |
 | Embodied AI / SuperMimic | [`EmbodiedAI.SuperMimic-HybridRobotics`](./best_practice/embodied_ai/EmbodiedAI.SuperMimic-HybridRobotics/README.md) | HybridRobotics SuperMimic G1 motion-tracking training on a single M890; Docker, setup, and training instructions, plus historical M890 / RTX 5090 training and performance curves. |
 
 ## Contributing

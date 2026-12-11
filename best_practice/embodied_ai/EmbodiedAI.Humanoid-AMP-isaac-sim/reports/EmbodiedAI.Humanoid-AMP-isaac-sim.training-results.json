@@ -1,0 +1,205 @@
+{
+  "schema": "humanoid_amp_historical_results_v2",
+  "source_run_id": "effect_20261210T084557555455Z",
+  "raw_artifacts_included": false,
+  "artifact_reference_scope": "Artifact names are relative to the historical run, not download links or files included in this recipe",
+  "source_kind": "Historical r12 source-chain result; not a new validation of the migrated recipe",
+  "source_summary": "summary.json",
+  "source_summary_sha256": "01d470400a22ec31a5b5aae54e2fb6e786e08c02bbcb10d13fe44fb3225899cb",
+  "source_training_result": "train/result.json",
+  "task": "IsaacLab Humanoid AMP-Walk with PhysX",
+  "hardware": "Zhenwu M890, single card",
+  "training": {
+    "num_envs": 4096,
+    "sampling_steps": 80000,
+    "seed": 42,
+    "amp_updates": 5000,
+    "optimizer_steps": 60000,
+    "child_elapsed_seconds": 8204.536182244774,
+    "elapsed_scope": "Training child including initialization, drive audits, training, and shutdown; not pure throughput",
+    "child_returncode": 0,
+    "shutdown_code": 0,
+    "training_update_verified": true
+  },
+  "evaluation": {
+    "seeds": [
+      1001,
+      1002,
+      1003
+    ],
+    "num_envs_per_seed": 16,
+    "steps": 300,
+    "dt_seconds": 0.03333333333333333,
+    "scope": "First episode only; no reset mixing; deterministic mean actions; same initial states"
+  },
+  "checkpoints": {
+    "baseline": {
+      "artifact": "train/untrained.pt",
+      "sha256": "36a76fe4876af234286e0c7c1ec8565d22ca151e813b6cf4f7563ed33ced6f27"
+    },
+    "trained": {
+      "artifact": "train/trained.pt",
+      "sha256": "d8466b11f744efa4dd72cce81de655a16334a0f65e8560ed2de8dc3a1cf53ad4"
+    }
+  },
+  "means": {
+    "baseline": {
+      "survival_fraction": 0.04076388889613251,
+      "survival_seconds": 0.4076389179875453,
+      "forward_speed": 1.4116757363080978,
+      "steady_forward_speed": 0.0,
+      "velocity_error": 1.8324556996424992,
+      "joint_rmse": 0.3922522285332282,
+      "key_body_rmse": 0.8044184024135271,
+      "falls": 48,
+      "episodes": 48,
+      "fall_rate": 1.0
+    },
+    "trained": {
+      "survival_fraction": 0.996666669845581,
+      "survival_seconds": 9.966667175292969,
+      "forward_speed": 1.4359294796983402,
+      "steady_forward_speed": 1.4457943464318912,
+      "velocity_error": 1.6325487444798152,
+      "joint_rmse": 0.4467539917677641,
+      "key_body_rmse": 0.4763578816006581,
+      "falls": 0,
+      "episodes": 48,
+      "fall_rate": 0.0
+    }
+  },
+  "per_seed": [
+    {
+      "arm": "baseline",
+      "seed": 1001,
+      "means": {
+        "survival_fraction": 0.040208333637565374,
+        "survival_seconds": 0.4020833596587181,
+        "forward_speed": 1.4268163666129112,
+        "steady_forward_speed": 0.0,
+        "velocity_error": 1.8295327574014664,
+        "joint_rmse": 0.3932433072477579,
+        "key_body_rmse": 0.8070225641131401
+      },
+      "falls": 16,
+      "episodes": 16
+    },
+    {
+      "arm": "baseline",
+      "seed": 1002,
+      "means": {
+        "survival_fraction": 0.041041666409000754,
+        "survival_seconds": 0.4104166980832815,
+        "forward_speed": 1.405663713812828,
+        "steady_forward_speed": 0.0,
+        "velocity_error": 1.8183443769812584,
+        "joint_rmse": 0.39452617801725864,
+        "key_body_rmse": 0.8029665164649487
+      },
+      "falls": 16,
+      "episodes": 16
+    },
+    {
+      "arm": "baseline",
+      "seed": 1003,
+      "means": {
+        "survival_fraction": 0.0410416666418314,
+        "survival_seconds": 0.41041669622063637,
+        "forward_speed": 1.4025471284985542,
+        "steady_forward_speed": 0.0,
+        "velocity_error": 1.849489964544773,
+        "joint_rmse": 0.38898720033466816,
+        "key_body_rmse": 0.8032661266624928
+      },
+      "falls": 16,
+      "episodes": 16
+    },
+    {
+      "arm": "trained",
+      "seed": 1001,
+      "means": {
+        "survival_fraction": 0.996666669845581,
+        "survival_seconds": 9.966667175292969,
+        "forward_speed": 1.4548196718096733,
+        "steady_forward_speed": 1.4605940952897072,
+        "velocity_error": 1.6166118383407593,
+        "joint_rmse": 0.45460446923971176,
+        "key_body_rmse": 0.4681060928851366
+      },
+      "falls": 0,
+      "episodes": 16
+    },
+    {
+      "arm": "trained",
+      "seed": 1002,
+      "means": {
+        "survival_fraction": 0.996666669845581,
+        "survival_seconds": 9.966667175292969,
+        "forward_speed": 1.4262174218893051,
+        "steady_forward_speed": 1.4359552189707756,
+        "velocity_error": 1.6443574652075768,
+        "joint_rmse": 0.43769307620823383,
+        "key_body_rmse": 0.48646111600100994
+      },
+      "falls": 0,
+      "episodes": 16
+    },
+    {
+      "arm": "trained",
+      "seed": 1003,
+      "means": {
+        "survival_fraction": 0.996666669845581,
+        "survival_seconds": 9.966667175292969,
+        "forward_speed": 1.4267513453960419,
+        "steady_forward_speed": 1.4408337250351906,
+        "velocity_error": 1.6366769298911095,
+        "joint_rmse": 0.4479644298553467,
+        "key_body_rmse": 0.47450643591582775
+      },
+      "falls": 0,
+      "episodes": 16
+    }
+  ],
+  "velocity_error_reduction_percent": 10.909238089722152,
+  "gates": {
+    "adequate_budget": true,
+    "initial_states_match": true,
+    "survival_at_least_80pct": true,
+    "survival_not_regressed": true,
+    "steady_forward_speed_positive": true,
+    "velocity_error_improved_20pct": false,
+    "joint_rmse_improved_10pct": false,
+    "key_body_rmse_not_regressed": true,
+    "majority_heldout_seeds_improved": false
+  },
+  "effect_evaluated": true,
+  "effect_verified": false,
+  "child_returncodes": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+  ],
+  "qualified_pass": [
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true
+  ],
+  "strict_pass": [
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false
+  ],
+  "limitations": "Same reference motion only; unequal episode lengths; no cross-card or unseen-motion acceptance"
+}
