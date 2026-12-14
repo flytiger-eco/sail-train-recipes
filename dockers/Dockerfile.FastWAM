@@ -1,5 +1,7 @@
 # Use Docker 26+ BuildKit's built-in Dockerfile frontend for the RUN heredocs below.
 # BASE_IMAGE must contain the validated PPU stack; do not default to an older FFA build.
+# Validated reference base image (SDK 2.2.2, re-measured 2026-12-14):
+#   pkg.flytiger-eco.com/docker_release/vllm:0.33.0-pytorch2.13.0-ubuntu24.04-cuda13.0-py312-v2.2.2
 ARG BASE_IMAGE
 FROM ${BASE_IMAGE} AS fastwam-source
 
@@ -14,6 +16,18 @@ ENV DEBIAN_FRONTEND=noninteractive \
     FASTWAM_ROOT=/workspace/FastWAM
 
 SHELL ["/bin/bash", "-lc"]
+
+# The reference base image ships /opt/ffmpeg7 without an AV1 decoder ahead of the
+# system libraries; drop it so TorchCodec falls back to system FFmpeg 6 (libdav1d).
+# Login shells (the default CMD and `docker exec ... bash -lc`) pick this up.
+RUN printf '%s\n' \
+        'case ":${LD_LIBRARY_PATH}:" in' \
+        '  *:/opt/ffmpeg7/lib:*)' \
+        '    LD_LIBRARY_PATH="$(printf "%s" "$LD_LIBRARY_PATH" | tr ":" "\n" | grep -v "^/opt/ffmpeg7/lib$" | paste -sd: -)"' \
+        '    export LD_LIBRARY_PATH ;;' \
+        'esac' > /etc/profile.d/zz-fastwam-ffmpeg.sh \
+    && chmod 0644 /etc/profile.d/zz-fastwam-ffmpeg.sh \
+    && bash -lc 'case ":${LD_LIBRARY_PATH}:" in *:/opt/ffmpeg7/lib:*) echo "ffmpeg7 path still present" >&2; exit 1;; esac; echo "ffmpeg7 stripped from login-shell LD_LIBRARY_PATH"'
 
 RUN sed -i -E 's|^URIs:.*|URIs: https://mirrors.aliyun.com/ubuntu/|' \
         /etc/apt/sources.list.d/ubuntu.sources \
@@ -46,6 +60,8 @@ PY
 FROM fastwam-source AS fastwam
 
 # Do not download PPU wheels from unverified sources; validate and protect the image's stack.
+# The reference base image ships torchcodec 0.15.0 (PPU build) and no DeepSpeed;
+# install the official CPU TorchCodec and PPU-compatible DeepSpeed before app deps.
 RUN python - <<'PY'
 import importlib.metadata as metadata
 import os
@@ -56,6 +72,11 @@ import tomllib
 import torch
 assert sys.version_info[:2] == (3, 12), sys.version
 assert torch.__version__ == "2.13.0", torch.__version__
+subprocess.check_call([sys.executable, "-m", "pip", "install", "--no-input",
+                       "--index-url", "https://download.pytorch.org/whl/cpu",
+                       "torchcodec==0.17.0+cpu"])
+subprocess.check_call([sys.executable, "-m", "pip", "install", "--no-input",
+                       "deepspeed==0.18.7"])
 protected = ("torch", "torchvision", "triton", "torchcodec", "deepspeed")
 versions = {name: metadata.version(name) for name in protected}
 assert versions["torchcodec"] == "0.17.0+cpu", versions

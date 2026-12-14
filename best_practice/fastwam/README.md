@@ -18,7 +18,7 @@ The patch includes RoboTwin data-path optimizations, seeding before model initia
 
 Use a prepared training image if one is available. To build your own, use Docker 26+ / BuildKit with its built-in Dockerfile frontend supporting RUN heredocs.
 
-`BASE_IMAGE` must contain Python 3.12, an SDK 2.2-compatible PPU stack, torch `2.13.0`, compatible torchvision/triton, CPU TorchCodec `0.17.0+cpu`, and PPU-compatible DeepSpeed `0.18.7`.
+`BASE_IMAGE` must contain Python 3.12, an SDK 2.2-compatible PPU stack, torch `2.13.0`, and compatible torchvision/triton. The Dockerfile installs CPU TorchCodec `0.17.0+cpu` from the official PyTorch CPU index and PPU-compatible DeepSpeed `0.18.7`, because the reference base image ships torchcodec `0.15.0` (PPU build) and no DeepSpeed. The validated reference base image (SDK 2.2.2, re-measured 2026-12-14) is `pkg.flytiger-eco.com/docker_release/vllm:0.33.0-pytorch2.13.0-ubuntu24.04-cuda13.0-py312-v2.2.2`.
 
 ```bash
 cd /path/to/sail-train-recipes
@@ -29,6 +29,8 @@ DOCKER_BUILDKIT=1 docker build --network=host \
 ```
 
 The Dockerfile pins the official baseline, checks and applies the patch, and validates Bash/Python syntax and dependency imports. Upstream application dependencies are installed with constraints protecting the existing PPU stack. FastWAM uses `--no-deps --no-build-isolation`, without installing the NVIDIA torch/vision/codec versions declared upstream. The build does not require GPU devices.
+
+The reference base image ships `/opt/ffmpeg7` without an AV1 decoder ahead of the system libraries, while both datasets use AV1-encoded videos. The image installs a login-shell profile that strips `/opt/ffmpeg7/lib` from `LD_LIBRARY_PATH` so TorchCodec falls back to system FFmpeg 6 (libdav1d); without this, decoding fails with `Function not implemented`. For non-login shells, apply the same filtering before training.
 
 ## Create a Container
 
@@ -90,7 +92,9 @@ LIBERO retains 10 epochs, eval=200, and save=2000. RoboTwin retains 5 epochs and
 
 ## Performance
 
+Re-measured 2026-12-14 on the SDK 2.2.2 reference base image above; 100 steps per mode, statistics over steps 21–100 (all 80 steps), global batch 128.
+
 | Dataset | M890 ELEMENTWISE_OPT + FFA seconds/step | Throughput (samples/s) |
 | :--- | ---: | ---: |
-| LIBERO | 1.5083 | 84.86 |
-| RoboTwin | 1.8133 | 70.59 |
+| LIBERO | 1.5040 | 85.11 |
+| RoboTwin | 1.8061 | 70.87 |
