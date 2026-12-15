@@ -48,6 +48,67 @@ From this directory in the TE 2.21.0 container, run `bash tune_varlen_4b.sh` for
 
 The launchers use the Megatron `single` sampler, zero data-loader workers and TE fused cross-entropy. With the reference LLaVA-NeXT dataset and sequence length 8,192, each node caches native image and text tensors in `/dev/shm/qwen35_te218_paired`. The first run builds its index and needs about 20 GiB for the sample tensors. Set `PACK_PREPARED_CACHE` to another writable directory or set it to an empty string on every node to process live inputs. Other datasets and sequence lengths use live preprocessing. The 27B and 35B-A3B launchers use a recipe-local worker to give each rank its own Triton cache on multi-node runs. The Dockerfile clones the SAIL Megatron-LM `dev` branch and applies the three companion patches to Megatron-Bridge. Pass `--build-arg MEGATRON_LM_DEV_SHA=<dev HEAD>` to verify the Core revision and refresh the Docker cache when it changes. The image installs the FlyTiger Transformer Engine 2.21.0 wheel for PyTorch 2.13 and SDK 2.2.1. Bridge uses the in-process restart API from `nvidia-resiliency-ext==0.7.0`. With the TP2 27B Dynamic CP recipe, SAIL Core defers ordered gradient reduction to preserve collective ordering.
 
+## Reproduce mixed Dynamic CP with synthetic images and text
+
+Run [generate_varlen_mock.py](generate_varlen_mock.py) once on CPU inside the variable-length recipe image. The script needs the patched Bridge, SAIL Core and the processor for the selected model. Use `--processor /path/to/processor` for an offline copy. No model weights or input dataset are needed for generation.
+
+The global batch size is `DP × MBS × GA` with base CP1. Set `--dp` to the data parallel size, not the number of devices or experts. With MBS12 and GA2, the reference settings are:
+
+| Model | Devices | TP | DP | Samples per step | Rows for 6 steps |
+|---|---:|---:|---:|---:|---:|
+| 2B, 4B, 9B | 8 | 1 | 8 | 192 | 1,152 |
+| 27B | 16 | 2 | 8 | 192 | 1,152 |
+| 35B-A3B | 16 | 1 | 16 | 384 | 2,304 |
+
+For a given length cap, the four DP8 reference runs share the same sample order. TP2 uses two devices per replica on 27B. EP4 on 35B-A3B does not divide the input batch by four. The DP16 run uses a separately sampled 384-row batch so its mixed rounds are valid for 16 ranks. The model name selects a processor for token calibration. The planner uses the topology, batch size, length limits and seed.
+
+From `best_practice/qwen3.5`, choose a new output directory visible to all nodes. This example prepares both lengths for 35B-A3B:
+
+```bash
+export MOCK_ROOT=/path/to/shared/mock
+for length in 16384 32768; do
+    CUDA_VISIBLE_DEVICES="" python generate_varlen_mock.py \
+        --model-size 35b_a3b --dp 16 --mbs 12 --ga 2 --train-iters 6 \
+        --seq-length "$length" --max-seqlen-per-rank 8192 --seed 20261215 \
+        --output-dir "$MOCK_ROOT/dp16-$length"
+done
+```
+
+The generator embeds a 112×112 PNG in each conversation and adjusts the number of repeated words until the Bridge adapter reports the requested token count, including the image, chat template and answer. `train.jsonl` is self-contained. `lengths.csv` records calibrated lengths and supervised token counts. `plan.json` records the expected per-step lengths, prototype indices, CP sizes by DP rank and one-based mixed round numbers. Training reads only `train.jsonl`.
+
+The generator uses Core's packing-aware scheduler to select batches. The 16K workload mixes CP1 and CP2 in at least one round per step. The 32K workload mixes CP1, CP2 and CP4. Each step can also have other rounds. This is a synthetic coverage test. The plan does not force runtime placement or predict production throughput. Preserve the single sampler, row order, base CP1, rank budget, batch size and DP topology when reproducing a plan. Custom batches use a bounded search and may have no suitable mixed schedule.
+
+To train, use the normal model checkpoint and container settings. Run the following on both nodes with the same `MOCK_ROOT`, setting `RANK` to 0 or 1 and `MASTER_ADDR` to the rank-0 host. Use a fresh output directory for each run.
+
+```bash
+export NNODES=2 NPROC=8 TP=1 PP=1 CP=1 EP=4
+export MBS=12 GA=2 TRAIN_ITERS=6 DYNAMIC_CP=1 MIN_DYNAMIC_CP=1
+export MAX_SEQLEN_PER_RANK=8192 SEQ_LEN=32768  # or 16384
+export DATA_DIR="$MOCK_ROOT/dp16-$SEQ_LEN" SCHEMA_ADAPTER=none
+export FSDP=1 ENABLE_FSDP=1 FSDP_SHARDING_STRATEGY=optim_grads GRAD_OVERLAP=1
+export OUTPUT_DIR="$MOCK_ROOT/run-35b-$SEQ_LEN"
+bash tune_varlen_35b_a3b.sh
+```
+
+For a single-node 2B run, start in a fresh shell:
+
+```bash
+export MOCK_ROOT=/path/to/shared/mock
+export SEQ_LEN=32768
+export DATA_DIR="$MOCK_ROOT/dp8-$SEQ_LEN" SCHEMA_ADAPTER=none
+CUDA_VISIBLE_DEVICES="" python generate_varlen_mock.py \
+    --model-size 2b --dp 8 --seq-length "$SEQ_LEN" --output-dir "$DATA_DIR"
+export NNODES=1 NPROC=8 RANK=0 MASTER_ADDR=127.0.0.1 TP=1 PP=1 CP=1
+export MBS=12 GA=2 TRAIN_ITERS=6 DYNAMIC_CP=1 MIN_DYNAMIC_CP=1 MAX_SEQLEN_PER_RANK=8192
+export FSDP=1 ENABLE_FSDP=1 FSDP_SHARDING_STRATEGY=optim_grads GRAD_OVERLAP=1
+export OUTPUT_DIR="$MOCK_ROOT/run-2b-$SEQ_LEN"
+bash tune_varlen_2b.sh
+```
+
+For 4B, 9B or 27B, use the matching processor and launcher, a fresh directory and the topology in the table. For 27B, generate once and launch on both nodes with their respective ranks. To check the planner without training, run `python -m unittest test_generate_varlen_mock` in the same directory.
+
+The benchmark used cached preprocessing. The examples above reproduce the input workload with live preprocessing. Use the same cache settings and software revisions for throughput comparisons.
+
 ## Performance Results
 
 Image resolution: 1920x1080 unless stated otherwise.
