@@ -18,7 +18,7 @@
 # QSA_BACKEND: miles_triton (default) | ppu_fa3 (QSA flash_attn_3 wheel) | dense
 # BENCH_MODE=1 (default): mock data + forced router load balancing (steady-state
 #   benchmark); BENCH_MODE=0 drops both for real training via EXTRA_ARGS.
-# Single-node only — the multi-node preset is tune_full_64gpu.sh.
+# Single-node only — the multi-node preset is tune_qwen38_next_flash_full_64gpu.sh.
 # EXTRA_ARGS is appended last (Megatron argparse: last wins).
 set -uo pipefail
 
@@ -30,7 +30,7 @@ check_megatron_checkout || exit $?
 # ---- knobs ----
 NNODES="${NNODES:-1}"
 if [ "$NNODES" -gt 1 ]; then
-    echo "proxy preset is single-node-only; use tune_full_64gpu.sh for NNODES>1" >&2
+    echo "proxy preset is single-node-only; use tune_qwen38_next_flash_full_64gpu.sh for NNODES>1" >&2
     exit 2
 fi
 NPROC="${NPROC:-8}"

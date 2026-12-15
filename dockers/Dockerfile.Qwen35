@@ -1,7 +1,7 @@
 # PPU M890 image for the Qwen3.5-VL recipes in best_practice/qwen3.5. No
 # Megatron-Bridge: the recipe entry uses the native MCore training loop.
 #
-# The same file also serves best_practice/qwen3.8-next-flash-cli: build with
+# The same file also serves the Qwen3.8 scripts in best_practice/qwen4: build with
 # MEGATRON_REF=4e7d388b683fdf85098f3eb85bc190486251f4aa, the pinned Qwen3.8
 # commit (the checks then gate its model entry point and the vendored QSA
 # sparse kernels instead).
