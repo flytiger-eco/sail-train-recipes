@@ -228,6 +228,7 @@ def enable_grad_overlap(cfg: ConfigContainer) -> None:
     # Bridge reapplies explicit communication settings to DDP during setup.
     if cfg.comm_overlap is not None:
         cfg.comm_overlap.overlap_grad_reduce = True
+        cfg.comm_overlap.overlap_param_gather = True
 
 
 def enable_full_recompute(cfg: ConfigContainer, block_layers: int | None = None) -> None:
