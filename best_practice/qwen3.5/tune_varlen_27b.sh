@@ -33,9 +33,7 @@ NUM_WORKERS="${NUM_WORKERS:-0}"
 PRETRAINED_CHECKPOINT="${PRETRAINED_CHECKPOINT:-${PPU_RECIPES_ROOT}/output/megatron_checkpoints/Qwen3.5-27B-fsdp-dtensor}"
 TAG_SUFFIX="${TAG_SUFFIX:-}"
 SAVE_INTERVAL="${SAVE_INTERVAL:-0}"
-# At TP2/DP8 and MBS12, checkpoint the first 12 decoder layers on each stage.
 RECOMPUTE="${RECOMPUTE:-block}"
-BLOCK_RECOMPUTE_LAYERS="${BLOCK_RECOMPUTE_LAYERS:-24}"
 
 TP="${TP:-2}"
 PP="${PP:-1}"
@@ -50,6 +48,16 @@ MAX_SEQLEN_PER_RANK="${MAX_SEQLEN_PER_RANK:-8192}"
 TE_ARGS="--cross-entropy-fusion-impl te"
 EXTRA_ARGS="${EXTRA_ARGS:-$TE_ARGS}"
 source "${SCRIPT_DIR_LOCAL}/varlen_parallel_config.sh"
+
+# The 8K rank budget leaves room to keep more activations on this topology.
+if [[ "$NNODES:$NPROC:$TP:$PP:$CP" == 2:8:2:1:1 &&
+      "$FSDP:$FSDP_SHARDING_STRATEGY:$GRAD_OVERLAP" == 1:optim_grads:1 &&
+      "$MBS:$GA:$DYNAMIC_CP:$MIN_DYNAMIC_CP:$MAX_SEQLEN_PER_RANK" == 12:2:1:1:8192 &&
+      ( "$SEQ_LEN" == 16384 || "$SEQ_LEN" == 32768 ) ]]; then
+    BLOCK_RECOMPUTE_LAYERS="${BLOCK_RECOMPUTE_LAYERS:-8}"
+else
+    BLOCK_RECOMPUTE_LAYERS="${BLOCK_RECOMPUTE_LAYERS:-24}"
+fi
 
 # ENABLE_ASYS=1 wraps torchrun with prof.sh and sets MODEL_PROFILE_RANGE, which
 # model_prof turns into cudaProfilerStart/Stop around those training steps.

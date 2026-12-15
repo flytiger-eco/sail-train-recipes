@@ -662,7 +662,17 @@ def build_config(args: argparse.Namespace) -> ConfigContainer:
         cfg.ddp.average_in_collective = False
         cfg.model.project_only_supervised_tokens = tp == pp == cp == 1 and not cfg.model.mtp_num_layers
         cfg.ddp.megatron_fsdp_ordered_grad_reduce = bool(dense_tp2 and zero2 and args.dynamic_cp)
-        if expert_ep16 and zero2 and cfg.model.moe_token_dispatcher_type == "alltoall":
+        # Bridge must also keep gradient reduction enabled for node-local expert groups.
+        local_experts = (
+            args.model_size == "35b_a3b"
+            and args.dynamic_cp
+            and (world_size, tp, pp, cp, args.etp) == (16, 1, 1, 1, 1)
+            and args.ep in (4, 8)
+            and args.seq_length in (16384, 32768)
+            and (args.min_dynamic_cp, args.max_seqlen_per_rank) == (1, 8192)
+            and (args.mbs, args.ga, gbs) == (12, 2, 384)
+        )
+        if (expert_ep16 or local_experts) and zero2 and cfg.model.moe_token_dispatcher_type == "alltoall":
             cfg.ddp.overlap_grad_reduce = True
             if cfg.comm_overlap is not None:
                 cfg.comm_overlap.overlap_grad_reduce = True
