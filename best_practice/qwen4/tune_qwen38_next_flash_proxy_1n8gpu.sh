@@ -3,19 +3,19 @@
 # Qwen3.8-Flash-Next (Qwen4-Exp) proxy preset — one node, eight PPUs.
 #
 # Assembles the full pretrain_hybrid.py command from the Megatron-LM-for-sail
-# checkout (pinned 4e7d388): gated-residual hybrid spec, MTP
-# depth 1, Engram/PLE with EP row-sharded tables, QSA with the PPU-tuned miles
+# checkout (pinned f65944f2): gated-residual hybrid spec, MTP
+# depth 1, Engram/PLE with EP row-sharded tables, QSA with the PPU-tuned
 # Triton kernel.  No megatron.bridge anywhere; Megatron-LM supplies the model
 # implementation, this script supplies the training decisions.
 #
 # Defaults are the measured shape: 16 Megatron layers (8 decoder blocks),
 # 256 experts at EP8 (32 per rank — the same per-rank count as the 48L/512E
 # 64-GPU run), MBS1 x GA4 = GBS32, seq 8192, bshd4k, Adam:
-#   5.57 s/step, 82.8 TFLOP/s/GPU, 98.6 GB reserved (8x ZW-M890P).
+#   Historical results are listed in Qwen3.8-next-flash.md.
 #
 # Knobs (env): NNODES NPROC EXPERTS EP GBS MBS SEQ ITERS OPTIMIZER
 #              QSA_BACKEND LOSS_IMPL MASTER_PORT LOG_DIR EXTRA_ARGS BENCH_MODE
-# QSA_BACKEND: miles_triton (default) | ppu_fa3 (QSA flash_attn_3 wheel) | dense
+# QSA_BACKEND: triton (default) | ppu_fa3 (QSA flash_attn_3 wheel) | dense
 # BENCH_MODE=1 (default): mock data + forced router load balancing (steady-state
 #   benchmark); BENCH_MODE=0 drops both for real training via EXTRA_ARGS.
 # Single-node only — the multi-node preset is tune_qwen38_next_flash_full_64gpu.sh.
@@ -25,7 +25,6 @@ set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${HERE}/internal/ppu_env.sh"
 apply_ppu_env
-check_megatron_checkout || exit $?
 
 # ---- knobs ----
 NNODES="${NNODES:-1}"
@@ -41,7 +40,8 @@ MBS="${MBS:-1}"
 SEQ="${SEQ:-8192}"
 ITERS="${ITERS:-20}"
 OPTIMIZER="${OPTIMIZER:-adam}"
-QSA_BACKEND="${QSA_BACKEND:-miles_triton}"
+QSA_BACKEND="${QSA_BACKEND:-triton}"
+check_megatron_checkout "$QSA_BACKEND" || exit $?
 LOSS_IMPL="${LOSS_IMPL:-layout}"
 LAYOUT="${LAYOUT:-bshd4k}"
 MASTER_PORT="${MASTER_PORT:-29640}"

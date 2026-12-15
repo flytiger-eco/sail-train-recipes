@@ -2,7 +2,7 @@
 # Megatron-Bridge: the recipe entry uses the native MCore training loop.
 #
 # The same file also serves the Qwen3.8 scripts in best_practice/qwen4: build with
-# MEGATRON_REF=4e7d388b683fdf85098f3eb85bc190486251f4aa, the pinned Qwen3.8
+# MEGATRON_REF=f65944f226fdb5cb8b3eb20a1d34cae251abbd0e, the pinned Qwen3.8
 # commit (the checks then gate its model entry point and the vendored QSA
 # sparse kernels instead).
 #
@@ -50,7 +50,8 @@ RUN git checkout "$MEGATRON_REF" \
         grep -q -- '--qwen35-implementation' examples/multimodal_dev/arguments.py; \
     else \
         test -f pretrain_hybrid.py \
-        && test -f megatron/core/transformer/experimental_attention_variant/ops/miles_qsa_block_sparse_attn.py \
+        && test -f megatron/core/ops/attention/qsa/kernels/adapter.py \
+        && test -f megatron/core/ops/attention/qsa/kernels/block_sparse_attention.py \
         && test -f megatron/core/transformer/experimental_attention_variant/ops/fa3_qsa_attn.py; \
     fi \
     && git rev-parse HEAD

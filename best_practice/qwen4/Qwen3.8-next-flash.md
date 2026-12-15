@@ -6,7 +6,7 @@ ms-swift.
 
 Division of labor: **Megatron-LM-for-sail supplies the functional components**
 (the Qwen4-Exp model implementation, `pretrain_hybrid.py`, the QSA/GDN/Engram
-kernels and the parity harness, pinned to commit `4e7d388`); **these scripts
+kernels and the parity harness, pinned to commit `f65944f2`); **these scripts
 assemble the command line** — model shape, parallel layout, backend selection,
 optimizer and data layout are decided here.
 
@@ -16,14 +16,11 @@ checkout:
 
 ```bash
 git clone https://github.com/flytiger-eco/Megatron-LM-for-sail /workspace/Megatron-LM-for-sail
-git -C /workspace/Megatron-LM-for-sail checkout 4e7d388b683fdf85098f3eb85bc190486251f4aa
+git -C /workspace/Megatron-LM-for-sail checkout f65944f226fdb5cb8b3eb20a1d34cae251abbd0e
 ```
 
-The commit pin is **temporary**: the Qwen4-Exp/QSA support rides on
-`feat/qwen38-next-flash` (PR #52) and is not in `sail/dev` yet, so merge is
-deliberately deferred. Once it lands in `sail/dev`, move the pin to a `dev`
-commit. `internal/ppu_env.sh` gates the checkout on the QSA backend files
-themselves, so a wrong checkout fails fast instead of at import time.
+The pinned checkout includes the [Triton backend and tile-index fix](https://github.com/flytiger-eco/Megatron-LM-for-sail/pull/104).
+Both Flash launchers default to `QSA_BACKEND=triton`.
 
 ## Quickstart: build the image, start the container, run the preset
 
@@ -33,12 +30,12 @@ clone is needed):
 
 ```bash
 docker build -f dockers/Dockerfile.Qwen35 \
-  --build-arg MEGATRON_REF=4e7d388b683fdf85098f3eb85bc190486251f4aa \
+  --build-arg MEGATRON_REF=f65944f226fdb5cb8b3eb20a1d34cae251abbd0e \
   -t ppu-qwen38:M890 .
 ```
 
 On GitHub, dispatch the `sail-dockerfile-qwen35.yml` workflow with
-`megatron_ref=4e7d388b683fdf85098f3eb85bc190486251f4aa`,
+`megatron_ref=f65944f226fdb5cb8b3eb20a1d34cae251abbd0e`,
 `image_name=qwen38` to build and push the same image to GHCR.
 
 **2 — start the container** (per node, host shell with docker; then exec in):
@@ -68,6 +65,8 @@ set `NODE_RANK`/`RANK` per node — see Usage below.
 
 ## Presets
 
+The measurements below predate the tile-index fix. The updated checkout has not been benchmarked.
+
 | Preset | Entry | Shape | Measured |
 |---|---|---|---|
 | Proxy, one node | `tune_qwen38_next_flash_proxy_1n8gpu.sh` | 16 Megatron layers (8 blocks), 256E @ EP8, MBS1×GA4 = GBS32, seq 8192, bshd4k | **5.57 s/step, 82.8 TFLOP/s/GPU, 98.6 GB** (8×ZW-M890P) |
@@ -75,12 +74,12 @@ set `NODE_RANK`/`RANK` per node — see Usage below.
 
 ## QSA backends
 
-Selected with `QSA_BACKEND` (exported as `MCORE_QSA_SPARSE_BACKEND`):
+Select the implementation with `QSA_BACKEND`.
 
 | Backend | What it is | Notes |
 |---|---|---|
-| `miles_triton` (default) | PPU-tuned miles Triton block-sparse kernel (vendored; base-2 softmax, PPU launch configs) | fastest on PPU; no extra dependency |
-| `ppu_fa3` | QSA-enabled `flash_attn_3` wheel (`torch.ops.flash_attn_3::qsa_bwd`) | external wheel, install before use; slower than miles at seq 8192 on PPU |
+| `triton` (default) | PPU-tuned Triton block-sparse kernel (vendored; base-2 softmax, PPU launch configs) | No extra dependency |
+| `ppu_fa3` | QSA-enabled `flash_attn_3` wheel (`torch.ops.flash_attn_3::qsa_bwd`) | Install the external wheel before use |
 | `dense` | full attention through TE | 256E/8-GPU/8K **OOMs** (>144 GB); works at 32E/4-GPU |
 
 `--qsa-indexer-loss-impl layout` is always set: the default `fused` impl needs
@@ -122,11 +121,11 @@ flags (`--data-path` and friends) via `EXTRA_ARGS`.
 
 The recipe reuses `dockers/Dockerfile.Qwen35` — the Qwen4-Exp/QSA support
 rides on the Megatron checkout the image already clones, so the Qwen3.8 build
-only overrides MEGATRON_REF (no model patch; the QSA kernels are gated by greps):
+only overrides `MEGATRON_REF`:
 
 ```bash
 docker build -f dockers/Dockerfile.Qwen35 \
-  --build-arg MEGATRON_REF=4e7d388b683fdf85098f3eb85bc190486251f4aa \
+  --build-arg MEGATRON_REF=f65944f226fdb5cb8b3eb20a1d34cae251abbd0e \
   -t ppu-qwen38:M890 .
 ```
 
@@ -153,19 +152,19 @@ validated run (`PYTORCH_ENABLE_PPU_*`, `NVTE_USE_CUTLASS_GROUPED_GEMM`,
 | QSA backend | Step | TFLOP/s/GPU | reserved |
 |---|---|---|---|
 | dense (TE full attention) | 7.59 s | 60.7 | 96.6 GB |
-| miles, base-e tuned launch configs | 6.47 s | 71.3 | 87.5 GB |
+| Triton, base-e tuned launch configs | 6.47 s | 71.3 | 87.5 GB |
 
 16 layers / 256E / EP8 / 8 PPUs (preset default shape):
 
 | QSA backend | Step | TFLOP/s/GPU | reserved |
 |---|---|---|---|
-| miles, base-e tuned launch configs | 5.58 s | 82.6 | 98.6 GB |
-| miles tuned2 (preset default) | 5.57 s | 82.8 | 98.6 GB |
+| Triton, base-e tuned launch configs | 5.58 s | 82.6 | 98.6 GB |
+| Triton, base-2 softmax | 5.57 s | 82.8 | 98.6 GB |
 
 Steady state excludes iteration 1 (kernel compilation). For reference, the
 previous Megatron-Bridge path measured 51.9 TFLOP/s/GPU on a 4-block/512E
 single-node shape; the same-load difference is dominated by the QSA backend
-(dense/flex → tuned sparse miles, −2.82 s/step) and the PLE host-offload →
+(dense/flex → tuned sparse Triton, −2.82 s/step) and the PLE host-offload →
 Engram on-device switch (−0.24 s/step).
 
 ## Files
