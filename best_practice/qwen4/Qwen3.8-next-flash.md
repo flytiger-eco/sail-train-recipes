@@ -60,7 +60,7 @@ collectives); mount the storage your data/checkpoint paths live on.
 
 ```bash
 MEGATRON_LM_PATH=/workspace/Megatron-LM-for-sail \
-  bash /ws/recipes/best_practice/qwen3.8-next-flash-cli/tune_proxy_1n8gpu.sh
+  bash /ws/recipes/best_practice/qwen4/tune_qwen38_next_flash_proxy_1n8gpu.sh
 ```
 
 For the full-body 8-node preset, start the same container on every node and
@@ -70,8 +70,8 @@ set `NODE_RANK`/`RANK` per node — see Usage below.
 
 | Preset | Entry | Shape | Measured |
 |---|---|---|---|
-| Proxy, one node | `tune_proxy_1n8gpu.sh` | 16 Megatron layers (8 blocks), 256E @ EP8, MBS1×GA4 = GBS32, seq 8192, bshd4k | **5.57 s/step, 82.8 TFLOP/s/GPU, 98.6 GB** (8×ZW-M890P) |
-| Full body, 8 nodes | `tune_full_64gpu.sh` | 48 layers / 512E, 8 nodes × 8 PPUs, seq 8192, TP2/EP16 | not measured on PPU yet — first run is a validation run |
+| Proxy, one node | `tune_qwen38_next_flash_proxy_1n8gpu.sh` | 16 Megatron layers (8 blocks), 256E @ EP8, MBS1×GA4 = GBS32, seq 8192, bshd4k | **5.57 s/step, 82.8 TFLOP/s/GPU, 98.6 GB** (8×ZW-M890P) |
+| Full body, 8 nodes | `tune_qwen38_next_flash_full_64gpu.sh` | 48 layers / 512E, 8 nodes × 8 PPUs, seq 8192, TP2/EP16 | not measured on PPU yet — first run is a validation run |
 
 ## QSA backends
 
@@ -92,7 +92,7 @@ Proxy preset (defaults match the measured 256E/8-GPU row):
 
 ```bash
 MEGATRON_LM_PATH=/workspace/Megatron-LM-for-sail \
-  bash tune_proxy_1n8gpu.sh
+  bash tune_qwen38_next_flash_proxy_1n8gpu.sh
 ```
 
 Full body, eight nodes (same command everywhere, `NODE_RANK`/`RANK` differs):
@@ -100,7 +100,7 @@ Full body, eight nodes (same command everywhere, `NODE_RANK`/`RANK` differs):
 ```bash
 NNODES=8 NODE_RANK=0 MASTER_ADDR=<head> MASTER_PORT=29500 \
   MEGATRON_LM_PATH=/workspace/Megatron-LM-for-sail \
-  bash tune_full_64gpu.sh
+  bash tune_qwen38_next_flash_full_64gpu.sh
 ```
 
 Continue from a converted HF checkpoint by exporting `LOAD=<dist_ckpt_dir>`
@@ -171,11 +171,11 @@ Engram on-device switch (−0.24 s/step).
 ## Files
 
 ```
-best_practice/qwen3.8-next-flash-cli/
-├── internal/ppu_env.sh        # PPU kernel switches, checkout check, QSA backend args
-├── tune_proxy_1n8gpu.sh       # proxy preset, 1 node x 8 PPUs (full argv, self-contained)
-├── tune_full_64gpu.sh         # 48L/512E preset, 8 nodes x 8 PPUs (full argv, self-contained)
-└── README.md
+best_practice/qwen4/
+├── internal/ppu_env.sh                          # PPU kernel switches, checkout check, QSA backend args
+├── tune_qwen38_next_flash_proxy_1n8gpu.sh       # proxy preset, 1 node x 8 PPUs (full argv, self-contained)
+├── tune_qwen38_next_flash_full_64gpu.sh         # 48L/512E preset, 8 nodes x 8 PPUs (full argv, self-contained)
+└── Qwen3.8-next-flash.md
 ```
 
 ## Known limits
