@@ -65,6 +65,14 @@ class TestQwen4Recipe(unittest.TestCase):
         self.assertIn("--sequence-parallel", args)
         self.assertEqual(args[args.index("--global-batch-size") + 1], "24")
 
+    def test_triton_backend_name(self):
+        for options in ({}, {"QSA_BACKEND": "triton"}):
+            with self.subTest(options=options):
+                result = self.launch(**options)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("QSA_BACKEND=triton ", result.stdout)
+                self.assertIn("--qsa-use-sparse-attention", result.stdout)
+
     def test_backend_isolation(self):
         mega = self.command(FUSE_WGRAD="1", GDN_SPLIT_GEMM="1")
         self.assertIn("--gdn-split-gemm", mega)
@@ -122,11 +130,6 @@ class TestQwen4Recipe(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "pretrain_hybrid.py").touch()
-            miles = (
-                root / "megatron/core/transformer/experimental_attention_variant/ops"
-                / "miles_qsa_block_sparse_attn.py"
-            )
-            miles.parent.mkdir(parents=True)
             python = root / "python"
             python.write_text('#!/bin/sh\necho "$MCORE_QSA_SPARSE_BACKEND $NVTE_MOE_EP8_FUSED"\nexit 17\n')
             python.chmod(0o755)
@@ -136,20 +139,55 @@ class TestQwen4Recipe(unittest.TestCase):
                 MEGATRON_LM_PATH=tmp,
                 OUTPUT_DIR=str(root / "training logs"),
             )
-            miles.write_text("first_tile = block_first.long().clamp(min=0, max=limit) // bk")
-            self.assertIn("tile-index", self.launch(**options).stderr)
-            miles.write_text("first_tile = (block_first.long() // bk).clamp(min=0, max=limit)")
-            self.assertIn("QSA v2", self.launch(QSA_BACKEND="miles_triton_v2", **options).stderr)
             kernels = root / "megatron/core/ops/attention/qsa/kernels"
             kernels.mkdir(parents=True)
-            moved = kernels / "block_sparse_attention.py"
-            moved.write_text("last_tile = block_last.long().clamp(min=0, max=limit) // bk")
+            kernel = kernels / "block_sparse_attention.py"
+            kernel.write_text("last_tile = block_last.long().clamp(min=0, max=limit) // bk")
+            self.assertIn("Missing Triton QSA", self.launch(**options).stderr)
+            (kernels / "adapter.py").touch()
             self.assertIn("tile-index", self.launch(**options).stderr)
-            moved.write_text(miles.read_text())
-            (kernels / "forward.py").touch()
-            self.assertEqual(self.launch(QSA_BACKEND="miles_triton_v2", **options).returncode, 17)
+            kernel.write_text("last_tile = (block_last.long() // bk).clamp(min=0, max=limit)")
+            self.assertEqual(self.launch(QSA_BACKEND="triton", **options).returncode, 17)
             result = self.launch(**options)
             self.assertEqual(result.returncode, 17, result.stderr)
-            self.assertIn("miles_triton 1", result.stdout)
+            self.assertIn("triton 1", result.stdout)
             log = next(root.rglob("train_node0.log"))
-            self.assertEqual(log.read_text(), "miles_triton 1\n")
+            self.assertEqual(log.read_text(), "triton 1\n")
+
+    def test_flash_backends(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "pretrain_hybrid.py").touch()
+            kernels = root / "megatron/core/ops/attention/qsa/kernels"
+            kernels.mkdir(parents=True)
+            (kernels / "adapter.py").touch()
+            (kernels / "block_sparse_attention.py").touch()
+            python = root / "python"
+            python.write_text('#!/bin/sh\necho "${MCORE_QSA_SPARSE_BACKEND-unset} $*"\n')
+            python.chmod(0o755)
+            env = dict(
+                PATH=tmp + os.pathsep + os.environ["PATH"],
+                MEGATRON_LM_PATH=tmp,
+                MASTER_ADDR="rank0",
+                LOG_DIR=tmp,
+                MCORE_QSA_SPARSE_BACKEND="stale",
+            )
+            for name in ("proxy_1n8gpu", "full_64gpu"):
+                script = SCRIPT.with_name(f"tune_qwen38_next_flash_{name}.sh")
+                for backend in (None, "triton", "ppu_fa3", "dense", "unknown"):
+                    with self.subTest(script=name, backend=backend):
+                        options = {} if backend is None else {"QSA_BACKEND": backend}
+                        run = subprocess.run(
+                            ["bash", str(script)], env={**env, **options}, cwd=tmp,
+                            text=True, capture_output=True,
+                        )
+                        if backend == "unknown":
+                            self.assertEqual(run.returncode, 2)
+                            self.assertIn("QSA_BACKEND", run.stderr)
+                            continue
+                        self.assertEqual(run.returncode, 0, run.stderr)
+                        expected = "unset" if backend == "dense" else backend or "triton"
+                        args = run.stdout.split()
+                        self.assertEqual(args[0], expected)
+                        self.assertEqual("--qsa-use-sparse-attention" in args, backend != "dense")
+                        self.assertEqual(args[args.index("--qsa-indexer-loss-impl") + 1], "layout")

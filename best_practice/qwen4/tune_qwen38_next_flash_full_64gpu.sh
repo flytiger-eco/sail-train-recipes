@@ -3,7 +3,7 @@
 # Qwen3.8-Flash-Next full 48-layer / 512-expert body — 8 nodes x 8 PPUs (64 GPUs).
 #
 # Assembles the full pretrain_hybrid.py command from the Megatron-LM-for-sail
-# checkout (pinned 4e7d388).  Defaults follow the upstream
+# checkout (pinned f65944f2).  Defaults follow the upstream
 # weights-only resume shape (Muon on 16x4 GB300, EP64) adapted to a PPU-feasible
 # TP2/EP16 layout; the first PPU run is a validation run — activations are
 # ~130 GiB at any EP, so check the layout before scaling up.
@@ -11,7 +11,7 @@
 # Knobs (env): NNODES NPROC TP EP SP GA MBS SEQ ITERS LR MINLR OPTIMIZER
 #              QSA_BACKEND LOSS_IMPL LOAD MASTER_ADDR MASTER_PORT NODE_RANK
 #              LOG_DIR EXTRA_ARGS BENCH_MODE
-# QSA_BACKEND: miles_triton (default) | ppu_fa3 | dense
+# QSA_BACKEND: triton (default) | ppu_fa3 | dense
 # LOAD: dist checkpoint dir (weights only) to continue from a converted HF checkpoint.
 # BENCH_MODE=1 (default): mock data + forced router load balancing — the
 #   steady-state benchmark shape; BENCH_MODE=0 drops both flags for real
@@ -22,7 +22,6 @@ set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${HERE}/internal/ppu_env.sh"
 apply_ppu_env
-check_megatron_checkout || exit $?
 
 # ---- knobs ----
 NNODES="${NNODES:-8}"
@@ -38,7 +37,8 @@ ITERS="${ITERS:-50}"
 LR="${LR:-1e-5}"
 MINLR="${MINLR:-1e-6}"
 OPTIMIZER="${OPTIMIZER:-adam}"
-QSA_BACKEND="${QSA_BACKEND:-miles_triton}"
+QSA_BACKEND="${QSA_BACKEND:-triton}"
+check_megatron_checkout "$QSA_BACKEND" || exit $?
 LOSS_IMPL="${LOSS_IMPL:-layout}"
 LOAD="${LOAD:-}"
 

@@ -23,7 +23,7 @@ apply_moe_backend() {
 }
 
 apply_sail_optimizations() {
-    QSA_BACKEND="${QSA_BACKEND:-miles_triton}"
+    QSA_BACKEND="${QSA_BACKEND:-triton}"
     CE_IMPL="${CE_IMPL:-tiled}"
     ENGRAM_LOOKUP="${ENGRAM_LOOKUP:-host}"
     FUSE_WGRAD="${FUSE_WGRAD:-0}"
@@ -36,10 +36,8 @@ apply_sail_optimizations() {
     export PYTORCH_ENABLE_PPU_ELEMENTWISE_OPT="${PYTORCH_ENABLE_PPU_ELEMENTWISE_OPT:-1}"
     export NVTE_USE_CUTLASS_GROUPED_GEMM=1
     export NVTE_GG_ALLOW_FP32_ACCUM=1
-    case "$QSA_BACKEND" in
-        miles_triton|miles_triton_v2) export MCORE_QSA_SPARSE_BACKEND="$QSA_BACKEND" ;;
-        *) die "QSA_BACKEND must be miles_triton or miles_triton_v2" ;;
-    esac
+    [[ $QSA_BACKEND == triton ]] || die "QSA_BACKEND must be triton"
+    export MCORE_QSA_SPARSE_BACKEND="$QSA_BACKEND"
     OPTIMIZATION_ARGS+=(
         --qsa-use-sparse-attention --qsa-indexer-loss-impl layout
         --gdn-pre-gated-delta-rule-fusion --gdn-gated-output-norm-fusion
