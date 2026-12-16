@@ -8,16 +8,15 @@ name: Qwen3.5 cluster training CI
 #
 #  * qwen35-smoke runs best_practice/qwen3.5/internal/smoke.sh on one
 #    8-GPU node: the proxy model (no checkpoint), multi-image mock data, THD
-#    packing, context parallelism and vision CP, two training iterations. It is
-#    the launcher the README publishes, so a green cell means the image still
-#    starts, builds the HybridModel and trains. The image must be built from
+#    packing, context parallelism and vision CP, two training iterations. A passing
+#    run starts the image, builds the HybridModel and trains. The image must be built from
 #    dockers/Dockerfile.Qwen35 and pinned in the console var QWEN35_IMAGE;
 #    HF_MODEL comes from the configured model root (QWEN35_MODEL_ROOT) and only
 #    supplies the tokenizer.
 #
 #  * qwen35-cell keeps the six-launcher fixed-length sweep (42 cells) on
 #    QWEN35_IMAGE; each cell runs the repository's tune_*.sh entrypoint with
-#    the matrix as environment, exactly as the README publishes it.
+#    the matrix as environment. The README covers measured configurations.
 #
 #  * qwen35-varlen-cell keeps the variable-length SFT grid on its own image
 #    (see the comment above that job).
@@ -32,8 +31,7 @@ on:
   workflow_dispatch:
 
 jobs:
-  # Fixed-length matrix: six launchers x seven loads, restored from the last
-  # full dev matrix (66f2973). The scheduler exports every matrix key as an
+  # Six launchers x seven loads. The scheduler exports every matrix key as an
   # upper-case environment variable; SEQ_LEN/NUM_IMAGES/BEST_LANG/TP/CP/
   # ENABLE_SP/RECOMPUTE_MODE/ENABLE_CUDA_GRAPH drive the launcher defaults.
   # Profiling is left to the console's per-run capture switches, matching the
@@ -178,7 +176,7 @@ jobs:
           - cell: 9b-8k-4img
             tune: 9b
             hf_dir: Qwen3.5-9B
-            best_lang: language=tp=2,cp=1,ep=1,dp=4,etp=1,pp=1,rank_offset=0
+            tp: 1
             seq_len: 8192
             num_images: 4
             nodes: 1
@@ -213,6 +211,7 @@ jobs:
           - cell: 27b-4k-text
             tune: 27b
             hf_dir: Qwen3.5-27B
+            tp: 1
             seq_len: 4096
             num_images: 0
             nodes: 2
@@ -220,6 +219,7 @@ jobs:
           - cell: 27b-4k-2img
             tune: 27b
             hf_dir: Qwen3.5-27B
+            tp: 1
             seq_len: 4096
             num_images: 2
             nodes: 2
@@ -227,6 +227,7 @@ jobs:
           - cell: 27b-8k-text
             tune: 27b
             hf_dir: Qwen3.5-27B
+            tp: 1
             seq_len: 8192
             num_images: 0
             nodes: 2
@@ -234,6 +235,7 @@ jobs:
           - cell: 27b-8k-4img
             tune: 27b
             hf_dir: Qwen3.5-27B
+            tp: 1
             seq_len: 8192
             num_images: 4
             nodes: 2
@@ -288,8 +290,7 @@ jobs:
           - cell: 35b-8k-4img
             tune: 35b_a3b
             hf_dir: Qwen3.5-35B-A3B
-            best_lang: language=tp=2,cp=1,ep=16,dp=8,etp=1,pp=1,rank_offset=0
-            best_img: images=tp=2,cp=1,dp=8,rank_offset=0
+            tp: 1
             seq_len: 8192
             num_images: 4
             nodes: 2
@@ -338,17 +339,14 @@ jobs:
             nodes: 8
             timeout: 120
           - cell: 122b-8k-text
-            tune: 122b_fsdp
+            tune: 122b_a10b
             hf_dir: Qwen3.5-122B-A10B
-            tp: 2
-            enable_sp: 1
+            tp: 1
             seq_len: 8192
             num_images: 0
-            # 8k per rank does not fit without recompute at tp=1, and selective
-            # only frees ~9 GiB per microbatch: measured OOM at 134.7/144 GB on
-            # 2026-11-17. Recompute stays on here so the cell keeps the shape the
-            # 2026-11-17 baseline was measured in.
-            recompute_mode: full
+            enable_deepep_autotune: 1
+            enable_grad_overlap: 0
+            recompute_mode: none
             nodes: 8
             timeout: 120
           - cell: 122b-8k-4img-1080p

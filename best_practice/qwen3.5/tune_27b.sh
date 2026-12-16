@@ -5,7 +5,7 @@
 # Usage:
 #   bash tune_27b.sh
 #
-# Two nodes, TP=2, DP=8, MBS 1 x GA 8 (global batch 64), with Megatron-FSDP
+# Two nodes, TP=1, DP=16, MBS 1 x GA 8 (global batch 128), with Megatron-FSDP
 # sharding parameters and optimizer state across the DP ranks. TE CUDA graphs
 # stay off by default (CUDA_GRAPH_MODULES=attn to opt in).
 #
@@ -22,6 +22,7 @@ MASTER_PORT_DEFAULT=29501
 HF_MODEL_DEFAULT="Qwen/Qwen3.5-27B"
 
 MODEL_VARIANT="${MODEL_VARIANT:-27b}"
+TP_WAS_SET=${TP:+x}
 TP="${TP:-2}"
 EP="${EP:-1}"
 PP="${PP:-1}"
@@ -36,6 +37,20 @@ SEQ_LEN="${SEQ_LEN:-4096}"
 ENABLE_VISION_CP="${ENABLE_VISION_CP:-0}"
 USE_FSDP_DEFAULT=1
 MTP_NUM_LAYERS="${MTP_NUM_LAYERS:-0}"
+
+# Apply the measured layout after resolving any explicit legacy topology.
+apply_recipe_parallel_defaults() {
+    [[ "$QWEN35_RUNTIME" == sail && -z "$TP_WAS_SET" && -z "${BEST_LANG:-}" &&
+       "$DATASET_PROVIDER" == mock && "$MODEL_VARIANT" == 27b ]] || return 0
+    (( USE_PACKED_SEQUENCE == 0 && CP == 1 && PP == 1 && USE_FSDP == 1 )) || return 0
+    case "$SEQ_LEN/$NUM_IMAGES" in
+        4096/0|8192/0) TP=1 ;;
+        4096/2|8192/4)
+            if (( IMAGE_SIZE_W == 1920 && (IMAGE_SIZE_H == 1080 || IMAGE_SIZE_H == 1088) )); then
+                TP=1
+            fi ;;
+    esac
+}
 
 source "$(dirname "${BASH_SOURCE[0]}")/internal/common.sh"
 apply_megatron_env

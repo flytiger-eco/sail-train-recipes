@@ -5,9 +5,8 @@
 # Usage:
 #   bash tune_2b.sh
 #
-# One node, TP=1, DP=8, MBS 1 x GA 8 (global batch 64) through
-# Megatron-LM-for-sail's own multimodal entry point
-# (examples/multimodal_dev/pretrain_multimodal.py).
+# One node, TP=1, DP=8, MBS 1 x GA 8 (global batch 64).
+# The default SAIL entry point is pretrain_qwen35.py.
 #
 # Data shape: the mock provider does not resize, so image edges must be
 # multiples of the ViT patch 16 and the token budget must cover every merged

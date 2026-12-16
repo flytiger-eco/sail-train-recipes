@@ -5,9 +5,9 @@
 # Usage:
 #   bash tune_9b.sh
 #
-# One node, TP=1, DP=8, MBS 1 x GA 8 (global batch 64). The heavier 8192-token
-# 4-image row runs TP=2 (DP=4) on this path as well:
-#   TP=2 SEQ_LEN=8192 NUM_IMAGES=4 bash tune_9b.sh
+# One node, TP=1, DP=8, MBS 1 x GA 8 (global batch 64).
+# The 8K four-image preset offloads 20 vision layers on M890.
+#   SEQ_LEN=8192 NUM_IMAGES=4 bash tune_9b.sh
 # See tune_2b.sh for the mock-image geometry note.
 #
 # Results are saved under $OUTPUT_DIR/<tag>/train_node<RANK>.log

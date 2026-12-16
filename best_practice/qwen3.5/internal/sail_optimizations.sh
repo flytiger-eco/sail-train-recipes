@@ -19,7 +19,37 @@ apply_sail_optimizations() {
     fi
 }
 
+# Resolve the M890 mock presets after BEST_LANG and the model dimensions.
+sail_fixed_length_defaults() {
+    [[ "$DATASET_PROVIDER" == mock ]] || return 0
+    (( USE_PACKED_SEQUENCE == 0 && TP == 1 && PP == 1 && CP == 1 && SEQ_LEN == 8192 )) || return 0
+
+    if [[ "$MODEL_VARIANT" == 122b_a10b && "$NUM_IMAGES" == 0 ]]; then
+        ENABLE_DEEPEP_AUTOTUNE_DEFAULT="${ENABLE_DEEPEP_AUTOTUNE_DEFAULT:-1}"
+    fi
+
+    local blocks=32
+    if (( NUM_IMAGES == 4 )); then
+        [[ "$IMAGE_SIZE_W" == 1920 && ( "$IMAGE_SIZE_H" == 1080 || "$IMAGE_SIZE_H" == 1088 ) ]] || return 0
+        if [[ "$MODEL_VARIANT" == 9b || "$MODEL_VARIANT" == 27b ]] &&
+           (( RECOMPUTE_VISION == 0 && VISION_NUM_LAYERS >= 20 )); then
+            VISION_OFFLOAD_NUM_LAYERS="${VISION_OFFLOAD_NUM_LAYERS:-20}"
+        fi
+        blocks=56
+    elif (( NUM_IMAGES != 0 )); then
+        return 0
+    fi
+
+    # The original benchmark used raw recompute flags in EXTRA_ARGS.
+    if [[ "$MODEL_VARIANT" == 27b && -z "$RECOMPUTE_WAS_SET" && -z "$RECOMPUTE_MODE" &&
+          "${EXTRA_ARGS:-}" != *--recompute-* ]] && (( USE_FSDP == 1 && NUM_LAYERS == 64 )); then
+        RECOMPUTE_MODE=block
+        RECOMPUTE_NUM_LAYERS="${RECOMPUTE_NUM_LAYERS:-$blocks}"
+    fi
+}
+
 sail_optimization_defaults() {
+    sail_fixed_length_defaults
     if (( NUM_EXPERTS == 0 )); then
         export MEGATRON_SWIGLU_USE_CUDAC="${MEGATRON_SWIGLU_USE_CUDAC:-1}"
         export MEGATRON_VISION_FUSION="${MEGATRON_VISION_FUSION:-1}"
