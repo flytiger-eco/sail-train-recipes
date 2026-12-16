@@ -1,37 +1,77 @@
-# Qwen4-35B-A3B on M890. Build Dockerfile.Qwen35 as the runtime base first.
-ARG BASE_IMAGE=ppu-qwen35:M890
-FROM ${BASE_IMAGE} AS base
+# Qwen4-35B-A3B on M890. Build from the repository root with BuildKit.
+ARG BASE_IMAGE=pkg.flytiger-eco.com/docker_release/llm:sdk2.2.0-pytorch2.10.0-ubuntu24.04-cuda13.0-py312-20261008
 ARG MEGATRON_REF=dfcbc15c5fc5672fbfb2f17f2a189e207987618c
 ARG TE_REF=2ffbe2f24433ee98d6fab19c704051c24b85ee2a
+FROM ${BASE_IMAGE} AS base
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple/
+WORKDIR /workspace
 
-# Build against the same PyTorch and PCCL libraries used at runtime.
-FROM base AS qwen4-deps
-ARG MAX_JOBS=16
+# Ignore the SDK's GitHub mirror during source builds.
+FROM base AS build
+ENV GIT_CONFIG_GLOBAL=/tmp/gitconfig
+RUN git config --global http.version HTTP/1.1
+
+FROM build AS te
+ARG TE_REF
 ARG NVTE_BUILD_THREADS_PER_JOB=4
 WORKDIR /tmp/te
 RUN git init -q && git fetch --depth=1 https://github.com/flytiger-eco/TransformerEngine-for-sail.git "$TE_REF" \
     && git checkout -q --detach FETCH_HEAD && test "$(git rev-parse HEAD)" = "$TE_REF" \
-    && git submodule update --init --recursive --depth 1 --jobs 4 \
-    && mkdir /artifacts && git rev-parse HEAD > /artifacts/te-revision
+    && git submodule update --init --recursive --depth 1 --jobs 4
+ARG MAX_JOBS=16
 RUN bash -ec 'source /usr/local/pccl/envsetup.sh; export CPATH="$NCCL_HOME/include:${CPATH:-}"; \
     export NVTE_FRAMEWORK=pytorch NVTE_CUDA_ARCHS="80;89" NVTE_WITH_NCCL_EP=0 NVTE_NO_LOCAL_VERSION=1; \
-    python -m pip wheel --no-deps --no-build-isolation . -w /artifacts'
-WORKDIR /artifacts/mcore
-RUN git init -q && git fetch --depth=1 https://github.com/flytiger-eco/Megatron-LM-for-sail "$MEGATRON_REF" \
-    && git checkout -q --detach FETCH_HEAD
+    python -m pip wheel --no-deps --no-build-isolation . -w /wheels'
+
+FROM build AS conv
+ARG MAX_JOBS=16
+WORKDIR /tmp/causal-conv1d
+COPY dockers/patches/causal-conv1d-sm89.patch /tmp/causal-conv1d-sm89.patch
+RUN git init -q && git fetch --depth=1 https://github.com/Dao-AILab/causal-conv1d.git cd81f0413cad2fc1e6f17e785ac39f59aae690cd \
+    && git checkout -q --detach FETCH_HEAD && git apply /tmp/causal-conv1d-sm89.patch \
+    && CAUSAL_CONV1D_FORCE_BUILD=TRUE python -m pip wheel --no-deps --no-build-isolation . -w /wheels
+
+FROM build AS fla
+ARG FLA_REF=0.5.2+v0.1.0
+RUN git clone --depth=1 --branch "$FLA_REF" https://github.com/t-head/flash-linear-attention-for-sail.git /tmp/fla \
+    && python -m pip wheel --no-deps --no-build-isolation /tmp/fla -w /wheels
+
+FROM build AS mcore
+ARG MEGATRON_REF
+WORKDIR /workspace/Megatron-LM-for-sail
+RUN git init -q && git fetch --depth=1 https://github.com/flytiger-eco/Megatron-LM-for-sail.git "$MEGATRON_REF" \
+    && git checkout -q --detach FETCH_HEAD && test "$(git rev-parse HEAD)" = "$MEGATRON_REF"
 
 FROM base AS runtime
-LABEL org.flytiger.mcore.revision="${MEGATRON_REF}" org.flytiger.te.revision="${TE_REF}"
-WORKDIR /workspace
-RUN --mount=type=bind,from=qwen4-deps,source=/artifacts,target=/artifacts \
-    test "$(cat /artifacts/te-revision)" = "$TE_REF" \
-    && python -m pip uninstall -y megatron-core transformer_engine \
-    && rm -rf /workspace/Megatron-LM-for-sail \
-    && cp -a /artifacts/mcore /workspace/Megatron-LM-for-sail \
-    && cd /workspace/Megatron-LM-for-sail && test "$(git rev-parse HEAD)" = "$MEGATRON_REF" \
-    && python -m pip install --no-index --no-deps --no-build-isolation /artifacts/transformer_engine-*.whl -e . \
-    && make -C megatron/core/datasets
+# Keep the SDK's PyTorch, Triton and DeepEP. Replace its bundled MCore, TE and FA3.
+ARG FA3_REF=3.0.0+v0.2.0.ppu2.2.0
+RUN python -m pip uninstall -y megatron-core transformer_engine flash_attn_3 \
+    && python -m pip install --upgrade pip \
+    && python -m pip install numpy==1.26.4 ml_dtypes==0.5.4 packaging==24.2 \
+        transformers==5.3.0 huggingface_hub==1.13.0 datasets==4.8.5 fsspec==2026.2.0 \
+        pyarrow==21.0.0 nvidia-resiliency-ext==0.7.1 omegaconf==2.4.0 \
+    && python -m pip install --no-deps --no-build-isolation \
+        -i https://pkg.flytiger-eco.com/artifactory/api/pypi/pypi_index/simple "flash_attn_3==${FA3_REF}"
+
+RUN --mount=type=bind,from=te,source=/wheels,target=/tmp/te \
+    --mount=type=bind,from=conv,source=/wheels,target=/tmp/conv \
+    --mount=type=bind,from=fla,source=/wheels,target=/tmp/fla \
+    python -m pip install --no-index --no-deps /tmp/te/*.whl /tmp/conv/*.whl /tmp/fla/*.whl
+
 WORKDIR /workspace/Megatron-LM-for-sail
+COPY --from=mcore /workspace/Megatron-LM-for-sail/ ./
+RUN python -m pip install --no-index --no-deps --no-build-isolation -e . \
+    && make -C megatron/core/datasets
+
 ENV NVTE_CUTLASS3_INCLUDE_DIR=/usr/local/lib/python3.12/site-packages/include/cutlass3
 RUN test -f "$NVTE_CUTLASS3_INCLUDE_DIR/accutlass.hpp" \
-    && python -c "import torch, fla, deep_ep; from transformer_engine.pytorch.mega_moe import bf16_mega_moe; from megatron.core.ops.attention.qsa.kernels import forward"
+    && python -c "import torch, deep_ep, fla.ops.gated_delta_rule, causal_conv1d_cuda, flash_attn_interface; from transformer_engine.pytorch.mega_moe import bf16_mega_moe; from megatron.core.ops.attention.qsa.kernels import forward"
+
+ARG TE_REF
+ARG MEGATRON_REF
+LABEL org.flytiger.mcore.revision="${MEGATRON_REF}" org.flytiger.te.revision="${TE_REF}"
+CMD ["/bin/bash"]

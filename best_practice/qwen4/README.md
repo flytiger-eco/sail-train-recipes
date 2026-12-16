@@ -6,11 +6,9 @@ The [experimental launcher](tune_35b_a3b.sh) uses MegaMoE on one node and DeepEP
 
 ## Environment
 
-Build from the repository root with Docker BuildKit. Skip the first command if
-you already have the [Qwen3.5 base image](../../dockers/Dockerfile.Qwen35).
+Build the [M890 image](../../dockers/Dockerfile.Qwen4) from the repository root with Docker BuildKit.
 
 ```bash
-docker build -f dockers/Dockerfile.Qwen35 -t ppu-qwen35:M890 .
 docker build -f dockers/Dockerfile.Qwen4 -t ppu-qwen4:M890 .
 ```
 
