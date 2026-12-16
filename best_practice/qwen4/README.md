@@ -61,6 +61,15 @@ preset uses EP16 and GA32. Both presets use TP1, PP1 and CP1.
 NNODES=2 NODE_RANK=1 MASTER_ADDR=rank0.example.org TUNE_DRY_RUN=1 bash tune_35b_a3b.sh
 ~~~
 
+For 8K on two nodes, the 16-device DeepEP preset (EP16, TP1, PP1, CP1)
+recomputes the first 12 blocks and sets the QSA indexer loss chunk to 1024.
+On a shared ICN fabric, run the following on both nodes with the appropriate rank.
+
+~~~bash
+NNODES=2 NODE_RANK=1 MASTER_ADDR=rank0.example.org SEQ_LEN=8192 \
+    DEEPEP_NUM_MAX_ICN_PEERS=16 DEEP_EP_WARMUP_ENABLED=1 bash tune_35b_a3b.sh
+~~~
+
 Override `TP`, `PP`, `CP`, `EP`, `MBS`, `GA`, `SEQ_LEN` or `TRAIN_ITERS` as needed.
 DP = NNODES × NPROC_PER_NODE / (TP × PP × CP), and GBS = MBS × GA × DP.
 `TRAIN_ITERS` takes precedence over `ITERS` and defaults to 5.

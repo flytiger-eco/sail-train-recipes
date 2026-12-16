@@ -65,6 +65,31 @@ class TestQwen4Recipe(unittest.TestCase):
         self.assertIn("--sequence-parallel", args)
         self.assertEqual(args[args.index("--global-batch-size") + 1], "24")
 
+    def test_8k_deepep_memory_settings(self):
+        dual = dict(NNODES="2", NODE_RANK="0", MASTER_ADDR="rank0")
+        args = self.command(**dual, SEQ_LEN="8192")
+        for flag, expected in {
+            "--recompute-granularity": "full",
+            "--recompute-method": "block",
+            "--recompute-num-layers": "12",
+            "--qsa-indexer-loss-chunk": "1024",
+            "--global-batch-size": "512",
+            "--expert-model-parallel-size": "16",
+            "--moe-flex-dispatcher-backend": "deepep",
+        }.items():
+            self.assertEqual(args[args.index(flag) + 1], expected, flag)
+        self.assertNotIn("--no-gradient-accumulation-fusion", args)
+
+        for options in (
+            {}, dual, {"SEQ_LEN": "8192"},
+            dict(dual, SEQ_LEN="8192", MOE_BACKEND="megamoe", EP="8"),
+            dict(dual, SEQ_LEN="8192", EP="8"),
+        ):
+            with self.subTest(options=options):
+                args = self.command(**options)
+                self.assertNotIn("--recompute-granularity", args)
+                self.assertNotIn("--qsa-indexer-loss-chunk", args)
+
     def test_triton_backend_name(self):
         for options in ({}, {"QSA_BACKEND": "triton"}):
             with self.subTest(options=options):
