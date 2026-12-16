@@ -3,7 +3,7 @@
 # MFU tuning for Qwen3.5-VL 122B-A10B (MoE, FSDP) — Megatron-LM-for-sail path
 #
 # Usage:
-#   bash tune_122b_a10b.sh
+#   SEQ_LEN=8192 NUM_IMAGES=0 bash tune_122b_a10b.sh
 #
 # Eight nodes, TP=1, PP=1, EP=16, DP=64, MBS 1 x GA 2, so global batch 128 and
 # DEEPEP_NUM_MAX_ICN_PEERS follows EP at CP=1. Megatron-FSDP shards parameters,
