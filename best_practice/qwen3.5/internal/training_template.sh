@@ -58,12 +58,23 @@ training_args() {
             --recompute-method uniform
             --recompute-num-layers 1
         )
+    elif [[ "$recompute_mode" == block ]]; then
+        if [[ ! "${RECOMPUTE_NUM_LAYERS:-}" =~ ^[1-9][0-9]*$ ]] ||
+           (( RECOMPUTE_NUM_LAYERS > NUM_LAYERS )); then
+            echo "block recompute needs RECOMPUTE_NUM_LAYERS between 1 and $NUM_LAYERS" >&2
+            return 2
+        fi
+        RECOMPUTE_ARGS=(
+            --recompute-granularity full
+            --recompute-method block
+            --recompute-num-layers "$RECOMPUTE_NUM_LAYERS"
+        )
     elif [[ "$recompute_mode" == "selective" ]]; then
         local -a modules
         IFS=',' read -r -a modules <<< "${RECOMPUTE_MODULES:-moe_act,layernorm,shared_experts}"
         RECOMPUTE_ARGS=( --recompute-granularity selective --recompute-modules "${modules[@]}" )
     elif [[ "$recompute_mode" != "none" ]]; then
-        echo "RECOMPUTE_MODE must be none, selective or full" >&2
+        echo "RECOMPUTE_MODE must be none, selective, block or full" >&2
         return 2
     fi
     (( RECOMPUTE_VISION == 1 )) && RECOMPUTE_ARGS+=( --recompute-vision )

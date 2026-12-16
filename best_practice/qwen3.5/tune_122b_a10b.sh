@@ -18,9 +18,8 @@
 #   * The vision tower runs on the language ranks, so --enable-vision-cp
 #     shards the images across CP ranks (inert at CP=1).
 #
-# Set ENABLE_DEEPEP_AUTOTUNE=1 to tune the legacy DeepEP chunks at CP=1.
-# Recompute follows SEQ_LEN (full at 8192 and above, off below); an explicit
-# RECOMPUTE always wins.
+# The 8K TP1 text preset uses DeepEP autotuning and fine-grained activation
+# offload without recomputation. Set ENABLE_DEEPEP_AUTOTUNE=0 to opt out.
 #
 # Launch the same command on all eight nodes; only RANK differs.
 # Results are saved under $OUTPUT_DIR/<tag>/train_node<RANK>.log

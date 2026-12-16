@@ -1,4 +1,5 @@
-"""Exercise the actual launchers with only the SAIL apply line commented out."""
+"""Check documented Qwen3.5 launches and the upstream-only mode."""
+import csv
 import os
 from pathlib import Path
 import shlex
@@ -41,6 +42,82 @@ class OptimizationModeTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return shlex.split(next(line.split(':', 1)[1] for line in result.stdout.splitlines()
                                 if line.startswith('TUNE_DRY_RUN_CMD:')))
+
+    def test_published_benchmarks(self):
+        docs = ROOT / 'docs/qwen3.5'
+        with (docs / 'performance.csv').open(newline='') as source:
+            rows = list(csv.DictReader(source))
+        pending = {(r['model'], r['sequence'], r['images']): r for r in rows}
+        self.assertEqual(len(pending), len(rows))
+        self.assertTrue(pending)
+        for line in (docs / 'benchmarks.md').read_text().splitlines():
+            if not line.startswith('SEQ_LEN='):
+                continue
+            with self.subTest(command=line):
+                *settings, shell, script = shlex.split(line)
+                self.assertEqual(shell, 'bash')
+                model = script.removeprefix('tune_').removesuffix('.sh')
+                self.assertIn(model, MODELS)
+                env = dict(item.split('=', 1) for item in settings)
+                key = (model.upper().replace('_', '-'), env['SEQ_LEN'], env['NUM_IMAGES'])
+                row = pending.pop(key)
+                cmd = self.command(self.launch(model, **env))
+                self.assertIn(f"--nnodes={int(row['cards']) // 8}", cmd)
+                self.assertIn('--nproc_per_node=8', cmd)
+                self.assertEqual(int(row['cards']), int(row['tp']) * int(row['dp']))
+                self.assertEqual(int(row['gbs']), int(row['mbs']) * int(row['ga']) * int(row['dp']))
+                for flag, field, default in (
+                    ('--seq-length', 'sequence', None),
+                    ('--num-images', 'images', None),
+                    ('--micro-batch-size', 'mbs', None),
+                    ('--global-batch-size', 'gbs', None),
+                    ('--tensor-model-parallel-size', 'tp', None),
+                    ('--expert-model-parallel-size', 'ep', '1'),
+                    ('--mtp-num-layers', 'mtp', '0'),
+                    ('--vision-offload-num-layers', 'vision_offload_layers', '0'),
+                    ('--recompute-num-layers', 'recompute_layers', '0'),
+                ):
+                    value = cmd[cmd.index(flag) + 1] if flag in cmd else default
+                    self.assertEqual(value, row[field], flag)
+                if row['images'] != '0':
+                    self.assertEqual(cmd[cmd.index('--image-size-w') + 1], row['image_width'])
+                    self.assertEqual(cmd[cmd.index('--image-size-h') + 1], row['image_height'])
+                if row['recompute_layers'] != '0':
+                    self.assertEqual(cmd[cmd.index('--recompute-method') + 1], 'block')
+                self.assertEqual('--overlap-moe-expert-parallel-comm' in cmd, row['ep_overlap'] == '1')
+                if model == '122b_a10b':
+                    self.assertIn('--enable-deepep-autotune', cmd)
+                    self.assertNotIn('--overlap-grad-reduce', cmd)
+        self.assertFalse(pending)
+
+    def test_preset_overrides_and_other_layouts(self):
+        text = dict(SEQ_LEN='8192', NUM_IMAGES='0')
+        for overrides in (
+            dict(TP='2'), dict(CP='2', SEQ_LEN='16384'),
+            dict(BEST_LANG='language=tp=2,cp=1,ep=1,dp=8,etp=1,pp=1,rank_offset=0'),
+        ):
+            with self.subTest(overrides=overrides):
+                cmd = self.command(self.launch('27b', **{**text, **overrides}))
+                self.assertEqual(cmd[cmd.index('--tensor-model-parallel-size') + 1], '2')
+                self.assertNotIn('--recompute-method', cmd)
+        cmd = self.command(self.launch('27b', RECOMPUTE='0', **text))
+        self.assertNotIn('--recompute-method', cmd)
+        cmd = self.command(self.launch('27b', RECOMPUTE_MODE='full', **text))
+        self.assertEqual(cmd[cmd.index('--recompute-method') + 1], 'uniform')
+        cmd = self.command(self.launch('9b', SEQ_LEN='8192', NUM_IMAGES='4', VISION_OFFLOAD_NUM_LAYERS='0'))
+        self.assertNotIn('--vision-offload-num-layers', cmd)
+        cmd = self.command(self.launch('122b_a10b', ENABLE_DEEPEP_AUTOTUNE='0', **text))
+        self.assertNotIn('--enable-deepep-autotune', cmd)
+        self.upstream()
+        cmd = self.command(self.launch('27b', **text))
+        self.assertEqual(cmd[cmd.index('--tensor-model-parallel-size') + 1], '2')
+
+    def test_block_recompute_bounds(self):
+        for value in ('0', '65', 'invalid'):
+            with self.subTest(value=value):
+                result = self.launch('27b', RECOMPUTE_MODE='block', RECOMPUTE_NUM_LAYERS=value)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn('RECOMPUTE_NUM_LAYERS', result.stderr)
 
     def test_sail_defaults_keep_recipe_entry_and_extensions(self):
         for model in MODELS:
