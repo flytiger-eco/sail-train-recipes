@@ -1,139 +1,61 @@
 #!/usr/bin/env bash
 #
-# MFU tuning for Qwen3.5-VL 35B-A3B (MoE) — MegatronMIMO with vision CP
+# MFU tuning for Qwen3.5-VL 35B-A3B (MoE) — Megatron-LM-for-sail path
 #
 # Usage:
 #   bash tune_35b_a3b.sh
 #
-# MIMO uses disjoint rank groups for language and image encoder:
-#   --component language=tp=N,etp=M,dp=K,rank_offset=0
-#   --component images=tp=1,dp=<world>,rank_offset=0     (colocated)
+# Two nodes, TP=1, EP=16, DP=16, MBS 1 x GA 8 (global batch 128), with the flex
+# DeepEP dispatcher and forced load balancing for the perf rows. The vision
+# tower runs on the language ranks and --enable-vision-cp shards the images
+# across CP ranks (inert at CP=1).
 #
-# For MoE models, use etp (or ep) in the component spec for expert parallelism.
-# In MIMO, etp maps to the EP dimension in HyperCommGrid.
+# Use the processed 1920x1088 image geometry from the dev mock dataset.
+# For the 4096-token text-only row set NUM_IMAGES=0 and SEQ_LEN=4096.
+# Set ENABLE_EP_OVERLAP=1 for fixed-length text with TP=CP=PP=1 and EP>1.
+# Set ENABLE_GDN_GATED_OUTPUT_NORM_FUSION=1 to fuse GDN output RMSNorm and gating.
+# Set ENABLE_DEEPEP_AUTOTUNE=0 to disable DeepEP dispatch and combine tuning.
 #
-# Results are saved under $OUTPUT_DIR/<tag>/train_node${RANK}.log
-# Summary is printed at the end.
+# Launch the same command on both nodes; only RANK differs.
+# Results are saved under $OUTPUT_DIR/<tag>/train_node<RANK>.log
 
-set -uo pipefail
+OUTPUT_DIR_DEFAULT="./mfu_tuning_35b_a3b_mimo_cp"
+NNODES_DEFAULT=2
+MASTER_PORT_DEFAULT=29500
+HF_MODEL_DEFAULT="Qwen/Qwen3.5-35B-A3B"
 
-# ─── User config ────────────────────────────────────────────────────────────
-OUTPUT_DIR="${OUTPUT_DIR:-./mfu_tuning_35b_a3b_mimo_cp}"
-NPROC="${NPROC:-8}"
-NNODES="${NNODES:-2}"
-RANK="${RANK:-0}"
-MASTER_ADDR="${MASTER_ADDR:-localhost}"
-MASTER_PORT="${MASTER_PORT:-29500}"
-TRAIN_ITERS="${TRAIN_ITERS:-20}"
-LOG_INTERVAL="${LOG_INTERVAL:-1}"
-HF_MODEL="${HF_MODEL:-Qwen/Qwen3.5-35B-A3B}"
-
-SCRIPT="train_qwen35_vl_mimo.py"
-TORCHRUN="python -m torch.distributed.run"
-mkdir -p "$OUTPUT_DIR"
-# ─── Helper ─────────────────────────────────────────────────────────────────
-# run_exp <tag> <lang_component_spec> <img_component_spec> [extra_args...]
-run_exp() {
-    local tag="$1"; shift
-    local lang_comp="$1"; shift
-    local img_comp="$1"; shift
-    local extra_args=("$@")
-
-    local log_dir="${OUTPUT_DIR}/${tag}"
-    mkdir -p "$log_dir"
-    local log_file="${log_dir}/train_node${RANK}.log"
-
-    echo ""
-    echo "════════════════════════════════════════════════════════"
-    echo "  EXP : ${tag}"
-    echo "  LANG: ${lang_comp}"
-    echo "  IMG : ${img_comp}"
-    echo "  LOG : ${log_file}"
-    echo "════════════════════════════════════════════════════════"
-
-    set +e
-    # MODEL_PROFILE_RANGE=10,11 prof.sh "$log_dir/${tag}_$(hostname)"  
-    $TORCHRUN \
-        --nproc_per_node="$NPROC" \
-        --nnodes="$NNODES" \
-        --rdzv-backend=static \
-        --node-rank="$RANK" \
-        --rdzv-endpoint="${MASTER_ADDR}:${MASTER_PORT}" \
-        --max-restarts=0 \
-        "$SCRIPT" \
-        --hf-model "$HF_MODEL" \
-        --component "$lang_comp" \
-        --component "$img_comp" \
-        --output-dir "${log_dir}/tensorboard_node${RANK}" \
-        --train-iters "$TRAIN_ITERS" \
-        --log-interval "$LOG_INTERVAL" \
-        --enable-profiler \
-        --enable-memory-snapshot \
-        --memory-snapshot-path "${log_dir}/memory_snapshot_node${RANK}.pickle" \
-        --profile-step-start 10 \
-        --profile-step-end 11 \
-        "${extra_args[@]}" \
-        2>&1 | tee "$log_file"
-    exit_code=${PIPESTATUS[0]}
-
-    if [[ $exit_code -ne 0 ]]; then
-        echo "[WARN] ${tag} FAILED (exit ${exit_code}), continuing sweep..."
-        echo "TUNE_STATUS: FAILED exit=${exit_code}" >> "$log_file"
-    else
-        echo "TUNE_STATUS: OK" >> "$log_file"
-    fi
-
-    sleep 5
-}
-
-export PYTORCH_CUDA_ALLOC_CONF="expandable_segments:True"
-ENABLE_COPY_ENGINE="${ENABLE_COPY_ENGINE:-0}"
-case "$ENABLE_COPY_ENGINE" in
-    1)
-        export NCCL_CTA_POLICY=2
-        export PCCL_CE_ENABLE_RS=1
-        ;;
-    0)
-        export NCCL_CTA_POLICY=0x1
-        export PCCL_CE_ENABLE_RS=0
-        ;;
-    *)
-        echo "ENABLE_COPY_ENGINE must be 0 or 1" >&2
-        exit 2
-        ;;
-esac
-export ENABLE_COPY_ENGINE
-export NCCL_GRAPH_REGISTER=0
-export MEGATRON_LOGGING_LEVEL=20
-export NVTE_CPU_OFFLOAD_V1=1 ; export UB_SKIPMC=1 ;
-export NVTE_USE_CUTLASS_GROUPED_GEMM=1;
-# DeepEP-specific settings, only relevant for 35B-A3B MoE.
-export DEEPEP_NUM_MAX_ICN_PEERS=16;
-export TRITON_CACHE_DIR=/tmp/triton_cache_$(hostname)
-export DEEP_EP_WARMUP_ENABLED=1;
-export MEGATRON_VISION_FIXED_LENGTH_ATTENTION=1;
-export MIMO_DEBUG="${MIMO_DEBUG:-0}";
-export PYTORCH_ENABLE_PPU_ELEMENTWISE_OPT=1;
-export PYTORCH_ENABLE_BROADCAST_SPECIALIZATION=1;
-
-BEST_LANG="${BEST_LANG:-language=tp=2,cp=1,ep=16,dp=8,etp=1,pp=1,rank_offset=0}"
-BEST_IMG="${BEST_IMG:-images=tp=1,cp=1,dp=16,rank_offset=0}"
-IMAGE_SIZE_W="${IMAGE_SIZE_W:-1920}"
-IMAGE_SIZE_H="${IMAGE_SIZE_H:-1080}"
-NUM_IMAGES="${NUM_IMAGES:-2}"
-SEQ_LEN="${SEQ_LEN:-4096}"
+MODEL_VARIANT="${MODEL_VARIANT:-35b_a3b}"
+TP="${TP:-1}"
+EP="${EP:-16}"
+PP="${PP:-1}"
+CP="${CP:-1}"
 MBS="${MBS:-1}"
 GA="${GA:-8}"
-ENABLE_CUDA_GRAPH="${ENABLE_CUDA_GRAPH:-1}"
+NUM_IMAGES="${NUM_IMAGES:-2}"
+IMAGE_SIZE_W="${IMAGE_SIZE_W:-1920}"
+IMAGE_SIZE_H="${IMAGE_SIZE_H:-1080}"
+IMAGE_SEQ_LENGTH="${IMAGE_SEQ_LENGTH:-8192}"
+SEQ_LEN="${SEQ_LEN:-4096}"
+ENABLE_VISION_CP="${ENABLE_VISION_CP:-1}"
+USE_FSDP_DEFAULT=0
+# The Bridge benchmark disables MTP before it constructs the model.
+MTP_NUM_LAYERS="${MTP_NUM_LAYERS:-0}"
+LR="${LR:-5e-6}"
+MIN_LR="${MIN_LR:-5e-7}"
+LR_WARMUP_ITERS="${LR_WARMUP_ITERS:-200}"
+LR_DECAY_ITERS="${LR_DECAY_ITERS:-300000}"
+WEIGHT_DECAY="${WEIGHT_DECAY:-0.033}"
+MANUAL_GC_INTERVAL="${MANUAL_GC_INTERVAL:-100}"
+EVAL_INTERVAL="${EVAL_INTERVAL:-0}"
+EVAL_ITERS="${EVAL_ITERS:-0}"
+LOG_PARAMS_NORM="${LOG_PARAMS_NORM:-0}"
+DISPATCHER="${DISPATCHER:-flex}"
+MOE_DISPATCHER_BACKEND="${MOE_DISPATCHER_BACKEND:-deepep}"
+MOE_ROUTER_LOAD_BALANCING_TYPE="${MOE_ROUTER_LOAD_BALANCING_TYPE:-global_aux_loss}"
+FORCE_LOAD_BALANCING="${FORCE_LOAD_BALANCING:-1}"
 
-CUDA_GRAPH_ARGS=()
-if [[ "$ENABLE_CUDA_GRAPH" == "1" ]]; then
-    CUDA_GRAPH_ARGS=(--enable-cuda-graph-te)
-fi
+source "$(dirname "${BASH_SOURCE[0]}")/internal/common.sh"
+apply_megatron_env
 
-run_exp "35ba3b_${SEQ_LEN}seq_${NUM_IMAGES}img_${IMAGE_SIZE_W}x${IMAGE_SIZE_H}_${MBS}mbs_${GA}ga${TAG_SUFFIX:-}" \
-    "$BEST_LANG" "$BEST_IMG" \
-    --moe-dispatcher-type flex --moe-dispatcher-backend deepep \
-    --enable-grad-overlap --mbs $MBS --ga $GA \
-    --seq-length $SEQ_LEN --num-images $NUM_IMAGES --image-size-w $IMAGE_SIZE_W --image-size-h $IMAGE_SIZE_H \
-    --enable-sp --enable-vision-cp --moe-force-load-balancing "${CUDA_GRAPH_ARGS[@]}" --enable-deepep-autotune --enable-vision-activation-offload --vision-offload-num-layers 20 --cross-entropy-fusion-impl te  --linear-cp-mode headwise ${EXTRA_ARGS:-}
+run_megatron "35ba3b_${SEQ_LEN}seq_${NUM_IMAGES}img_${IMAGE_SIZE_W}x${IMAGE_SIZE_H}_${MBS}mbs_${GA}ga${TAG_SUFFIX:-}" \
+    ${EXTRA_ARGS:-}
