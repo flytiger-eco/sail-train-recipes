@@ -1,111 +1,34 @@
-# Qwen4
+# Qwen4-35B-A3B
 
-| Model | Entry | Layout |
-|---|---|---|
-| Qwen4-35B-A3B | [tune_35b_a3b.sh](tune_35b_a3b.sh) | 1 × 8 MegaMoE or 2 × 8 DeepEP |
-| Qwen3.8-Next-Flash proxy | [tune_qwen38_next_flash_proxy_1n8gpu.sh](tune_qwen38_next_flash_proxy_1n8gpu.sh) | 1 × 8 |
-| Qwen3.8-Next-Flash 125B-A6B | [tune_qwen38_next_flash_full_64gpu.sh](tune_qwen38_next_flash_full_64gpu.sh) | 8 × 8 |
+Run a five-step BF16 benchmark on eight M890 cards with 4,096-token mock sequences.
+The [experimental launcher](tune_35b_a3b.sh) uses MegaMoE on one node and DeepEP on two nodes.
+[Track support](https://github.com/flytiger-eco/sail-train-recipes/issues/45) · [Qwen3.8-Next-Flash guide](Qwen3.8-next-flash.md)
 
-All three launchers default to `QSA_BACKEND=triton`.
-Follow the [Flash guide](Qwen3.8-next-flash.md) for their separate image, MCore
-revision and options. Only the 35B entry supports the dry runs below.
+## Environment
 
-## Qwen4-35B-A3B
+Build from the repository root with Docker BuildKit. Skip the first command if
+you already have the [Qwen3.5 base image](../../dockers/Dockerfile.Qwen35).
 
-**Experimental.** Use the [Qwen4 image](#environment) for the default fused
-backward pass. Track training support in [#45](https://github.com/flytiger-eco/sail-train-recipes/issues/45).
-
-| File under `internal/` | Responsibility |
-|---|---|
-| [qwen_model_template.sh](internal/qwen_model_template.sh) | Block pattern, GDN, QSA, mHC, experts and Engram |
-| [parallel_template.sh](internal/parallel_template.sh) | Process layout, DP, global batch and torchrun rendezvous |
-| [training_template.sh](internal/training_template.sh) | Data, tokenizer, optimizer schedule and logging |
-| [upstream_optimizations.sh](internal/upstream_optimizations.sh) | Distributed optimizer, gradient overlap and MoE fusions |
-| [sail_optimizations.sh](internal/sail_optimizations.sh) | PPU runtime and backend selection |
-| [ppu_env.sh](internal/ppu_env.sh) | Shared checkout checks and Flash backend settings |
-| [common.sh](internal/common.sh) | Argument assembly and launch |
-
-The default BF16 preset uses eight accelerators on one node. The 80-block pattern
-contains 30 GDN, 10 QSA and 40 expert blocks. Each expert block routes to 8 of 256
-experts. The recipe uses 4 mHC streams, CPU-offloaded Engram tables, EP8, TP1,
-PP1, CP1, MBS1, GBS512, 64 microbatches per update, 4096 tokens and no MTP.
-
-### Environment
-
-Build from the repository root with Docker BuildKit. Skip the first command
-if you already have the [Qwen3.5 base](../../dockers/Dockerfile.Qwen35).
-
-~~~bash
+```bash
 docker build -f dockers/Dockerfile.Qwen35 -t ppu-qwen35:M890 .
 docker build -f dockers/Dockerfile.Qwen4 -t ppu-qwen4:M890 .
-~~~
+```
 
-[Dockerfile.Qwen4](../../dockers/Dockerfile.Qwen4) pins [MCore `dfcbc15c`](https://github.com/flytiger-eco/Megatron-LM-for-sail/commit/dfcbc15c5fc5672fbfb2f17f2a189e207987618c)
-and [Transformer Engine `2ffbe2f2`](https://github.com/flytiger-eco/TransformerEngine-for-sail/commit/2ffbe2f24433ee98d6fab19c704051c24b85ee2a).
-Together they support gradient accumulation into `main_grad` with DDP overlap.
-Use `--build-arg BASE_IMAGE=<image>` to select a locally tagged base.
-Mount this repository in the container and enable peer access across all eight devices.
+## Launch
 
-### Launch
+Preview the command from the repository root with Bash. This starts no workers.
 
-Run from this directory inside the training container. Inspect the printed
-command before launching. The dry run requires only Bash.
+```bash
+TUNE_DRY_RUN=1 bash best_practice/qwen4/tune_35b_a3b.sh
+```
 
-~~~bash
-export MEGATRON_LM_PATH=/workspace/Megatron-LM-for-sail
-TUNE_DRY_RUN=1 bash tune_35b_a3b.sh
-ITERS=5 bash tune_35b_a3b.sh
-~~~
+[Open the container](../../docs/qwen4/35b.md#open-the-container), then run the single-node benchmark.
 
-For two nodes, run one copy per host with the same `MASTER_ADDR` and
-`MASTER_PORT` (default 29500). Set `NODE_RANK` to 0 or 1. The two-node
-preset uses EP16 and GA32. Both presets use TP1, PP1 and CP1.
+```bash
+bash tune_35b_a3b.sh
+```
 
-~~~bash
-NNODES=2 NODE_RANK=1 MASTER_ADDR=rank0.example.org TUNE_DRY_RUN=1 bash tune_35b_a3b.sh
-~~~
+The default log is `qwen4_runs/megamoe_ep8_s4096_gbs512/train_node0.log`.
+The benchmark saves no checkpoints.
 
-Override `TP`, `PP`, `CP`, `EP`, `MBS`, `GA`, `SEQ_LEN` or `TRAIN_ITERS` as needed.
-DP = NNODES × NPROC_PER_NODE / (TP × PP × CP), and GBS = MBS × GA × DP.
-`TRAIN_ITERS` takes precedence over `ITERS` and defaults to 5.
-Logs go to `$OUTPUT_DIR/<layout>/train_node<rank>.log` under the launch
-directory (default `./qwen4_runs`). Set a different output directory per run.
-
-The default benchmark uses mock data, a null tokenizer and forced load balancing.
-The following example uses a preprocessed dataset prefix and a compatible local
-tokenizer. It disables forced load balancing. Use absolute paths because the launcher
-changes to the MCore checkout.
-This short launch does not save checkpoints. **CPU offload freezes the Engram
-tables even with real data.** To train them, set `ENGRAM_LOOKUP=trainable`
-and budget additional accelerator memory.
-
-~~~bash
-BENCH_MODE=0 DATA_PATH=/data/train TOKENIZER_MODEL=/models/tokenizer \
-    bash tune_35b_a3b.sh
-~~~
-
-### Backend selection
-
-| Variable | Default | Scope |
-|---|---|---|
-| MOE_BACKEND | megamoe | TE owns dispatch and combine. Two nodes default to deepep for flex with 36 SMs. |
-| CE_IMPL | tiled | Fused TP1 tiled cross entropy. Use native for comparison. |
-| QSA_BACKEND | triton | Block-sparse attention with the layout indexer loss. |
-| ENGRAM_LOOKUP | host | device and pinned require the extended offload lookup interface. trainable disables offload. |
-| FUSE_WGRAD | 0 | Requires the [TE gradient API](https://github.com/flytiger-eco/TransformerEngine-for-sail/pull/112) and its MCore adapter with eager DDP. Direct FP32 accumulation changes rounding. |
-| GDN_SPLIT_GEMM | 0 | Requires the optional TE Linear splitting interface and MCore GDN adapter. |
-
-The default command uses the base interfaces. After applying the corresponding
-integration changes and rebuilding TE, inspect the candidate and baseline separately.
-
-~~~bash
-ENGRAM_LOOKUP=pinned FUSE_WGRAD=1 GDN_SPLIT_GEMM=1 \
-    TUNE_DRY_RUN=1 bash tune_35b_a3b.sh
-MOE_BACKEND=deepep CE_IMPL=native TUNE_DRY_RUN=1 bash tune_35b_a3b.sh
-~~~
-
-### Validation
-
-Keep gradient accumulation fusion enabled. Compare LM loss, indexer loss,
-gradient norm and peak allocated memory before timing. Record the image ID
-and use the median of steps 3–5 for a short single-node comparison.
+[Two nodes](../../docs/qwen4/35b.md#two-nodes) · [4K results](../../docs/qwen4/35b.md#4k-results) · [Real data](../../docs/qwen4/35b.md#real-data) · [Configuration](../../docs/qwen4/35b.md#configuration)
