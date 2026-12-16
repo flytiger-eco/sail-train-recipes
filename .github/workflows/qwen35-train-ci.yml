@@ -504,6 +504,7 @@ jobs:
             tune: varlen_27b
             hf_dir: Qwen3.5-27B
             ckpt_dir: Qwen3.5-27B-fsdp-dtensor
+            recompute: full
             seq_len: 8192
             nodes: 2
             timeout: 90
@@ -511,6 +512,9 @@ jobs:
             tune: varlen_35b_a3b
             hf_dir: Qwen3.5-35B-A3B
             ckpt_dir: Qwen3.5-35B-A3B-fsdp_dtensor_ep16
+            mbs: 2
+            ga: 1
+            moe_force_lb: 1
             seq_len: 8192
             tp: 1
             ep: 16
