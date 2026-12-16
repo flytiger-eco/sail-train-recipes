@@ -12,10 +12,8 @@ revision and options. Only the 35B entry supports the dry runs below.
 
 ## Qwen4-35B-A3B
 
-**Experimental.** The default single-node run can fail in DDP backward with
-TE `5781f991` and MCore `f899f7e8`. See [#45](https://github.com/flytiger-eco/sail-train-recipes/issues/45)
-for compatibility work. Check the [environment requirements](#environment)
-before launching on M890.
+**Experimental.** Use the [Qwen4 image](#environment) for the default fused
+backward pass. Track training support in [#45](https://github.com/flytiger-eco/sail-train-recipes/issues/45).
 
 | File under `internal/` | Responsibility |
 |---|---|
@@ -34,13 +32,19 @@ PP1, CP1, MBS1, GBS512, 64 microbatches per update, 4096 tokens and no MTP.
 
 ### Environment
 
-Use a Qwen4 MCore checkout that includes the [Triton backend and tile-index fix](https://github.com/flytiger-eco/Megatron-LM-for-sail/pull/104).
-The launchers pass `MCORE_QSA_SPARSE_BACKEND=triton` for this backend.
-Use a matching [Transformer Engine build](https://github.com/flytiger-eco/TransformerEngine-for-sail/commit/5781f991ea2bc7087d94e7adf915bc3f8bfcf1b5)
-with BF16 MegaMoE, grouped GEMM and peer access. Build TE against the runtime
-PyTorch installation. Install Triton, Flash Linear Attention 0.5.2 and the
-communication libraries for the chosen backend. DeepEP is required for its
-comparison path. Reserve enough host memory for the frozen Engram tables.
+Build from the repository root with Docker BuildKit. Skip the first command
+if you already have the [Qwen3.5 base](../../dockers/Dockerfile.Qwen35).
+
+~~~bash
+docker build -f dockers/Dockerfile.Qwen35 -t ppu-qwen35:M890 .
+docker build -f dockers/Dockerfile.Qwen4 -t ppu-qwen4:M890 .
+~~~
+
+[Dockerfile.Qwen4](../../dockers/Dockerfile.Qwen4) pins [MCore `dfcbc15c`](https://github.com/flytiger-eco/Megatron-LM-for-sail/commit/dfcbc15c5fc5672fbfb2f17f2a189e207987618c)
+and [Transformer Engine `2ffbe2f2`](https://github.com/flytiger-eco/TransformerEngine-for-sail/commit/2ffbe2f24433ee98d6fab19c704051c24b85ee2a).
+Together they support gradient accumulation into `main_grad` with DDP overlap.
+Use `--build-arg BASE_IMAGE=<image>` to select a locally tagged base.
+Mount this repository in the container and enable peer access across all eight devices.
 
 ### Launch
 
@@ -100,10 +104,8 @@ ENGRAM_LOOKUP=pinned FUSE_WGRAD=1 GDN_SPLIT_GEMM=1 \
 MOE_BACKEND=deepep CE_IMPL=native TUNE_DRY_RUN=1 bash tune_35b_a3b.sh
 ~~~
 
-### Validation status
+### Validation
 
-Command construction is tested in the recipe repository. Short benchmark runs
-used an additional `--no-gradient-accumulation-fusion` flag. Record the image
-digest, installed TE wheel hash and MCore revision with each result. Compare
-losses, indexer loss, gradient norm and peak allocated memory before timing.
-Use the median of steps 3–5 for a short single-node performance comparison.
+Keep gradient accumulation fusion enabled. Compare LM loss, indexer loss,
+gradient norm and peak allocated memory before timing. Record the image ID
+and use the median of steps 3–5 for a short single-node comparison.

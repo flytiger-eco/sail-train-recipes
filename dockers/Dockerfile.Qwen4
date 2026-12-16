@@ -1,0 +1,37 @@
+# Qwen4-35B-A3B on M890. Build Dockerfile.Qwen35 as the runtime base first.
+ARG BASE_IMAGE=ppu-qwen35:M890
+FROM ${BASE_IMAGE} AS base
+ARG MEGATRON_REF=dfcbc15c5fc5672fbfb2f17f2a189e207987618c
+ARG TE_REF=2ffbe2f24433ee98d6fab19c704051c24b85ee2a
+
+# Build against the same PyTorch and PCCL libraries used at runtime.
+FROM base AS qwen4-deps
+ARG MAX_JOBS=16
+ARG NVTE_BUILD_THREADS_PER_JOB=4
+WORKDIR /tmp/te
+RUN git init -q && git fetch --depth=1 https://github.com/flytiger-eco/TransformerEngine-for-sail.git "$TE_REF" \
+    && git checkout -q --detach FETCH_HEAD && test "$(git rev-parse HEAD)" = "$TE_REF" \
+    && git submodule update --init --recursive --depth 1 --jobs 4 \
+    && mkdir /artifacts && git rev-parse HEAD > /artifacts/te-revision
+RUN bash -ec 'source /usr/local/pccl/envsetup.sh; export CPATH="$NCCL_HOME/include:${CPATH:-}"; \
+    export NVTE_FRAMEWORK=pytorch NVTE_CUDA_ARCHS="80;89" NVTE_WITH_NCCL_EP=0 NVTE_NO_LOCAL_VERSION=1; \
+    python -m pip wheel --no-deps --no-build-isolation . -w /artifacts'
+WORKDIR /artifacts/mcore
+RUN git init -q && git fetch --depth=1 https://github.com/flytiger-eco/Megatron-LM-for-sail "$MEGATRON_REF" \
+    && git checkout -q --detach FETCH_HEAD
+
+FROM base AS runtime
+LABEL org.flytiger.mcore.revision="${MEGATRON_REF}" org.flytiger.te.revision="${TE_REF}"
+WORKDIR /workspace
+RUN --mount=type=bind,from=qwen4-deps,source=/artifacts,target=/artifacts \
+    test "$(cat /artifacts/te-revision)" = "$TE_REF" \
+    && python -m pip uninstall -y megatron-core transformer_engine \
+    && rm -rf /workspace/Megatron-LM-for-sail \
+    && cp -a /artifacts/mcore /workspace/Megatron-LM-for-sail \
+    && cd /workspace/Megatron-LM-for-sail && test "$(git rev-parse HEAD)" = "$MEGATRON_REF" \
+    && python -m pip install --no-index --no-deps --no-build-isolation /artifacts/transformer_engine-*.whl -e . \
+    && make -C megatron/core/datasets
+WORKDIR /workspace/Megatron-LM-for-sail
+ENV NVTE_CUTLASS3_INCLUDE_DIR=/usr/local/lib/python3.12/site-packages/include/cutlass3
+RUN test -f "$NVTE_CUTLASS3_INCLUDE_DIR/accutlass.hpp" \
+    && python -c "import torch, fla, deep_ep; from transformer_engine.pytorch.mega_moe import bf16_mega_moe; from megatron.core.ops.attention.qsa.kernels import forward"
