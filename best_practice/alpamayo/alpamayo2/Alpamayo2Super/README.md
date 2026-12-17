@@ -38,10 +38,10 @@ Common experiment setup:
 |---|---|---|---|---|---|---|---|
 | 8 GPU (1 node)  | 128 | **K48** (default) | **97.95 s** | 1.31 samples/s | 101.6 GiB (94.8 GiB alloc) | 102.5 GiB (41.5 GiB) | 1.785 |
 | 8 GPU (1 node)  | 128 | **K28** (faster)  | **92.26 s** | 1.39 samples/s | 125.3 GiB (119.1 GiB alloc) | 126.2 GiB (17.8 GiB) | 1.785 |
-| 16 GPU (2 nodes)| 256 | **K0**  | GA=1: **5.72 s** (GA=16 pending re-measure) | 2.80 samples/s (GA=1) | 125.6 GiB (GA=1) | n/a | 1.816 (GA=1) |
+| 16 GPU (2 nodes, GA=1) | 16 | **K0** | **5.72 s** | 2.80 samples/s | 125.6 GiB | n/a | 1.816 |
 
-- Step time is the steady-state median over the run (cold-start and export-spike steps excluded), measured
-  at the recipe-default `GA=16`: one step = one optimizer step over 16 micro-batches (global batch 128 on 8 GPU).
+- Step time is the steady-state median with cold-start and export-spike steps excluded. The 8 GPU runs use
+  the default `GA=16`. One step covers 16 micro-batches per device. The 16 GPU run uses `GRAD_ACCUM=1`.
 - **K48 vs K28 (8 GPU)**: K28 recomputes 20 fewer text layers, so it is **5.8% faster** (92.26 vs 97.95 s/step)
   but holds ~24 GiB more activations (device peak 126.2 vs 102.5 GiB, headroom 17.8 vs 41.5 GiB). Both fit the
   144 GiB card; the script defaults to **K48** (safest headroom). Pin `CKPT_LAYERS=28` to trade headroom for speed.
@@ -70,6 +70,7 @@ docker build -f dockers/Dockerfile.Alpamayo2Super -t alpamayo2-super:zhenwu .
 docker run --gpus all --ipc=host --network=host \
   --ulimit memlock=-1:-1 --ulimit stack=67108864 --init -dt \
   -v /path/to/models:/models -v /path/to/data:/data \
+  -v "$PWD/best_practice/alpamayo/alpamayo2/Alpamayo2Super:/recipe:ro" \
   --name=alpamayo2_sail_train \
   alpamayo2-super:zhenwu /bin/bash
 ```
@@ -82,6 +83,7 @@ docker run --gpus all --ipc=host --network=host \
   --device=/dev/infiniband --cap-add=IPC_LOCK \
   --ulimit memlock=-1:-1 --ulimit stack=67108864 --init -dt \
   -v /path/to/models:/models -v /path/to/data:/data -v /shared:/shared \
+  -v "$PWD/best_practice/alpamayo/alpamayo2/Alpamayo2Super:/recipe:ro" \
   --name=alpamayo2_sail_train \
   alpamayo2-super:zhenwu /bin/bash
 ```
@@ -91,13 +93,17 @@ RDMA is active when all three hold inside the container: `ls /dev/infiniband` sh
 
 ### 2. Download the model
 
-`nvidia/Alpamayo2-Super` is a gated repository; authenticate first.
+Open a shell in the container from step 1. Run the remaining commands there. Request access to
+[`nvidia/Alpamayo2-Super`](https://huggingface.co/nvidia/Alpamayo2-Super) and authenticate when prompted.
 
 ```bash
-export HF_TOKEN=<your Hugging Face token>
+docker exec -it alpamayo2_sail_train bash
+```
+
+```bash
 hf auth login && hf auth whoami
 
-huggingface-cli download nvidia/Alpamayo2-Super --local-dir /models/Alpamayo2-Super
+hf download nvidia/Alpamayo2-Super --local-dir /models/Alpamayo2-Super
 export MODEL_PATH=/models/Alpamayo2-Super
 ```
 
@@ -148,10 +154,10 @@ PY
 
 ### 5. Launch training
 
-Copy `train_alpamayo2_super_full.sh` into the container (or mount this repo), then run it from
-`best_practice/alpamayo/alpamayo2/Alpamayo2Super/`:
+The container mounts `best_practice/alpamayo/alpamayo2/Alpamayo2Super/` at `/recipe`.
 
 ```bash
+cd /recipe
 export MODEL_PATH=/models/Alpamayo2-Super
 export DATA_PATH=/data/PhysicalAI-Autonomous-Vehicles
 
@@ -179,6 +185,7 @@ finite `grad_norm`, linear LR warmup, and the 9881/100 data split above.
 The default invocation is the 8-GPU best config (`CKPT_LAYERS` auto-selects **K48**, `GA=16`, global batch 128):
 
 ```bash
+cd /recipe
 export MODEL_PATH=/models/Alpamayo2-Super
 export DATA_PATH=/data/PhysicalAI-Autonomous-Vehicles
 
@@ -201,6 +208,7 @@ Multi-node is bound to the network fabric, so set the bootstrap NIC and RDMA HCA
 
 Node 0 (master):
 ```bash
+cd /recipe
 export MODEL_PATH=/models/Alpamayo2-Super
 export DATA_PATH=/data/PhysicalAI-Autonomous-Vehicles
 
@@ -212,6 +220,7 @@ bash train_alpamayo2_super_full.sh
 
 Node 1 (identical except `NODE_RANK=1`):
 ```bash
+cd /recipe
 export MODEL_PATH=/models/Alpamayo2-Super
 export DATA_PATH=/data/PhysicalAI-Autonomous-Vehicles
 
