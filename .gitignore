@@ -22,3 +22,4 @@ outputs/
 .idea/
 .vscode/
 .DS_Store
+dynamic_cp/

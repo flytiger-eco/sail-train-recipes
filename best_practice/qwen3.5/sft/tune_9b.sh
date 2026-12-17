@@ -13,7 +13,7 @@ if [[ "${TUNE_DRY_RUN:-0}" == 1 ]]; then
 fi
 
 SCRIPT_DIR_LOCAL="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PPU_RECIPES_ROOT="${PPU_RECIPES_ROOT:-$(cd "${SCRIPT_DIR_LOCAL}/../../../.." && pwd)}"
+source "${SCRIPT_DIR_LOCAL}/varlen_runtime.sh"
 
 # ─── User config ────────────────────────────────────────────────────────────
 MODEL_SIZE="${MODEL_SIZE:-9b}"
@@ -30,24 +30,26 @@ LOG_INTERVAL="${LOG_INTERVAL:-1}"
 DATA_DIR="${DATA_DIR:-/cpfs/datasets/llava-next-data/json}"
 SCHEMA_ADAPTER="${SCHEMA_ADAPTER:-none}"
 SEQ_LEN="${SEQ_LEN:-8192}"
-NUM_WORKERS="${NUM_WORKERS:-2}"
-PRETRAINED_CHECKPOINT="${PRETRAINED_CHECKPOINT:-}"
+NUM_WORKERS="${NUM_WORKERS:-0}"
+PRETRAINED_CHECKPOINT="${PRETRAINED_CHECKPOINT:-${PPU_RECIPES_ROOT}/output/megatron_checkpoints/Qwen3.5-9B-fsdp-dtensor}"
 TAG_SUFFIX="${TAG_SUFFIX:-}"
 SAVE_INTERVAL="${SAVE_INTERVAL:-0}"
 
 RECOMPUTE="${RECOMPUTE:-0}"
 
-TP="${TP:-2}"
+TP="${TP:-1}"
 PP="${PP:-1}"
 CP="${CP:-1}"
-MBS="${MBS:-8}"
-GA="${GA:-1}"
+MBS="${MBS:-12}"
+GA="${GA:-8}"
+DYNAMIC_CP="${DYNAMIC_CP:-1}"
+MAX_SEQLEN_PER_RANK="${MAX_SEQLEN_PER_RANK:-10240}"
 
 # FSDP ZeRO-2 + grad/param overlap are the defaults for this sweep; append any
 # extra entrypoint flags through EXTRA_ARGS.
-FSDP_ARGS="--enable-fsdp --fsdp-sharding-strategy optim_grads --enable-grad-overlap"
 TE_ARGS="--cross-entropy-fusion-impl te"
-EXTRA_ARGS="${EXTRA_ARGS:-$FSDP_ARGS $TE_ARGS}"
+EXTRA_ARGS="${EXTRA_ARGS:-$TE_ARGS}"
+source "${SCRIPT_DIR_LOCAL}/varlen_parallel_config.sh"
 
 ENABLE_ASYS="${ENABLE_ASYS:-0}"
 PROFILE_RANGE="${PROFILE_RANGE:-20,20}"
@@ -67,6 +69,7 @@ run_exp() {
     local mbs="$1"; shift
     local ga="$1"; shift
     local extra_args=("$@")
+    validate_varlen_extra_args "${extra_args[@]}" || return 2
 
     local world=$((NPROC * NNODES))
     if (( world % (tp * pp * cp) != 0 )); then
@@ -75,7 +78,11 @@ run_exp() {
     fi
 
     local dp=$((world / (tp * pp * cp)))
-    local gbs=$((mbs * dp * ga))
+    local gbs="${GBS:-$((mbs * dp * ga))}"
+    if [[ ! "$gbs" =~ ^[1-9][0-9]*$ ]] || (( gbs % dp != 0 )); then
+        echo "GBS必须为正的DP倍数" >&2
+        return 2
+    fi
     local log_dir="${LOG_DIR}/${tag}"
     mkdir -p "$log_dir"
     local log_file="${log_dir}/train_node${RANK}.log"
@@ -99,12 +106,14 @@ run_exp() {
         --rdzv-endpoint="${MASTER_ADDR}:${MASTER_PORT}"
         --max-restarts=0
         "$SCRIPT"
+        "${TUNED_VARLEN_ARGS[@]}"
         --model-size "$MODEL_SIZE"
         --data "$DATA_DIR"
         --schema-adapter "$SCHEMA_ADAPTER"
         --seq-length "$SEQ_LEN"
         --mbs "$mbs"
-        --ga "$ga"
+        --ga "$ga" --gbs "$gbs"
+        "${VARLEN_PARALLEL_ARGS[@]}"
         --train-iters "$TRAIN_ITERS"
         --tp "$tp" --pp "$pp" --cp "$cp"
         --log-interval "$LOG_INTERVAL"
@@ -131,6 +140,12 @@ run_exp() {
             ;;
     esac
 
+    printf '%q ' "${cmd[@]}" > "$log_dir/command.txt"
+    printf '\n' >> "$log_dir/command.txt"
+    if [[ "$PRINT_COMMAND_ONLY" == 1 ]]; then
+        printf '%q ' "${cmd[@]}"; printf '\n'
+        return 0
+    fi
     set +e
     if [[ "$ENABLE_ASYS" == "1" ]]; then
         MODEL_PROFILE_RANGE="$PROFILE_RANGE" \
@@ -148,6 +163,7 @@ run_exp() {
     fi
 
     sleep 5
+    return "$exit_code"
 }
 
 export PYTORCH_CUDA_ALLOC_CONF="expandable_segments:True"
@@ -189,5 +205,5 @@ if [[ -n "$PRETRAINED_CHECKPOINT" ]]; then
     MODE="sft"
 fi
 
-run_exp "llava_next_${MODEL_SIZE}_${MODE}_${SEQ_LEN}seq_${MBS}mbs_${GA}ga_tp${TP}_fsdpz2${TAG_SUFFIX}" \
+run_exp "llava_next_${MODEL_SIZE}_${MODE}_${SEQ_LEN}seq_${MBS}mbs_${GA}ga_tp${TP}_cp${CP}_${PARALLEL_TAG}${TAG_SUFFIX}" \
     "$TP" "$PP" "$CP" "$MBS" "$GA" ${EXTRA_ARGS:-}
