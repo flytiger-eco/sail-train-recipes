@@ -10,7 +10,7 @@ checkpoint on the [`nvidia/PhysicalAI-Autonomous-Vehicles`](https://huggingface.
 adds a set of Zhenwu-tuned runtime optimizations.
 
 > **Upstream sources are never edited in-tree.** Every change ships as a patch under
-> [`../../dockers/patches/`](../../dockers/patches) and is applied with `git apply` at image-build
+> [`../../../../dockers/patches/`](../../../../dockers/patches) and is applied with `git apply` at image-build
 > time. The optimizations themselves are runtime monkey-patches registered through hydra callbacks,
 > so the pinned upstream commits stay byte-for-byte intact.
 
@@ -19,9 +19,9 @@ adds a set of Zhenwu-tuned runtime optimizations.
 | File | Description |
 |------|-------------|
 | `train_alpamayo2_super_full.sh` | Stage-1 VLM SFT launcher (single-node 8 GPU / dual-node 16 GPU), best-perf defaults |
-| [`../../dockers/Dockerfile.Alpamayo2Super`](../../dockers/Dockerfile.Alpamayo2Super) | Image build: clones both repos at pinned commits, applies the two patches, builds the venv |
-| [`../../dockers/patches/alpamayo2_recipes.patch`](../../dockers/patches/alpamayo2_recipes.patch) | 11-file patch to `alpamayo-recipes` (4 modified + 7 new callback modules) |
-| [`../../dockers/patches/alpamayo2_core.patch`](../../dockers/patches/alpamayo2_core.patch) | 1-file patch to `alpamayo2` (`attn_implementation` propagation) |
+| [`../../../../dockers/Dockerfile.Alpamayo2Super`](../../../../dockers/Dockerfile.Alpamayo2Super) | Image build: clones both repos at pinned commits, applies the two patches, builds the venv |
+| [`../../../../dockers/patches/alpamayo2_recipes.patch`](../../../../dockers/patches/alpamayo2_recipes.patch) | 11-file patch to `alpamayo-recipes` (4 modified + 7 new callback modules) |
+| [`../../../../dockers/patches/alpamayo2_core.patch`](../../../../dockers/patches/alpamayo2_core.patch) | 1-file patch to `alpamayo2` (`attn_implementation` propagation) |
 
 ## Performance Results
 
@@ -149,7 +149,7 @@ PY
 ### 5. Launch training
 
 Copy `train_alpamayo2_super_full.sh` into the container (or mount this repo), then run it from
-`best_practice/alpamayo2Super/`:
+`best_practice/alpamayo/alpamayo2/Alpamayo2Super/`:
 
 ```bash
 export MODEL_PATH=/models/Alpamayo2-Super

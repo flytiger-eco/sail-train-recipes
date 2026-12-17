@@ -100,6 +100,9 @@ MBS="${MBS:-1}"                         # per-device train batch size
 GRAD_ACCUM="${GRAD_ACCUM:-16}"          # recipe default (sft_base.yaml gradient_accumulation_steps=16)
 DATALOADER_NUM_WORKERS="${DATALOADER_NUM_WORKERS:-4}"
 PREFETCH_FACTOR="${PREFETCH_FACTOR:-1}"
+if [[ "$DATALOADER_NUM_WORKERS" == 0 ]]; then
+  PREFETCH_FACTOR=null
+fi
 LOGGING_STEPS="${LOGGING_STEPS:-1}"
 REPORT_TO="${REPORT_TO:-none}"
 RESUME_FROM="${RESUME_FROM:-null}"
@@ -345,6 +348,10 @@ if [[ "${DRY_RUN:-0}" == "1" ]]; then
 fi
 
 # ─── Execute ──────────────────────────────────────────────────────────────────
+# The monitor appends across runs. Record rank 0's offset before starting torchrun.
+METRICS="$TRAINER_OUT/metrics_rank0.jsonl"
+START_BYTE=0
+if [[ -f "$METRICS" ]]; then START_BYTE=$(wc -c < "$METRICS"); fi
 SECONDS=0
 set +e
 "${CMD[@]}" 2>&1 | tee "$LOG_PATH"
@@ -354,7 +361,7 @@ WALL_TIME=$SECONDS
 echo "[exit] torchrun rc=$RC wall=${WALL_TIME}s log=$LOG_PATH"
 
 # ─── Performance summary (steady state from the full_monitor metrics) ─────────
-"$PYTHON_BIN" - "$TRAINER_OUT" "$GLOBAL_BATCH" "$WALL_TIME" "$RC" <<'PY' || true
+"$PYTHON_BIN" - "$TRAINER_OUT" "$GLOBAL_BATCH" "$WALL_TIME" "$RC" "$START_BYTE" <<'PY' || true
 import json, statistics, sys
 from pathlib import Path
 
@@ -367,7 +374,10 @@ if not m.exists():
     raise SystemExit(0)
 
 steps, peaks, losses = [], [], []
-for line in m.read_text().splitlines():
+with m.open("rb") as handle:
+    handle.seek(int(sys.argv[5]))
+    records = handle.read().decode("utf-8").splitlines()
+for line in records:
     line = line.strip()
     if not line:
         continue

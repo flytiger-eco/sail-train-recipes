@@ -8,7 +8,7 @@ Use [`master`](https://github.com/flytiger-eco/sail-train-recipes/tree/master) f
 
 | Model | Workload | Accelerators | Start here |
 |---|---|---|---|
-| Alpamayo 2 Super | Stage-1 VLM SFT with ZeRO-3 | 8 or 16 M890 | [Setup and results](best_practice/alpamayo2Super/README.md) |
+| Alpamayo 2 Super | Stage-1 VLM SFT with ZeRO-3 | 8 or 16 M890 | [Setup and results](best_practice/alpamayo/alpamayo2/Alpamayo2Super/README.md) |
 | Cosmos3 | Nano and Super video training | 8 M890 | [Setup](best_practice/cosmos3/README.md#build-the-image) · [Results](best_practice/cosmos3/README.md#measured-results) |
 | FastWAM | Robotics training on LIBERO and RoboTwin | 8 M890 | [Setup](best_practice/fastwam/README.md#build-an-image-optional) · [Results](best_practice/fastwam/README.md#performance) |
 | Qwen3-Omni | 30B-A3B Thinker training | 8 or 16 × 890P, 16 × 810E | [890P](best_practice/qwen3Omni/README.md#890p-quick-start) · [810E](best_practice/qwen3Omni/README.md#810e-quick-start) |
