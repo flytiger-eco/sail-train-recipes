@@ -7,5 +7,6 @@ This directory contains robotics simulation and embodied training recipes. Docke
 | EmbodiedAI.Humanoid-AMP-isaac-sim | Official IsaacLab Humanoid AMP-Walk with PhysX; historical full-budget results, composite effect gate unmet; migrated-version acceptance pending | Zhenwu M890, single card | [Build and train](./EmbodiedAI.Humanoid-AMP-isaac-sim/README.md) |
 | EmbodiedAI.SuperMimic-HybridRobotics | SuperMimic-GenCoord-G1: G1 motion-tracking training | Zhenwu M890, single card | [Build and train](./EmbodiedAI.SuperMimic-HybridRobotics/README.md) |
 | EmbodiedAI.Isaac-Velocity-Rough-G1 | Isaac-Velocity-Rough-G1: G1 rough-terrain velocity-tracking PPO | Zhenwu M890, single card | [Build and train](./EmbodiedAI.Isaac-Velocity-Rough-G1/README.md) |
+| EmbodiedAI.USD-Camera-IsaacLab | Experimental headless dual-camera example using MJWarp and Newton Warp | Zhenwu M890, single card | [Run the camera example](./EmbodiedAI.USD-Camera-IsaacLab/README.md) |
 
 Add future embodied recipes in separate subdirectories. Keep development acceptance workflows and full historical artifacts out of the training payload.
