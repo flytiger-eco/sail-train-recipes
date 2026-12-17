@@ -20,6 +20,9 @@ build_training_args() {
             TRAINING_ARGS+=(--data-path "${DATA_PATH:?set the indexed dataset prefix}"
                             --tokenizer-type HuggingFaceTokenizer --tokenizer-model "${TOKENIZER_MODEL:?set tokenizer}"
                             --moe-aux-loss-coeff 0.001)
+            if [[ -n ${DATA_CACHE_PATH:-} ]]; then
+                TRAINING_ARGS+=(--data-cache-path "$DATA_CACHE_PATH")
+            fi
             ;;
         *) die "BENCH_MODE must be 0 or 1" ;;
     esac

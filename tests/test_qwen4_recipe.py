@@ -91,12 +91,22 @@ class TestQwen4Recipe(unittest.TestCase):
             BENCH_MODE="0", DATA_PATH="/tmp/input shard", TOKENIZER_MODEL="tokenizer"
         )
         self.assertEqual(args[args.index("--data-path") + 1], "/tmp/input shard")
+        self.assertNotIn("--data-cache-path", args)
         self.assertNotIn("--mock-data", args)
         self.assertNotIn("--moe-router-force-load-balancing", args)
         self.assertIn("--mock-data", self.command())
         args = self.command(ENGRAM_LOOKUP="trainable")
         self.assertIn("--no-engram-cpu-offload", args)
         self.assertNotIn("--engram-cpu-offload", args)
+
+    def test_real_dataset_cache_path(self):
+        cache = "/shared/index cache"
+        args = self.command(
+            BENCH_MODE="0", DATA_PATH="/data/train", TOKENIZER_MODEL="/models/tokenizer",
+            DATA_CACHE_PATH=cache,
+        )
+        self.assertEqual(args[args.index("--data-cache-path") + 1], cache)
+        self.assertNotIn("--data-cache-path", self.command(DATA_CACHE_PATH=cache))
 
     def test_invalid_combinations_fail_before_launch(self):
         for options in (
