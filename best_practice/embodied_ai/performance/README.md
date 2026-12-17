@@ -21,7 +21,7 @@ Each row compares one task on one device per system. Rates use M890 divided by b
 
 ## Optimization decisions
 
-- **F — Keep reference motion caching experimental.** With 64 environments, [precomputing the reference bodies](policy.md) improved M890 cycle throughput by 35.7%. The [paired repeats](policy.md#paired-training-repeats) at 1,024 environments measured +20.40% throughput and -0.05% evaluation reward. The [dynamic motion checks](policy.md#dynamic-motion-checks) measured +20.81% throughput on M890, reaching 64.0% of the original baseline. No 300-iteration checkpoint completed a dynamic clip from the start. The default loader is unchanged.
+- **F — Keep reference motion caching experimental.** With 64 environments, [precomputing the reference bodies](policy.md) improved M890 cycle throughput by 35.7%. The [paired repeats](policy.md#paired-training-repeats) at 1,024 environments measured +20.40% throughput and -0.05% evaluation reward. The [dynamic motion checks](policy.md#dynamic-motion-checks) measured +20.81% throughput on M890, reaching 64.0% of the original baseline. All three configurations had zero full completions at 300 iterations. In the [shared checkpoint test](policy.md#comparison-with-baseline-checkpoints), cached M890 differed from baseline by +0.07% in reward and -0.12% in body error. The default loader is unchanged.
 
 - **A, B, E and F — Keep training precision unchanged.** In [twelve matrix tests](compute.md), M890 took less time than baseline on every shape and mode tested. Training includes other costs. Prioritize collection for A, measure the full loop for B, time copies and reductions for E and profile policy replay for F.
 

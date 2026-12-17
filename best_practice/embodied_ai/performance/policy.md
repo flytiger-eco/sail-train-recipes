@@ -43,6 +43,25 @@ The largest increase in mean body error occurred on the held-out turn. Mean body
 
 Across motions, the held-out mean reward changed by -0.07% and mean body error by +0.10% on M890. For context, mean held-out body errors on the original baseline, original M890 and cached M890 were 162.5, 162.1 and 162.3 mm. Cross-system differences include the software and device changes.
 
+### Comparison with baseline checkpoints
+
+**The short-run completion outcome matched baseline.** A new test isolates execution differences by loading the same six baseline checkpoints on both systems. The clips, actor, critic and world model files matched by SHA256. Each system replayed the held-out clips in 64 environments for 128 steps with three evaluation seeds per checkpoint. This required no additional training.
+
+The table compares M890 with caching to a fresh original baseline replay. Each policy drove its own simulation. Percentages use the ratio of means over paired runs. A positive error change indicates less accurate tracking.
+
+| Motion | Reward change | Body error change | Joint error change | Anchor error change |
+| --- | ---: | ---: | ---: | ---: |
+| Walk | +0.28% | -0.33% (-0.63 mm) | -0.18% | -0.48% |
+| Turn | -0.15% | +0.18% (+0.24 mm) | -0.17% | -0.42% |
+| Jump | +0.13% | -0.11% (-0.18 mm) | -0.09% | +0.43% |
+| Mean | +0.07% | -0.12% (-0.19 mm) | -0.15% | -0.18% |
+
+Mean body error was 162.30 mm on baseline and 162.11 mm on cached M890. The turn gap was +0.24 mm with shared weights, compared with +1.31 mm for independently trained cached M890 and baseline policies. Across all motions, the earlier baseline replay itself differed from the new baseline replay by 0.20 mm in mean body error and 0.18% in mean reward. Two repetitions cannot define an equivalence threshold. Individual trajectories diverged, and the largest absolute anchor error change in a paired evaluation was 3.45%.
+
+**Fixed observations.** At steps 0, 16, 64 and 127, save the original M890 policy inputs and actions. Feed the same history and goal tensors to both actors using the same checkpoint. The 72 batches contained 133,632 action values. The original and cached M890 runs matched exactly on these inputs. Against baseline the relative L2 difference was 0.0415% and the maximum absolute action difference was 0.000926. This check isolates the actor. It bypasses observation generation and physics.
+
+In the [paired replay records](motion-replay.csv), `first` is the previous baseline roll-out, `base` the new baseline replay, `direct` the original M890 loader and `cache` the cached M890 loader. Fixed-input errors use original M890 actions as the common reference. Compute relative L2 as the square root of summed squared error divided by summed baseline output energy, with the division inside the square root.
+
 ### First episode from the start
 
 The [evaluation records](motion-evaluations.csv) separate two tests. Short evaluations sample starting frames and allow resets during 128 steps. Each row averages 64 environments at one evaluation seed. Position errors are measured before each action. The last columns report a separate first episode per environment with start sampling and the usual reset perturbations.
