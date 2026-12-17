@@ -241,6 +241,8 @@ Evidence identities:
 
 ### Current Recipe Status
 
+The [single-card comparison](../performance/README.md) leaves AMP pending until a matching baseline run covers the complete training child. A 32-step capacity check covers two AMP updates and 24 optimizer steps. Its timing would exclude most of the required training.
+
 Fresh Docker build, setup, and full-training acceptance of the current delivered files remain outstanding, including the explicitly supplied base image. The historical results and figures do not certify this version. No M890-versus-baseline training-speed comparison is claimed.
 
 Delivered drivers have distinct byte identities after English translation and removal of personal model paths. The runtime probe SHA256 is `9c0f4c5f9520461f399e68ebf90004254ed5202719e392f1bde52f5bbf4bc93a`; its runtime lock and driver manifest are synchronized. Physics/training logic and pinned upstream versions are unchanged. The Warp texture-header cache-revision mechanism remains enabled.

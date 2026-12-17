@@ -2,6 +2,10 @@
 
 This directory contains robotics simulation and embodied training recipes. Dockerfiles, build helpers, patches, and pinned dependencies live under the repository's `dockers/` directory. Usage instructions, setup entry points, and training entry points live here.
 
+[Single-card measurements and optimization decisions](performance/README.md) · [Paired data](performance/pairs.csv)
+
+![Single-card speed relative to baseline](performance/overview.png)
+
 | Recipe | Task | Hardware | Guide |
 | --- | --- | --- | --- |
 | EmbodiedAI.Humanoid-AMP-isaac-sim | Official IsaacLab Humanoid AMP-Walk with PhysX; historical full-budget results, composite effect gate unmet; migrated-version acceptance pending | Zhenwu M890, single card | [Build and train](./EmbodiedAI.Humanoid-AMP-isaac-sim/README.md) |

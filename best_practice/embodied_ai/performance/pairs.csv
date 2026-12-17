@@ -1,0 +1,42 @@
+workload,case,samples_per_run,unit,baseline,M890
+A,Standard,12,steps/s,165194.3,27782.28
+A,Compact,12,steps/s,165194.3,30486.38
+A,Sparse LDL,12,steps/s,165194.3,38390.9
+A,Mesh schedule,12,steps/s,165194.3,44591.11
+C quality,Front,1,s,5.390461,18.56569
+C quality,Left,1,s,5.449765,18.88625
+C quality,Right,1,s,5.566961,19.73977
+C quality,High,1,s,6.308414,23.58565
+C quality,Glass,1,s,5.803299,20.49735
+C render,Variant 0,100,FPS,18.14548,15.66365
+C render,Variant 1,100,FPS,22.88069,19.83892
+C render,Variant 3,100,FPS,24.56364,21.6068
+C render,Variant 5,100,FPS,23.29586,20.40973
+C render,Variant 6,100,FPS,24.07393,20.95012
+C render,RTPT vs V1,100,FPS,66.473,19.83892
+D replay,Step 5,100,ms,0.08927092,1.127917
+D replay,Step 20,100,ms,0.09233236,1.215865
+D replay,Step 50,100,ms,0.1078391,1.170727
+D replay,Step 100,100,ms,0.1072447,1.157607
+D direct,Step 5,100,ms,0.1085715,1.129055
+D graph,Step 5,100,ms,0.05068417,1.072395
+D direct,Step 20,100,ms,0.1113095,1.218591
+D graph,Step 20,100,ms,0.0538822,1.161639
+D direct,Step 50,100,ms,0.1099994,1.173285
+D graph,Step 50,100,ms,0.05275408,1.116507
+D direct,Step 100,100,ms,0.1110836,1.160221
+D graph,Step 100,100,ms,0.05232449,1.102628
+D sensor,Direct,400,ms,0.110241,1.170288
+D sensor,Graph,400,ms,0.05241123,1.113292
+D live,Full step,90,ms,13.91894,6.642298
+E,Seed 1337,2000,steps/s,35496.54,24025.83
+E,Seed 2026,2000,steps/s,35110.93,24226.93
+E phases,Collection,2000,s,1.777047,2.370149
+E phases,Learning,2000,s,1.013661,1.706353
+F training,Throughput,15,steps/s,9354.978,5544.022
+F training,Duration,1,s,178.7667,130
+F training,Collection,15,s,0.4632241,0.5154411
+F training,World model,15,s,0.141662,0.2279707
+F training,Policy,15,s,0.4935542,1.103493
+F cache,Empty,1,s,308.932,531.88
+F cache,Reused,1,s,145.403,120.001

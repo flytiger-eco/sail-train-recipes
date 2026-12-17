@@ -103,6 +103,52 @@ $WORKROOT/ppu_work/customer_scope/supermimic/logs/SuperMimic-GenCoord-G1/<timest
 
 `SAVE_INTERVAL` defaults to `max(1, MAX_ITERS - 1)`. Set `GPU` to a single nonnegative index. Set a positive environment count and save interval. Use a positive iteration count or the default baseline budget of five thousand sampling iterations. The pinned official training entry point controls checkpoint saving; this wrapper does not delete checkpoints or old logs.
 
+### Compilation cache experiment
+
+![Historical learning phases and separate short process times](../performance/supermimic.png)
+
+The left panel uses the historical 1,024-environment runs described below. The right panel measures a separate standing-motion test with 64 environments, 801 iterations and save interval 800. Each side ran once with empty compilation caches and once with the same caches reused in a new isolated container.
+
+| System | Process, empty → reused | Logged phases, empty → reused |
+| --- | ---: | ---: |
+| baseline | 308.93 → 145.40 s | 33.81 → 34.69 s |
+| M890 | 531.88 → 120.00 s | 477.67 → 101.12 s |
+
+M890 process time fell **77.4%**. The first combined world-model and policy learning window went from 361.47 to 10.70 s. Policy learning still took 53.31 s in the fourth window. The process timer starts inside Docker just before Python and stops at container exit. The logged column sums collection and both learning times. Imports and filesystem delays were substantial on baseline. Use the longer historical runs for throughput comparisons.
+
+To try this on M890, create a private host directory outside `WORKROOT` with `mkdir -p "$CACHE/warp" "$CACHE/rtc"` after setting `CACHE` to a fresh absolute path. Add these arguments to the container creation command before the image name.
+
+```bash
+-v "$CACHE/warp:/reuse/warp" -e WARP_CACHE_PATH=/reuse/warp \
+-v "$CACHE/rtc:/usr/local/PPU_SDK/rtccache" \
+```
+
+Use the learning check in section 4 with `SAVE_INTERVAL=800`. Repeat it with a unique run name and the same prepared workspace and cache directories in a new container. Keep the device, driver, SDK, image, packages, task and inputs fixed. Use fresh directories after a change. The reference used Warp and driver cache paths. No training source, simulation settings or precision flags changed between trials.
+
+Each of the four trials collected 51,264 transitions with five positive learning windows. Dynamics, actor and critic weights changed. All checkpoints reloaded strictly and ran 32 steps with finite actions and rewards. The [trial records](../performance/cache.csv) include solver and line-search limits, which occurred in every trial. Local checkpoint checks passed with W&B offline. Remote artifact logging was unavailable.
+
+Both systems used the same training entry and motion file, Warp 1.17.0 and different Torch builds (baseline 2.13, M890 2.10). The four training runs above used the default unset environment seed. Cache order, host load and stochastic variation can affect results. A single pair per system cannot demonstrate training equivalence or convergence.
+
+Set `SUPERMIMIC_ENV_SEED=42` on the training command in section 4 to pass `--env.seed 42` to the upstream entry point. Omitting the variable preserves the original command. A fixed seed does not guarantee deterministic simulation.
+
+#### Matching the training seed on M890
+
+The unset-seed runs started with different weights. In the first three-seed evaluation the mean step reward fell from 0.04786 to 0.04210. That comparison alone cannot isolate the cache effect.
+
+With environment seed 42, all 102 tensors in the initial actor, critic and world model checkpoints matched exactly. Process time fell from **531.73 to 116.23 s** (78.1%). Both runs completed the same 51,264 transitions and five learning windows. Only 30 of the 102 final tensors were identical.
+
+For each [evaluation](../performance/rollouts.csv), reload the final checkpoint, reset 64 environments with seeds 42, 1337 and 2026 in sequence, and run 128 steps per seed. Check all initial full-state observations, actions, rewards and subsequent states. Initial observations matched across trials. Each trial below covers 24,576 transitions. A repeated evaluation of one checkpoint measures replay variation only.
+
+| Training cache | Mean step reward | Episode endings |
+| --- | ---: | ---: |
+| Empty | 0.043436 | 511 |
+| Reused | 0.044097 | 500 |
+| Reused, same checkpoint replayed | 0.044160 | 508 |
+
+The seed-matched comparison showed no drop in mean reward over these short rollouts. Individual episodes and weights diverged. Keep the cache optional until repeated training seeds and longer standing evaluations confirm the result.
+
+[Paired data and timing definitions](../performance/README.md)
+
 ## 5. Training Results and baseline Comparison
 
 The following are two independent historical experiments: M890 training with 4096 environments × the baseline iteration budget, and a three-seed M890 / baseline comparison with 1024 environments × 300 iterations. Their scales and statistical windows differ and must not be combined. Neither is a new measurement of this recipe's Torch 2.10.0 image.

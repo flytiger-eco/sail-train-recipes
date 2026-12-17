@@ -214,6 +214,16 @@ MPLCONFIGDIR="$PLOT_ROOT/matplotlib" python3 -B \
   "best_practice/embodied_ai/$NAME/reports/plot_training_results.py" --output-dir "$PLOT_ROOT"
 ```
 
+### Single-card comparison
+
+![Logged rates and phase times for matched continuation runs](../performance/wbc.png)
+
+The historical v3 comparison covers every iteration from 41551 through 43550 for seeds 1337 and 2026 on each system. Each update collected 4,096 × 24 environment steps. Averaging logged rates equally across updates and seeds gives **24,126 steps/s on M890 and 35,304 on baseline**. The phase chart averages the logged collection and learning times separately. It excludes process startup.
+
+Learning accounts for 0.693 s of the mean per-update gap and collection accounts for 0.593 s. The frozen cross-card quality decision remains **FAIL**. For example, the final 100 updates for seed 2026 averaged reward 11.9795 on baseline and 14.7063 on M890, with timeout fractions 0.5576 and 0.6446. Retain the original acceptance gates when profiling either phase.
+
+[Paired data and timing definitions](../performance/README.md)
+
 ## Release Blockers and Acceptance Scope
 
 The [source lock](../../../dockers/embodied_ai/EmbodiedAI.GEAR-SONIC-NVlabs/source-lock.json) retains `release_ready=false`. The pending checks below are release-acceptance requirements, not omissions to be bypassed. Preflight verifies actual build receipts and hashes; without a valid receipt it returns 78 before Docker/device/training activity. A successful receipt allows a candidate runtime attempt but does not change release acceptance.

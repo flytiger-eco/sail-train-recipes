@@ -87,6 +87,22 @@ python compare.py /data/reference-rgbd/f1.npz /data/performance/n1/frame3.npz
 python compare.py /data/reference-rgb.png /data/quality/card0/hybrid.png
 ```
 
+## Single-card comparison
+
+![Software frame rates and quality phase durations](../performance/splats.png)
+
+**Native RTPT and software.** At 768 × 512, the native baseline delivered 66.47 FPS and M890 software variant 1 delivered 19.84 FPS (29.8%). The first row uses 100 timed frames on each side. Native capture skips one startup frame, then times rendering and host readback of RGB, depth and camera-space position. The software path also produces alpha and risk. Both exclude saving frames.
+
+Against the first native RGB-D frame, the first M890 variant 1 frame scored SSIM 0.8976 and mean FLIP 0.2120. Depth validity differed at 131 pixels. The 95th-percentile XYZ error was 1.69 mm across 210,065 valid pairs, with 2,152 pairs above 10 mm and 114 above 1 m. The renderers use different sampling and lighting. Treat the ratio as a comparison of complete implementations with different output quality.
+
+**Same software.** With `GPUS=0 FRAMES=100 MODES=0,1,3,5,6 python3 -B launch.py performance`, compare variant 1 with variant 0 first. On M890 the rate rose from **15.66 to 19.84 FPS**. The baseline went from 18.15 to 22.88 FPS. The paired tests used Newton 1.6.1 and Warp 1.17.0 on both systems. The host alternated variant order, warmed each variant three times and timed completed shared-buffer output. FPS is the reciprocal of mean frame time.
+
+On each device, variant 1 matched its own variant 0 across eight sampling phases for RGB, depth, XYZ, alpha and risk. For the first saved variant 1 frame across systems, SSIM was 0.999999, mean FLIP was 0.0000054, validity mismatches were zero and the XYZ error at the 95th percentile was 0.00099 mm over 210,105 valid pairs. Variant 3 changed 1,504 M890 RGB channel values by one level across eight phases. The default selection is unchanged.
+
+The right panel sums the Cycles CUDA bridge at 512 samples and the Warp primary pass for each archived view. These timings include CPU denoising and PNG output. They exclude container startup and full asset import. Software-to-software SSIM ranged from 0.99914 to 0.99974. Against native RTPT, quality-path SSIM ranged from 0.9371 to 0.9595, with the lowest score on glass. These [five views](reports/quality.csv) do not establish performance-path quality on arbitrary scenes. The archived native figure below comes from an independent 800-frame run.
+
+[Paired data and timing definitions](../performance/README.md)
+
 ## Archived validation and limits
 
 | Experiment | Observed result |

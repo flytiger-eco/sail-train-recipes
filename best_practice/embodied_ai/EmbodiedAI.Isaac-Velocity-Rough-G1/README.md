@@ -128,6 +128,8 @@ python3 "$RECIPE/reports/compare_short_runs.py" \
 
 #### Single-card check
 
+The [cross-task performance log](../performance/README.md) separates the short training rates from the SDK cache experiment. Reusing compiled kernels mainly reduced startup time.
+
 ![Short single-card training runs](reports/single-card-throughput.png)
 
 The [per-update timing data](reports/short-check.csv) cover zero-based updates 3 through 14, inclusive. The comparison excludes startup, the first three updates, and the last update used for synchronized diagnostics in the first two runs. Throughput equals 98,304 environment steps per update divided by mean collection plus learning time. The short runs used the same physical M890 in separate containers with the SDK-based environment, seed 42, and 4096 worlds.
