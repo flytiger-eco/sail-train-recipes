@@ -47,7 +47,7 @@ The five `tune_*.sh` launchers use BF16, dynamic CP, ZeRO-2 (`optim_grads`), log
 | `tune_4b.sh` | 1 × 8 | 1 / 8 / 1 | 768 | 12,288 | Balance ranks within each logical microbatch, supervised projection |
 | `tune_9b.sh` | 1 × 8 | 1 / 8 / 1 | 768 | 10,240 | Native planner, supervised projection |
 | `tune_27b.sh` | 2 × 8 | 2 / 8 / 1 | 768 | 8,192 | 24-layer block recompute, FP32 gradient reduction, TE vocabulary-parallel cross-entropy |
-| `tune_35b_a3b.sh` | 2 × 8 | 1 / 16 / 16 | 1,536 | 10,240 | All-to-all, balanced logical microbatches, supervised projection, no activation recompute |
+| `tune_35b_a3b.sh` | 2 × 8 | 1 / 16 / 4 | 1,536 | 10,240 | All-to-all, supervised projection, no activation recompute. Set `EP=16` to use 16 expert ranks. |
 
 From `best_practice/qwen3.5/sft` in the TE 2.21.0 container, run `bash tune_4b.sh` for a single-node example. For a two-node run, start `MASTER_ADDR=<rank-0-IP> RANK=0 bash tune_27b.sh` on the first node and the same command with `RANK=1` on the second. Set `DYNAMIC_CP=0` on every node to use ordinary in-batch packing with the same sampler and per-token loss. Set `PRINT_COMMAND_ONLY=1` to inspect the launch command. Core and Bridge come from the active container environment.
 

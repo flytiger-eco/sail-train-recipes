@@ -86,17 +86,7 @@ SCRIPT="${SCRIPT_DIR_LOCAL}/train_qwen35_varlen.py"
 TORCHRUN="python -m torch.distributed.run"
 
 MOE_DISPATCHER_TYPE="${MOE_DISPATCHER_TYPE:-alltoall}"
-# Keep expert exchange on one node for the two validated long-context ZeRO-2 runs.
-# EP4 needs more weight memory than EP16, so keep other workloads on the old default.
-if [[ "$NNODES:$NPROC:$TP:$PP:$CP" == 2:8:1:1:1 &&
-      "$RECOMPUTE_MODE:${MOE_FORCE_LB:-0}:$PAD_TO_MAX_LENGTH" == none:0:0 &&
-      "$ENABLE_FSDP:$FSDP_SHARDING_STRATEGY:$MOE_DISPATCHER_TYPE" == 1:optim_grads:alltoall &&
-      "$MBS:$GA:$DYNAMIC_CP:${MIN_DYNAMIC_CP:-1}:$MAX_SEQLEN_PER_RANK" == 12:2:1:1:8192 &&
-      ( "$SEQ_LEN" == 16384 || "$SEQ_LEN" == 32768 ) ]]; then
-    EP="${EP:-4}"
-else
-    EP="${EP:-16}"
-fi
+EP="${EP:-4}"
 MOE_FORCE_LB="${MOE_FORCE_LB:-0}"
 CONV_MODE="${CONV_MODE:-pip}"
 
