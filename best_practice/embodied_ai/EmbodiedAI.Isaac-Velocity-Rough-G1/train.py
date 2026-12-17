@@ -96,6 +96,48 @@ def start_kit(args):
     return app
 
 
+def monitor_buffers(pm, rep):
+    """Track the high-water marks inside the same graph as each solver substep."""
+    import warp as wp
+    from mujoco_warp._src.types import OverflowType
+
+    @wp.kernel
+    def sample(nefc: wp.array(dtype=int), contacts: wp.array(dtype=int),
+               overflow: wp.array(dtype=int), peaks: wp.array(dtype=int)):
+        i = wp.tid()
+        if i == 0:
+            peaks[0] += 1
+            peaks[1] = wp.max(peaks[1], contacts[0])
+        wp.atomic_max(peaks, 2, nefc[i])
+        if overflow[i] != 0:
+            wp.atomic_or(peaks, 3, overflow[i])
+
+    solver = pm._solver
+    data = solver.mjw_data
+    contacts = pm.get_contacts()
+    peaks = wp.zeros(4, dtype=int, device=data.nefc.device)
+    original = solver.step
+    mask = int(OverflowType.NEFC | OverflowType.NJMAX_NNZ | OverflowType.BROADPHASE | OverflowType.NARROWPHASE)
+    limit = min(data.naconmax, contacts.rigid_contact_max)
+
+    def monitored_step(*args, **kwargs):
+        result = original(*args, **kwargs)
+        wp.launch(sample, dim=data.nworld, device=data.nefc.device,
+                  inputs=[data.nefc, contacts.rigid_contact_count, data.overflow, peaks])
+        return result
+
+    solver.step = monitored_step
+
+    def check(expected):
+        count, contact_peak, row_peak, flags = map(int, peaks.numpy())
+        rep["buffer_usage"] = dict(substeps=count, max_contacts=contact_peak, contact_capacity=limit,
+                                   max_rows=row_peak, row_capacity=data.njmax, overflow_flags=flags)
+        if count != expected or contact_peak >= limit or row_peak >= data.njmax or flags & mask:
+            raise RuntimeError(f"Buffer validation failed. Retry with standard buffers. {rep['buffer_usage']}")
+
+    return check
+
+
 def child(args):
     rep = {"training_pass": False, "phase": "bootstrap", "gpu": args.gpu,
            "num_envs": args.num_envs, "seed": args.seed, "pid": os.getpid()}
@@ -120,6 +162,11 @@ def child(args):
         cfg.sim.create_stage_in_memory = True
         cfg.scene.num_envs = args.num_envs
         cfg.seed = args.seed
+        rep["compact_buffers"] = args.compact_buffers
+        if args.compact_buffers:
+            # Bound scratch space only. Keep the solver algorithm and tolerances unchanged.
+            cfg.sim.physics.solver_cfg.njmax = 300
+            cfg.sim.physics.solver_cfg.nconmax = 32
         if args.robot_usd:
             cfg.scene.robot.spawn.usd_path = str(args.robot_usd)
         rep["robot_asset"] = cfg.scene.robot.spawn.usd_path
@@ -128,8 +175,31 @@ def child(args):
         rep["cuda_graph"] = bool(cfg.sim.physics.use_cuda_graph)
         save_json(args.out / "environment.json", cfg.to_dict())
         save_json(args.out / "child.json", rep)
-        env = ManagerBasedRLEnv(cfg=cfg)
+        # MJWarp chooses the factor layout when allocating its model and data.
+        # Keep the override local to construction in the isolated training child.
+        rep["sparse_inertia"] = args.sparse_inertia
+        if args.sparse_inertia:
+            if importlib.metadata.version("mujoco-warp") != "3.12.0":
+                raise RuntimeError("Sparse inertia requires the pinned MJWarp version")
+            from mujoco_warp._src import types as mjw_types
+
+            previous_limit = mjw_types.M_BLOCK_DENSE_MAX
+            try:
+                mjw_types.M_BLOCK_DENSE_MAX = 32
+                env = ManagerBasedRLEnv(cfg=cfg)
+            finally:
+                mjw_types.M_BLOCK_DENSE_MAX = previous_limit
+        else:
+            env = ManagerBasedRLEnv(cfg=cfg)
         pm = env.sim.physics_manager
+        if args.sparse_inertia:
+            model, data = pm._solver.mjw_model, pm._solver.mjw_data
+            rep["inertia_layout"] = dict(dofs=int(model.nv), entries=int(model.nC),
+                                         dense_entries=int(model.qLD_block_total),
+                                         levels=len(model.qLD_updates))
+            if (model.nv != 43 or model.qLD_block_total or model.M_tiles
+                    or not model.qLD_updates or data.qLD.shape[1] != model.nC):
+                raise RuntimeError(f"Unexpected G1 sparse inertia layout: {rep['inertia_layout']}")
         rep.update(model_device=str(pm.backend.model.device),
                    world_count=int(pm.backend.model.world_count),
                    solver=type(pm._solver).__module__ + "." + type(pm._solver).__name__,
@@ -139,6 +209,26 @@ def child(args):
                 or rep["model_device"] != "cuda:0" or rep["world_count"] != args.num_envs
                 or getattr(pm._solver, "use_mujoco_cpu", False)):
             raise RuntimeError("Expected Newton/MJWarp GPU physics and the requested world count")
+        rep["mesh_query"] = args.mesh_query
+        if args.mesh_query:
+            if rep["newton"] != "1.6.1":
+                raise RuntimeError("Mesh scheduling requires Newton 1.6.1")
+            from newton._src.geometry.narrow_phase import ENABLE_TILE_BVH_QUERY
+
+            narrow = pm._collision_pipeline.narrow_phase
+            current = (narrow.tile_size_mesh_convex, narrow.num_tile_blocks, narrow.mesh_triangle_block_dim)
+            if not ENABLE_TILE_BVH_QUERY or not narrow.reduce_contacts or current != (256, 256, 32):
+                raise RuntimeError(f"Unexpected G1 mesh query configuration: {current}")
+            # Retain the tiled BVH traversal, triangle tests and contact reducer.
+            # Change only the launch dimensions on this environment's pipeline.
+            narrow.tile_size_mesh_convex = 32
+            narrow.num_tile_blocks = 4096
+            narrow.mesh_triangle_block_dim = 128
+            pm._invalidate_graph()
+            rep["mesh_schedule"] = dict(tile_size=narrow.tile_size_mesh_convex,
+                                        tile_blocks=narrow.num_tile_blocks,
+                                        contact_block=narrow.mesh_triangle_block_dim)
+        check_buffers = monitor_buffers(pm, rep) if args.compact_buffers else None
         version = check_rsl_rl_version()
         agent_cfg = resolve_presets(G1RoughPPORunnerCfg())
         agent_cfg.device = "cuda:0"
@@ -168,6 +258,9 @@ def child(args):
         updates = []
         with (args.out / "progress.jsonl").open("w") as stream:
             def log_iteration(**kw):
+                if check_buffers:
+                    expected = (len(updates) + 1) * agent_cfg.num_steps_per_env
+                    check_buffers(expected * cfg.decimation * cfg.sim.physics.num_substeps)
                 rewards = list(runner.logger.rewbuffer)
                 row = {"iteration": int(kw["it"]), "collection_s": float(kw["collect_time"]),
                        "learning_s": float(kw["learn_time"]), "learning_rate": float(kw["learning_rate"]),
@@ -250,6 +343,12 @@ def parent(args):
     cmd = [sys.executable, str(Path(__file__).resolve()), "--child", "--root", str(args.root),
            "--out", str(args.out), "--checkpoints", str(args.checkpoints), "--gpu", str(args.gpu),
            "--num-envs", str(args.num_envs), "--iters", str(args.iters), "--seed", str(args.seed)]
+    if args.mesh_query:
+        cmd.append("--mesh-query")
+    if args.sparse_inertia:
+        cmd.append("--sparse-inertia")
+    if args.compact_buffers:
+        cmd.append("--compact-buffers")
     for flag, value in (("--resume", args.resume), ("--robot-usd", args.robot_usd)):
         if value:
             cmd += [flag, str(value)]
@@ -289,7 +388,13 @@ def main():
     parser.add_argument("--checkpoints", type=Path, required=True)
     parser.add_argument("--gpu", type=int, default=6)
     parser.add_argument("--num-envs", type=int, default=4096)
-    parser.add_argument("--iters", type=int, default=5000, help="Use -1 for the official 5000 iterations")
+    parser.add_argument("--iters", type=int, default=16, help="Use -1 for the full baseline budget")
+    parser.add_argument("--mesh-query", action="store_true",
+                        help="Tune Newton mesh query and contact launch sizes for G1 on M890")
+    parser.add_argument("--sparse-inertia", action="store_true",
+                        help="Use the built-in sparse LDL inertia solve for the pinned G1 model")
+    parser.add_argument("--compact-buffers", action="store_true",
+                        help="Use smaller monitored solver buffers for the single-card benchmark")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--timeout", type=float, default=3600)
     parser.add_argument("--resume", type=Path)

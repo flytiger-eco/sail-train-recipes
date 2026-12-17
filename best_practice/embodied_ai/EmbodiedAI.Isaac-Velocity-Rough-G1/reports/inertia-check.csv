@@ -1,0 +1,9 @@
+step,system,method,median_ms,relative_solution_error_median,relative_solution_error_p99,relative_solution_error_max,relative_residual_max,relative_difference_vs_dense_max,max_absolute_difference_vs_dense
+2,inertia,dense,2.49204,4.46523e-07,1.17626e-06,2.15508e-06,1.38084e-06,0,0
+2,inertia,sparse,0.733635,3.12894e-07,9.73335e-07,1.48832e-06,1.02001e-06,2.47399e-06,0.00268555
+2,implicit,dense,2.49213,4.11741e-07,1.09014e-06,1.70652e-06,2.04097e-06,0,0
+2,implicit,sparse,0.737819,3.19537e-07,8.97419e-07,1.39167e-06,2.67537e-06,2.24275e-06,0.00341797
+20,inertia,dense,2.49069,2.96577e-07,9.04246e-07,1.3377e-06,1.09488e-06,0,0
+20,inertia,sparse,0.738544,1.7204e-07,7.01878e-07,1.6932e-06,1.38496e-06,2.10852e-06,0.0175781
+20,implicit,dense,2.49108,3.3952e-07,9.36185e-07,1.59586e-06,1.52136e-06,0,0
+20,implicit,sparse,0.738549,2.52652e-07,8.05373e-07,1.17845e-06,1.86188e-06,2.07811e-06,0.00341797

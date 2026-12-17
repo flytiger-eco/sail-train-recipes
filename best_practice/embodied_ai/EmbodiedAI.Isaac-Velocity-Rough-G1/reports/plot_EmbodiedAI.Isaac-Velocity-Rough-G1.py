@@ -1,6 +1,7 @@
 """Recompute statistics and plot archived G1 results offline; no Docker or training."""
 import argparse
 from itertools import combinations
+import gzip
 import json
 from pathlib import Path
 
@@ -10,10 +11,10 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 NAME = "EmbodiedAI.Isaac-Velocity-Rough-G1"
-SIDES = ("M890", "RTX5090")
-COLORS = {"M890": "#1764ab", "RTX5090": "#e37b20"}
+SIDES = ("M890", "baseline")
+COLORS = {"M890": "#1764ab", "baseline": "#e37b20"}
 FILENAMES = [f"{NAME}.{suffix}.png" for suffix in
-             ("training-curves", "rtx5090-comparison", "rtx5090-performance")]
+             ("training-curves", "baseline-comparison", "baseline-performance")]
 
 
 def values(run, key, length):
@@ -55,8 +56,8 @@ def summarize(data):
             raise ValueError(f"Reward differs from frozen judgment: {side}")
         if not np.isclose(stats[side]["mean4_wall_s"], reference["mean4_wall_s"][side], atol=1e-3, rtol=0):
             raise ValueError(f"Wall time differs from frozen judgment: {side}")
-    overlap = (np.maximum(rewards["M890"].min(axis=0), rewards["RTX5090"].min(axis=0))
-               <= np.minimum(rewards["M890"].max(axis=0), rewards["RTX5090"].max(axis=0)))
+    overlap = (np.maximum(rewards["M890"].min(axis=0), rewards["baseline"].min(axis=0))
+               <= np.minimum(rewards["M890"].max(axis=0), rewards["baseline"].max(axis=0)))
     if int(overlap.sum()) != 293 or int(overlap[200:].sum()) != 99:
         raise ValueError("Four-run reward envelopes differ from the archived judgment")
     final_means = np.concatenate([rewards[s][:, 200:].mean(axis=1) for s in SIDES])
@@ -95,15 +96,15 @@ def summarize(data):
             if not np.allclose(64 * 500 / walls, rates, rtol=1e-12, atol=1e-8):
                 raise ValueError("Simulation rate does not match measured wall time")
             medians[side].append(float(np.median(rates)))
-    ratios = np.array(medians["RTX5090"]) / medians["M890"]
-    if not np.isclose(np.median(ratios), sim["rtx5090_over_m890_median_ratio"], rtol=0, atol=1e-10):
+    ratios = np.array(medians["baseline"]) / medians["M890"]
+    if not np.isclose(np.median(ratios), sim["baseline_over_m890_median_ratio"], rtol=0, atol=1e-10):
         raise ValueError("Simulation ratio differs from verified archive")
     return {"training_windows": training_stats, "ppo_final100_mean3": stats,
-            "ppo_wall_m890_over_rtx5090": stats["M890"]["mean4_wall_s"] / stats["RTX5090"]["mean4_wall_s"],
+            "ppo_wall_m890_over_baseline": stats["M890"]["mean4_wall_s"] / stats["baseline"]["mean4_wall_s"],
             "reward_envelope_overlap": [int(overlap.sum()), int(overlap[200:].sum())],
             "permutation_p_value": p_value, "v2_gate_pass": int(gate_pass),
             "v2_diagnostic_pass": int(diagnostic_pass),
-            "simulation_medians": medians, "simulation_rtx5090_over_m890": float(np.median(ratios))}
+            "simulation_medians": medians, "simulation_baseline_over_m890": float(np.median(ratios))}
 
 
 def style(ax, ylabel, window, xlabel="PPO update"):
@@ -154,19 +155,21 @@ def plot_comparison(data, output):
             style(ax, label, (200, 299))
             if row == 0:
                 ax.legend(fontsize=8)
-    fig.suptitle("Historical M890 / RTX 5090 PPO comparison: 4096 environments x 300 updates\nRaw records; final-100 window shaded; rerun excluded from three-seed means")
+    fig.suptitle("Historical M890 / baseline PPO comparison: 4096 environments x 300 updates\nRaw records; final-100 window shaded; rerun excluded from three-seed means")
     fig.savefig(output, dpi=150)
     plt.close(fig)
 
 
 def plot_performance(data, output):
     fig, axes = plt.subplots(2, 2, figsize=(12, 8), layout="constrained")
-    panels = [("Perf/total_fps", "Logged environment steps/s"),
+    panels = [("Perf/total_fps", "Logged environment steps/s (thousands)"),
               ("Perf/collection_time", "Collection time (s/update)"),
               ("Perf/learning_time", "Learning time (s/update)")]
     for ax, (key, label) in zip(axes.flat, panels):
         for side in SIDES:
             arrays = [values(r, key, 300) for r in data["cross_card"]["runs"][side] if not r["rerun"]]
+            if key == "Perf/total_fps":
+                arrays = [array / 1000 for array in arrays]
             for array in arrays:
                 ax.plot(range(300), array, color=COLORS[side], alpha=0.3, lw=0.7)
             ax.plot(range(300), np.mean(arrays, axis=0), color=COLORS[side], lw=1.6, label=f"{side} mean3")
@@ -175,11 +178,11 @@ def plot_performance(data, output):
     ax = axes[1, 1]
     for side in SIDES:
         for run in data["simulation"]["runs"][side]:
-            ax.plot(range(6), [s["env_steps_per_s"] for s in run["segments"]],
+            ax.plot(range(6), [s["env_steps_per_s"] / 1000 for s in run["segments"]],
                     color=COLORS[side], marker="o", lw=1, alpha=0.7, label=f"{side} seed {run['seed']}")
     ax.set_title("Independent V3 simulation protocol: 64 envs")
     ax.set_xlabel("Measured 500-step segment index")
-    ax.set_ylabel("Simulation environment steps/s")
+    ax.set_ylabel("Simulation environment steps/s (thousands)")
     ax.grid(alpha=0.25)
     ax.legend(fontsize=7, ncol=2)
     fig.suptitle("Historical performance: PPO logs (three main seeds) and independent simulation segments\nDifferent timing scopes and software stacks; no temporal smoothing")
@@ -189,10 +192,12 @@ def plot_performance(data, output):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--data", type=Path, default=Path(__file__).with_name(f"{NAME}.training-results.json"))
+    parser.add_argument("--data", type=Path, default=Path(__file__).with_name(f"{NAME}.training-results.json.gz"))
     parser.add_argument("--output-dir", type=Path, required=True)
     args = parser.parse_args()
-    data = json.loads(args.data.read_text())
+    read = gzip.open if args.data.suffix == ".gz" else open
+    with read(args.data, "rt", encoding="utf-8") as stream:
+        data = json.load(stream)
     stats = summarize(data)
     paths = [args.output_dir / name for name in FILENAMES]
     if any(path.exists() for path in paths):
