@@ -2,9 +2,41 @@
 
 [Recipe](../EmbodiedAI.SuperMimic-HybridRobotics/README.md) · [Timing records](policy-runs.csv) · [Graph stages](pairs.csv) · [Larger run](policy-scale.csv) · [Checkpoint checks](policy-rollouts.csv)
 
-**Keep the original loader as the default.** Precomputing the fixed motion improved M890 throughput by 35.7% with 64 environments. The independently trained cache checkpoint earned 1.68% less mean reward in short evaluations. One training seed cannot establish the cause or rule out a regression.
+**Keep the original loader as the default.** Precomputing the fixed motion improved M890 throughput by 35.7% with 64 environments. The independently trained cache checkpoint earned 1.68% less mean reward in short evaluations. The [paired follow-up](#paired-training-repeats) checks training variability at 1,024 environments.
 
 ![Policy replay stages and direct versus cached reference motion on two systems](policy.png)
+
+## Paired training repeats
+
+**The earlier 3.70% reward drop did not repeat consistently.** Across [twelve M890 runs](policy-paired.csv), mean reward changed from 0.047660 to 0.047634 (-0.05%). Throughput changed from 5,583 to 6,722 steps/s (+20.40%). This follow-up uses a fresh set of runs and excludes the earlier pilot.
+
+![Individual M890 training repeats for reward and throughput](policy-paired.png)
+
+| Training seed | Original reward | Cached reward | Change | Original repeat gap | Cached repeat gap | Steps/s change |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 42 | 0.049706 | 0.049979 | +0.55% | 1.24% | 0.56% | +20.14% |
+| 1337 | 0.048364 | 0.048674 | +0.64% | 0.88% | 1.07% | +20.47% |
+| 2026 | 0.044908 | 0.044248 | -1.47% | 3.75% | 1.14% | +20.61% |
+
+Each row averages two runs per loader. A repeat gap is the absolute difference between two rewards divided by their mean. Changes use the original mean as denominator. The three training seeds receive equal weight. The 36 evaluations share twelve checkpoints and should not be counted as 36 independent training runs.
+
+The largest original repeat gap was 3.75% at seed 2026. The pilot used seed 42, whose original repeat gap was 1.24%. That comparison cannot explain the whole pilot difference.
+
+Body position error increased for all three training seeds. Mean body position error changed by +0.56% and joint position error by -0.68%. The mean count of done events per checkpoint across three evaluations changed from 449.0 to 454.8. A done event may reflect a timeout or another termination condition. These results cover a single standing clip. Three training seeds cannot establish quality equivalence across motions.
+
+### Repeat protocol
+
+- Hold one physical card fixed per seed. Run two pairs in opposite order in separate single-card containers. Use the reference cache setup below with 1,024 environments, 300 iterations, save interval 299 and the listed training seed. Use the same prepared compilation cache and check all three initial checkpoint hashes within each seed. The original and cache loaders share a motion file and training entry point.
+- Exclude one seed 42 cache run after observing another process on its device. Replace it on the same card after the final original run. The order column records the resulting gap. Different seed groups ran concurrently, so compare loaders within each group.
+- Average the last 15 logged intervals for throughput and training metrics. Reload every checkpoint with the original loader and evaluate seeds 42, 1337 and 2026 over 128 steps in 64 environments. Initial state hashes matched across all runs for each evaluation seed. All retained runs produced finite rollouts with changed dynamics, actor and critic weights. Solver and line-search warnings persisted.
+
+### Locating numerical variation
+
+1. **Policy update.** Restore one original checkpoint, start fresh optimizers and sample fixed batches of 4,096 starting states. Compare an eager policy update over 32 imagined steps after reseeding. Rotate the first batch across three fresh processes and start one process with the cache. The first call differed from both its own repeat and the alternate loader in each process. Across eight subsequent batch comparisons, all 242 recorded tensors per comparison matched exactly, including actions, rewards, states, termination probabilities, logged metrics, available gradients and updated parameters. The eight corresponding same-loader comparisons also matched. This isolates one learner update outside graph replay.
+2. **Action replay.** Feed exactly the same 128 recorded actions per environment to the original loader again and to the cached loader. Initial observations, motion times, simulation context, positions and velocities matched. In all three evaluation seeds the original replay already differed in state after step one. [Recorded differences](policy-replay-checks.csv) use one-based step numbers and blank entries when no difference occurred.
+3. **Reset propagation.** Compare 23 simulator and model fields around the reset call to `sim.forward()` in fresh processes. Before the call only the constraint force array differed. In a separate diagnostic, zero this array just before the call. All 23 sampled fields then matched on entry. Generalized acceleration and constraint force still differed on return, even between two original runs. The reset columns give maximum absolute differences, including the cleared-array diagnostic. No training run cleared this array.
+
+The original simulation shows numerical variation independently of motion caching. These probes do not identify a specific kernel or determine how much of the final reward difference came from simulation. Keep the overlay experimental.
 
 ## Timing comparison
 
@@ -37,7 +69,7 @@ Two additional M890 runs used 1,024 environments for 300 iterations with seed 42
 | Body position error | 0.33915 | 0.34219 |
 | Joint position error | 1.9704 | 1.9634 |
 
-Throughput rose 21.6%. Body position error rose 0.90% and joint position error fell 0.36%. These are training metrics from separate runs. With both checkpoints evaluated through the original loader, mean reward fell from 0.050562 to 0.048691 (−3.70%) and terminations increased from 447 to 461. The cache-trained checkpoint evaluated through the cached loader scored 0.048527 with 469 terminations. Leave the cache opt-in pending paired training repeats and additional motions. This larger test covers M890 only.
+Throughput rose 21.6%. Body position error rose 0.90% and joint position error fell 0.36%. These are training metrics from separate runs. With both checkpoints evaluated through the original loader, mean reward fell from 0.050562 to 0.048691 (−3.70%) and terminations increased from 447 to 461. The cache-trained checkpoint evaluated through the cached loader scored 0.048527 with 469 terminations. See the paired repeats above for the follow-up. This larger test covers M890 only.
 
 ### Where the original policy spends time
 

@@ -120,6 +120,46 @@ def wbc_cache():
     save(fig, "wbc-cache")
 
 
+def paired_policy():
+    with (ROOT / "policy-paired.csv").open(encoding="utf-8") as src:
+        rows = list(csv.DictReader(src))
+    seeds = ["42", "1337", "2026"]
+    fig = plt.figure(figsize=(11, 4.55), facecolor="white")
+    fig.text(.04, .905, "F   Paired training repeats on M890", size=18, weight="bold", color=INK)
+    fig.text(.04, .835, "1,024 environments   /   300 iterations   /   two independent trainings per setting and seed",
+             size=10.5, color=MUTED)
+    fig.text(.72, .9, "● Original", size=11, weight="bold", color=INK)
+    fig.text(.85, .9, "● Cached", size=11, weight="bold", color=BLUE)
+    for x, key, title, digits in [
+        (.12, "mean_eval_reward", "Closed-loop reward per step", 5),
+        (.61, "logged_steps_per_s", "Training steps per second", 0),
+    ]:
+        ax = fig.add_axes([x, .205, .337, .46])
+        ax.set_title(title, loc="left", color=INK, weight="bold", size=11, pad=16)
+        values = [float(r[key]) for r in rows]
+        lo, hi = min(values), max(values)
+        span = hi - lo
+        ax.set_xlim(lo - .09 * span, hi + .36 * span)
+        ax.set_ylim(2.48, -.52)
+        ax.set_yticks(range(len(seeds)), ["Seed " + s for s in seeds], color=INK)
+        ax.set_xticks([lo + f * span for f in (0, .5, 1)])
+        ax.set_xticklabels([f"{lo + f * span:,.{min(digits, 4)}f}" for f in (0, .5, 1)])
+        ax.tick_params(length=0, labelsize=9, colors=MUTED, pad=7)
+        for spine in ax.spines.values():
+            spine.set_visible(False)
+        ax.grid(axis="x", color="#E1E9ED", linewidth=.9)
+        for i, seed in enumerate(seeds):
+            for mode, off, color in [("direct", -.185, INK), ("cache", .185, BLUE)]:
+                v = sorted(float(r[key]) for r in rows if r["training_seed"] == seed and r["loader"] == mode)
+                assert len(v) == 2
+                ax.plot(v, [i + off] * 2, color=color, marker="o", lw=1.6, ms=5)
+                ax.annotate(f"{mean(v):,.{digits}f}", (v[-1], i + off), xytext=(7, 0), textcoords="offset points",
+                            color=color, va="center", fontsize=9, weight="bold")
+    fig.text(.04, .048, "Dots show individual runs and labels show means. Each checkpoint used the original loader for three evaluation seeds.",
+             color=MUTED, size=9.5)
+    save(fig, "policy-paired")
+
+
 def ppo_stages():
     with (ROOT / "wbc-ppo.csv").open(encoding="utf-8") as src:
         runs = {r["affinity"]: r for r in csv.DictReader(src)}
@@ -157,6 +197,7 @@ if __name__ == "__main__":
     overview()
     wbc_cache()
     ppo_stages()
+    paired_policy()
     chart("policy", "F   SuperMimic replay", "Mean of updates 5–13   /   64 environments   /   lower is faster   /   separate units", [
         ("Original policy graph   ·   ms per update", "F policy graph",
          ["Backward", "Reward", "Ref + sensor", "Actor", "Critic", "Dynamics", "Other"], 1),
