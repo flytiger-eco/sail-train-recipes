@@ -21,6 +21,12 @@ done
 SAVE_INTERVAL=${SAVE_INTERVAL:-$((MAX_ITERS > 1 ? MAX_ITERS - 1 : 1))}
 [[ "$SAVE_INTERVAL" =~ ^[1-9][0-9]*$ ]] || { echo "FAIL: SAVE_INTERVAL must be a positive integer" >&2; exit 1; }
 
+task=(SuperMimic-GenCoord-G1)
+if [[ -n ${SUPERMIMIC_ENV_SEED:-} ]]; then
+    [[ "$SUPERMIMIC_ENV_SEED" =~ ^[0-9]+$ ]] || { echo "Invalid SUPERMIMIC_ENV_SEED" >&2; exit 1; }
+    task+=(--env.seed "$SUPERMIMIC_ENV_SEED")
+fi
+
 WORK=$WORKROOT/ppu_work
 SCOPE=${SCOPE:-$WORK/customer_scope}
 
@@ -40,7 +46,7 @@ exec docker exec \
   -e PYTHONPATH="$SCOPE/mjlab_research/src:$SCOPE/supermimic/src:$WORK/EmbodiedAI.SuperMimic-HybridRobotics/overlays_mjlab" \
   -w "$SCOPE/supermimic" \
   "$CONTAINER" "$VENV/bin/python" \
-  src/supermimic/scripts/train.py SuperMimic-GenCoord-G1 \
+  src/supermimic/scripts/train.py "${task[@]}" \
   --motion-file "$WORK/EmbodiedAI.SuperMimic-HybridRobotics/stand_motion.npz" \
   --num-envs "$NUM_ENVS" \
   --runner.max-iterations "$MAX_ITERS" \
