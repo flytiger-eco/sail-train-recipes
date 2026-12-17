@@ -160,6 +160,60 @@ def paired_policy():
     save(fig, "policy-paired")
 
 
+def motion_comparison():
+    with (ROOT / "motion-training.csv").open(encoding="utf-8") as f:
+        train = list(csv.DictReader(f))
+    with (ROOT / "motion-evaluations.csv").open(encoding="utf-8") as f:
+        evaluations = list(csv.DictReader(f))
+    motions = ("walk", "turn", "jump")
+    variants = (("baseline", "direct", GOLD), ("M890", "direct", INK), ("M890", "cache", BLUE))
+    fig = plt.figure(figsize=(12, 5.9), facecolor="white")
+    fig.text(.035, .904, "F   SuperMimic on dynamic motions", size=18, color=INK, weight="bold")
+    fig.text(.035, .844, "1,024 environments   /   300 iterations   /   two training seeds per motion and configuration",
+             color=MUTED, size=10.5)
+    for x, label, (_, _, color) in zip((.035, .157, .312), ("baseline", "M890 original", "M890 cached"), variants):
+        fig.text(x, .75, "■ " + label, color=color, weight="bold", size=10)
+    fig.text(.035, .687, "Training steps/s   ↑", color=INK, weight="bold", size=11)
+    fig.text(.55, .75, "Held-out motion   /   M890 cache vs original", color=INK, weight="bold", size=11)
+    ax = fig.add_axes([.10, .155, .377, .49])
+    ax.axis("off")
+    ax.set_ylim(2.5, -.5)
+    ax.set_xlim(0, max(float(r["logged_steps_per_s"]) for r in train) * 1.21)
+    ax.axvline(0, color="#BCCBD6")
+    metrics = (("Reward ↑", "reward"), ("Body error ↓", "body_m"), ("Joint error ↓", "joint_rad"))
+    for j, (name, _) in enumerate(metrics):
+        fig.text(.607 + .146 * j, .687, name, color=MUTED, size=10.4, ha="center", weight="bold")
+    for i, m in enumerate(motions):
+        ax.text(-.03, i, m.capitalize(), transform=ax.get_yaxis_transform(), va="center", ha="right",
+                color=INK, weight="bold", size=10.5)
+        for dy, (system, mode, color) in zip((-.25, 0, .25), variants):
+            runs = [r for r in train if (r["motion"], r["system"], r["loader"]) == (m, system, mode)]
+            assert sorted(r["training_seed"] for r in runs) == ["1337", "42"]
+            value = mean(float(r["logged_steps_per_s"]) for r in runs)
+            ax.barh(i + dy, value, height=.193, color=color)
+            ax.annotate(f"{value:,.0f}", (value, i + dy), xytext=(4, 0), textcoords="offset points",
+                        va="center", weight="bold", color=color, size=9.7)
+        for j, (_, key) in enumerate(metrics):
+            vals = []
+            for mode in ("direct", "cache"):
+                cases = [r for r in evaluations if (r["motion"], r["system"], r["loader"], r["clip"])
+                         == (m, "M890", mode, "held")]
+                assert len(cases) == 6
+                vals.append(mean(float(r[key]) for r in cases))
+            pct = 100 * (vals[1] / vals[0] - 1)
+            x, y = .607 + .146 * j, .645 - (i + .5) * .49 / 3
+            fig.text(x, y + .018, f"{pct:+.2f}%", ha="center", va="center", color=INK, size=13.5, weight="bold")
+            fig.text(x, y - .03, f"{vals[0]:.5f} → {vals[1]:.5f}", ha="center", va="center", color=MUTED, size=9.2)
+    if any(int(r["clip_completed"]) for r in evaluations):
+        raise ValueError("Update the completion note for these trials")
+    fig.text(.035, .10, "No policy completed a clip from the start after 300 iterations.", color=GOLD, weight="bold", size=10.3)
+    fig.text(.035, .061, "Rates average the last 15 logged intervals. Each checkpoint used the original loader for three evaluation seeds.",
+             color=MUTED, size=9.8)
+    fig.text(.035, .024, "Arrows in headings indicate the preferred direction. Body error is in metres and joint vector error is in radians.",
+             color=MUTED, size=9.8)
+    save(fig, "motion-comparison")
+
+
 def ppo_stages():
     with (ROOT / "wbc-ppo.csv").open(encoding="utf-8") as src:
         runs = {r["affinity"]: r for r in csv.DictReader(src)}
@@ -198,6 +252,7 @@ if __name__ == "__main__":
     wbc_cache()
     ppo_stages()
     paired_policy()
+    motion_comparison()
     chart("policy", "F   SuperMimic replay", "Mean of updates 5–13   /   64 environments   /   lower is faster   /   separate units", [
         ("Original policy graph   ·   ms per update", "F policy graph",
          ["Backward", "Reward", "Ref + sensor", "Actor", "Critic", "Dynamics", "Other"], 1),

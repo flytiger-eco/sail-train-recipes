@@ -2,9 +2,75 @@
 
 [Recipe](../EmbodiedAI.SuperMimic-HybridRobotics/README.md) · [Timing records](policy-runs.csv) · [Graph stages](pairs.csv) · [Larger run](policy-scale.csv) · [Checkpoint checks](policy-rollouts.csv)
 
-**Keep the original loader as the default.** Precomputing the fixed motion improved M890 throughput by 35.7% with 64 environments. The independently trained cache checkpoint earned 1.68% less mean reward in short evaluations. The [paired follow-up](#paired-training-repeats) checks training variability at 1,024 environments.
+**Keep the original loader as the default.** Precomputing the fixed motion improved M890 throughput by 35.7% with 64 environments. The independently trained cache checkpoint earned 1.68% less mean reward in short evaluations. The [paired follow-up](#paired-training-repeats) checks training variability at 1,024 environments. The [dynamic motion study](#dynamic-motion-checks) adds held-out clips and first-episode completion.
 
 ![Policy replay stages and direct versus cached reference motion on two systems](policy.png)
+
+## Dynamic motion checks
+
+**At 300 iterations, none of the three configurations completed a clip from the start.** The additional runs cover walking, turning and jumping. Caching increased M890 training throughput by 20.81%. Small changes in short-rollout rewards did not predict uninterrupted tracking.
+
+![Training rates by system and held-out tracking differences on M890](motion-comparison.png)
+
+| Motion | baseline original steps/s | M890 original steps/s | M890 cached steps/s | M890 gain | Cached M890 / original baseline |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Walk | 11,019 | 5,614 | 6,790 | +20.94% | 61.6% |
+| Turn | 10,401 | 5,619 | 6,796 | +20.94% | 65.3% |
+| Jump | 10,348 | 5,593 | 6,743 | +20.55% | 65.2% |
+| **Mean** | **10,589** | **5,609** | **6,776** | **+20.81%** | **64.0%** |
+
+Rates average the last 15 logged intervals of each run, then the two training seeds. The final column uses the original baseline loader throughout. [Training records](motion-training.csv) include separate process durations. The first baseline run used a network-mounted Python environment. Later runs used a local copy. Startup is excluded from the rate comparison. The two baseline walk trials differed in collection time (350 and 244 ms per interval). Both are included.
+
+Mean milliseconds per logged interval cover ten simulation steps per environment and one update of each learner. Collection and policy learning account for most of the speedup.
+
+| Phase | baseline original | M890 original | M890 cached | M890 time change |
+| --- | ---: | ---: | ---: | ---: |
+| Collection | 332.8 | 503.0 | 368.1 | -26.81% |
+| Policy learning | 493.9 | 1095.9 | 916.2 | -16.39% |
+| World model learning | 141.8 | 226.9 | 226.9 | +0.02% |
+
+### Tracking quality
+
+Percentages compare the mean across cached M890 checkpoints with the corresponding original M890 mean. Both used the original loader at evaluation. Each held-out clip features a different performer from the training clip. The body metric averages distances to reference body positions after aligning horizontal position and yaw. The anchor metric measures world-space torso distance. The joint metric is the norm of the 29 joint angle differences. Lower errors are preferable.
+
+| Motion | Training clip reward | Held-out reward | Held-out body error | Held-out joint error | Held-out anchor error |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Walk | -0.66% | +0.11% | -1.37% | +1.17% | +0.58% |
+| Turn | -1.48% | -0.43% | +2.36% | -0.02% | -0.18% |
+| Jump | +0.20% | +0.20% | +0.01% | -0.78% | +1.21% |
+
+The largest increase in mean body error occurred on the held-out turn. Mean body error changed from 133.0 to 136.2 mm. It increased by 2.32% and 2.40% in the two seed pairs. Walking joint error increased in both pairs. Two training seeds per motion cannot establish equivalence or isolate the cause of either change. On the training clips, reward increased on all three motions with seed 42 and decreased on all three with seed 1337.
+
+Across motions, the held-out mean reward changed by -0.07% and mean body error by +0.10% on M890. For context, mean held-out body errors on the original baseline, original M890 and cached M890 were 162.5, 162.1 and 162.3 mm. Cross-system differences include the software and device changes.
+
+### First episode from the start
+
+The [evaluation records](motion-evaluations.csv) separate two tests. Short evaluations sample starting frames and allow resets during 128 steps. Each row averages 64 environments at one evaluation seed. Position errors are measured before each action. The last columns report a separate first episode per environment with start sampling and the usual reset perturbations.
+
+For each configuration, **0 of 1,152 attempts on training clips and 0 of 1,152 attempts on held-out clips** reached the end without a tracking failure. The torso height error exceeded 0.25 m in 6,911 of 6,912 first episodes. Two attempts triggered the orientation limit, including one that also exceeded the height limit. Mean time to the first termination on held-out clips follows.
+
+| Motion | baseline original | M890 original | M890 cached |
+| --- | ---: | ---: | ---: |
+| Walk | 0.93 s | 0.92 s | 0.94 s |
+| Turn | 0.68 s | 0.68 s | 0.69 s |
+| Jump | 0.52 s | 0.53 s | 0.52 s |
+
+A successful attempt must reach the motion end condition without a simultaneous height or orientation failure. The start reset loads frame zero and advances the first target to frame one. Reaching the final target takes 498 steps at 50 Hz. Each attempt counts only until the first termination. Resets after that point cannot improve the count. These are short training runs. Keep caching optional and evaluate longer training before deciding on deployment.
+
+### Inputs and protocol
+
+Use separately obtained LAFAN-G1 recordings retargeted by Unitree. These short windows exercise the cache. The full recordings exceed its frame limit and use the original computation. The table lists file stems between `LAFAN_` and `_0_-1.npz` and zero-based ranges with exclusive stops. No motion data or checkpoints are bundled with these measurements.
+
+| Motion | Training file | Frames | Held-out file | Frames |
+| --- | --- | --- | --- | --- |
+| Walk | walk1_subject1 | 0–300 | walk2_subject4 | 6600–6900 |
+| Turn | walk1_subject1 | 2400–2700 | walk3_subject2 | 4800–5100 |
+| Jump | jumps1_subject1 | 1800–2100 | jumps1_subject2 | 3600–3900 |
+
+1. Verify the 29 joint names and order against the pinned mjlab converter. Write 300 frames of pelvis XYZ, pelvis quaternion reordered from wxyz to xyzw and joint angles to CSV. Call `mjlab.scripts.csv_to_npz.MotionLoader(path, 30., 50., device="cpu").arrays()` and save with `numpy.savez`. Each result has 499 frames. Verify positions, joints and rotations at shared timestamps. Both systems used identical clip bytes.
+2. Pass the training clip to `SuperMimic-GenCoord-G1` with `--motion-file`, 1,024 environments, 300 iterations, save interval 299 and training seeds 42 and 1337. Use one motion per run. Keep the standard standing input unchanged. Each M890 pair uses one card and separate containers with matched compilation caches. Reverse the loader order for the second seed. Only the cache arm mounts the [optional overlay](#reproduce-the-optional-loader-test). The exact reference check passed on every cached run.
+3. Initial checkpoint hashes matched within each M890 pair. Across systems, only normalization statistics differed in the initial tensor checks. Torch was 2.13 on baseline and 2.10 on M890. All runs updated actor, critic and world model weights. Solver and line-search warnings persisted.
+4. Restore all three components with the original loader. Evaluate each checkpoint on its own clip and its held-out counterpart using seeds 42, 1337 and 2026. Use 64 environments, reseed and reset before each test and initialize the simulation history. For the first-episode test, set both runner and motion sampling to `start` and retain the first termination flags per environment. Evaluation seeds share checkpoints. There are 18 independent training runs. The baseline first-episode evaluations reused a process across fresh runners. M890 used separate processes. Initial observation hashes matched within each system, clip, sampling mode and evaluation seed.
 
 ## Paired training repeats
 
