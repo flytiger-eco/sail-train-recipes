@@ -1,11 +1,11 @@
 {
   "schema": "humanoid_amp_visualization_assets_v1",
   "source_run_id": "effect_20261210T084557555455Z",
-  "snapshot_sha256": "76ceaf495c43ccd40651dbcfd5c6b8b8faf30f101dfb30724df7ac76eab7bb84",
-  "data_sha256": "ab22de9831cd40573508fe36f2263178927fd650f9db6523c0f39defe7912666",
+  "snapshot_sha256": "64997d14e962779bbf7e14c9d5d8887f691e3a35fbb89c72984cafb596dbf6a6",
+  "data_sha256": "7bcbd790a341562f5fec7c04938eacf4bf9cbdf25f339e0f688fc71f9844b364",
   "images": {
     "training-losses.png": {
-      "sha256": "be115a2757a0f9aee438fbdf8d64181d4965854008394aaf2e5ac741bfb84431",
+      "sha256": "0553f67ecb15200393bab2787dafd073dc7a3dc2629dffb516e375c96dd878b1",
       "kind": "Recorded policy, value, and discriminator losses"
     },
     "walking-evaluation.png": {

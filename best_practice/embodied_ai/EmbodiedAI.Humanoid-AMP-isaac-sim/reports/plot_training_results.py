@@ -1,6 +1,7 @@
 """Plot measured historical AMP results; never generate synthetic training frames."""
 import argparse
 import hashlib
+import gzip
 import json
 import math
 from pathlib import Path
@@ -88,10 +89,11 @@ def render(snapshot, visual, out):
         averaged = np.convolve(values, np.ones(width) / width, mode='valid')
         ax.plot(x[width - 1:], averaged, color='#166a91', linewidth=1.4, label='Trailing 100-update mean')
         ax.set(title=tag.split(' / ')[1], xlabel='AMP update', ylabel='Recorded loss')
+        ax.xaxis.set_major_formatter(lambda x, _: f"{x / 1000:g}k")
         ax.grid(alpha=0.2)
         ax.legend(fontsize=8)
     fig.suptitle('Historical full-budget training | 4096 environments x 80000 sampling steps\n'
-                 '5000 updates; loss curves alone do not establish walking quality', fontsize=13)
+                 'Baseline updates | Walking quality requires evaluation episodes', fontsize=13)
     save(fig, 'training-losses.png', 'Recorded policy, value, and discriminator losses')
 
     metrics = [('falls', 'Falls (48 first episodes)', 'Episodes'),
@@ -142,9 +144,10 @@ def main():
     parser.add_argument('--output-dir', type=Path)
     args = parser.parse_args()
     here = Path(__file__).resolve().parent
-    snapshot_path = here / f'{NAME}.training-results.json'
-    snapshot = json.loads(snapshot_path.read_text())
-    data_path = here / 'visualization-data.json'
+    snapshot_path = here / f'{NAME}.training-results.json.gz'
+    snapshot_bytes = gzip.decompress(snapshot_path.read_bytes())
+    snapshot = json.loads(snapshot_bytes)
+    data_path = here / 'visualization-data.json.gz'
     assert bool(args.training_result) == bool(args.trajectory_dir), 'Provide both original inputs or neither'
     if args.training_result:
         source = args.trajectory_dir / snapshot['source_summary']
@@ -153,16 +156,17 @@ def main():
         assert original['train_steps'] == snapshot['training']['sampling_steps'] and original['effect_evaluated']
         assert original['effect_verified'] == snapshot['effect_verified']
         visual = {'schema': 'humanoid_amp_visualization_data_v1', 'source_run_id': snapshot['source_run_id'],
-                  'source_summary_sha256': snapshot['source_summary_sha256'], 'snapshot_sha256': sha(snapshot_path),
+                  'source_summary_sha256': snapshot['source_summary_sha256'], 'snapshot_sha256': hashlib.sha256(snapshot_bytes).hexdigest(),
                   'training_result_artifact': snapshot['source_training_result'],
                   'training_result_sha256': sha(args.training_result),
                   'losses': read_losses(args.training_result, snapshot['training']['amp_updates']),
                   'trajectories': read_trajectories(args.trajectory_dir, snapshot),
                   'scope': 'Original update loss arrays and all saved evaluation root positions/alive masks; no synthetic frames'}
-        data_path.write_text(json.dumps(visual, separators=(',', ':'), allow_nan=False) + '\n')
+        raw = (json.dumps(visual, separators=(',', ':'), allow_nan=False) + '\n').encode()
+        data_path.write_bytes(gzip.compress(raw, mtime=0))
     else:
-        visual = json.loads(data_path.read_text())
-        assert visual['snapshot_sha256'] == sha(snapshot_path), 'Snapshot changed; re-extract measured data'
+        visual = json.loads(gzip.decompress(data_path.read_bytes()))
+        assert visual['snapshot_sha256'] == hashlib.sha256(snapshot_bytes).hexdigest(), 'Snapshot changed; re-extract measured data'
     target = args.output_dir or here
     images = render(snapshot, visual, target)
     manifest = {'schema': 'humanoid_amp_visualization_assets_v1', 'source_run_id': snapshot['source_run_id'],

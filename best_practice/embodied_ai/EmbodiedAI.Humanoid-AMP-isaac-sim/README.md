@@ -59,6 +59,8 @@ DOCKER_BUILDKIT=0 docker build --network=host --build-arg BASE_IMAGE="$BASE_IMAG
   -f "dockers/Dockerfile.$NAME" -t "$IMAGE" .
 ```
 
+For an optional trusted Git mirror, add `--build-arg GIT_MIRROR_BASE="$GIT_MIRROR_BASE"` to the build command. The base URL must serve `PhysX.git`, `IsaacLab.git`, and `warp.git` and support shallow fetches by commit. Use a URL without credentials because the image retains it. The helper checks the pinned commit, Git objects, index tree and clean checkout. Leave the argument unset for the default download path.
+
 Initial complete-source acquisition may take time. Normal layer caching is allowed; add `--no-cache` only to rerun recipe layers. Dockerfile/COPY input changes require a new build and a new container. The image prepares sources and helpers; Warp/PhysX compilation happens in setup.
 
 ## 2. Create the Container and an Empty Workspace
@@ -125,6 +127,28 @@ PPU="$PPU" MODE=verify RUN_NAME=first_verify \
   bash "best_practice/embodied_ai/$NAME/train_$NAME.sh" > "$WORKROOT/verify.log" 2>&1
 ```
 
+**Retry after a loop provider mismatch.** If the SDK registry fails to sync, Kit may fetch `omni.kit.loop-isaac` instead of the required `omni.kit.loop-default`. Check `verify/deps/kit.log` and the assertion in `verify/hostdeps/stdout.log`. Once the previous run has exited, the following recovery applies only to the indicated Kit build with the official default 0.2.2 package already downloaded in this workspace. It preserves the fallback package outside the scanned directory and adds a versioned link. A registry connection is still needed to resolve extensions. Use a new run name.
+
+```bash
+(
+  set -eu
+  amp="$WORKROOT/ppu_work/physx_amp_20261120"
+  cache="$amp/kit_registry_cache/v2"
+  loop="$cache/omni.kit.loop-default-e49e152307f5eefd"
+  fallback="$cache/omni.kit.loop-isaac-1.6.0+110.1.2.lx64.r.cp312"
+  link="$amp/kit_ext_cache/omni.kit.loop-default-0.2.2"
+  test -f "$loop/config/extension.toml"
+  test -d "$fallback"
+  test ! -e "$link" && test ! -L "$link" || exit 1
+  mkdir -p "$amp/kit_ext_cache"
+  backup=$(mktemp -d "$WORKROOT/loop-backup.XXXXXX")
+  mv "$fallback" "$backup/"
+  ln -s "$loop" "$link"
+  PPU="$PPU" MODE=verify RUN_NAME=default_verify \
+    bash "best_practice/embodied_ai/$NAME/train_$NAME.sh" > "$WORKROOT/default_verify.log" 2>&1
+)
+```
+
 Short validation runs the extension closure, an independent host-library control without Torch/PhysX, and two real AMP update runs. Each training child uses 2 environments × 32 steps, 2 AMP updates, and 24 optimizer steps. It checks finite gradients, changes in all three networks, exact checkpoint reload, and normal shutdown. Continue only after exit code 0 and `training_gate_pass=true` in the verify summary.
 
 Full-budget training and held-out evaluation:
@@ -155,13 +179,13 @@ A new terminal must restore `REPO_ROOT`, `WORK_BASE`, `BASE_IMAGE`, `NAME`, `IMA
 
 ### Historical Full-Budget Run: r12
 
-The following figures come from the completed historical run `effect_20261210T084557555455Z`, not from a new run of the migrated recipe. The [results snapshot](./reports/EmbodiedAI.Humanoid-AMP-isaac-sim.training-results.json) contains overall/per-seed measurements, artifact names, checkpoint hashes, and all gate outcomes.
+The following figures come from the completed historical run `effect_20261210T084557555455Z`, not from a new run of the migrated recipe. The [results snapshot](./reports/EmbodiedAI.Humanoid-AMP-isaac-sim.training-results.json.gz) contains overall/per-seed measurements, artifact names, checkpoint hashes, and all gate outcomes.
 
 #### Recorded Training Curves
 
 ![Historical full-budget AMP policy, value, and discriminator losses](./reports/training-losses.png)
 
-All 5000 recorded AMP updates are shown. Pale lines are raw losses; dark lines are trailing 100-update means. These are actual training records, not reconstructed rewards or proof of convergence.
+All recorded AMP updates from the baseline run are shown. Pale lines are raw losses; dark lines are trailing 100-update means. These are actual training records, not reconstructed rewards or proof of convergence.
 
 #### Measured Walking Effects
 
@@ -173,7 +197,7 @@ The figure includes both improvements and failed local tracking-error gates. It 
 
 The motion figure plots saved root positions from all 16 environments per seed, sampled every 10 steps and filtered by the saved alive mask. No post-reset motion is included. These are recorded trajectory plots, not robot screenshots: the state-only run did not capture camera frames.
 
-[Plot data](./reports/visualization-data.json) and the [asset hash manifest](./reports/visualization-assets.json) accompany the figures. To regenerate them from the included measurements, use an existing Python environment with NumPy and Matplotlib; no PPU, checkpoint, original workspace, or retraining is required:
+[Compressed plot data](./reports/visualization-data.json.gz) and the [asset hash manifest](./reports/visualization-assets.json) accompany the figures. To regenerate them from the included measurements, use an existing Python environment with NumPy and Matplotlib; no PPU, checkpoint, original workspace, or retraining is required:
 
 ```bash
 python3 "best_practice/embodied_ai/$NAME/reports/plot_training_results.py"
@@ -183,7 +207,7 @@ python3 "best_practice/embodied_ai/$NAME/reports/plot_training_results.py"
 | --- | --- |
 | Hardware / task | Single Zhenwu M890; official Humanoid AMP-Walk with PhysX |
 | Training budget | 4096 environments × 80000 sampling steps; seed 42 |
-| Completed updates | 5000 AMP updates / 60000 optimizer steps |
+| Completed updates | Baseline budget of five thousand AMP updates / 60,000 optimizer steps |
 | Training child elapsed time | 8204.536 seconds (136.74 minutes), including initialization, drive audits, training, and shutdown; not pure training throughput |
 | Parameter / checkpoint audit | All three networks updated; exact checkpoint reload passed |
 | Process / shutdown | Parent and all 7 train/evaluation children exited 0; native shutdown returned 0 |
@@ -217,7 +241,7 @@ Evidence identities:
 
 ### Current Recipe Status
 
-Fresh Docker build, setup, and full-training acceptance of the current delivered files remain outstanding, including the explicitly supplied base image. The historical results and figures do not certify this version. No M890-versus-RTX 5090 training-speed comparison is claimed.
+Fresh Docker build, setup, and full-training acceptance of the current delivered files remain outstanding, including the explicitly supplied base image. The historical results and figures do not certify this version. No M890-versus-baseline training-speed comparison is claimed.
 
 Delivered drivers have distinct byte identities after English translation and removal of personal model paths. The runtime probe SHA256 is `9c0f4c5f9520461f399e68ebf90004254ed5202719e392f1bde52f5bbf4bc93a`; its runtime lock and driver manifest are synchronized. Physics/training logic and pinned upstream versions are unchanged. The Warp texture-header cache-revision mechanism remains enabled.
 

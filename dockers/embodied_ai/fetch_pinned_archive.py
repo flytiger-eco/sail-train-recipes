@@ -286,6 +286,20 @@ def main():
         if not args.resume:
             git(directory, 'init')
             git(directory, 'remote', 'add', 'origin', args.repository)
+        mirror = os.getenv("GIT_MIRROR_BASE", "").rstrip("/")
+        if mirror and not args.resume:
+            remote = mirror + "/" + args.repository.rsplit("/", 1)[-1]
+            git(directory, "fetch", "--depth=1", "--no-tags", remote, args.commit, timeout=900)
+            if git(directory, "rev-parse", "FETCH_HEAD") != args.commit:
+                raise RuntimeError("Mirror commit mismatch")
+            git(directory, "fsck", "--full", "--no-dangling")
+            git(directory, "checkout", "--detach", args.commit)
+            tree = git(directory, "rev-parse", "HEAD^{tree}")
+            if git(directory, "write-tree") != tree or git(directory, "status", "--porcelain"):
+                raise RuntimeError("Mirror worktree mismatch")
+            report.update(verified=True, actual_tree=tree, expected_tree=tree, method="pinned-git-mirror")
+            print("PINNED_TREE_VERIFIED", args.commit, tree, flush=True)
+            return 0
         # Fetch commit/tree metadata without waiting for a large blob pack.
         metadata_ok = args.resume
         for base in (() if args.resume else ('https://gh-proxy.com/', '', 'https://ghfast.top/')):
