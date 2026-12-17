@@ -38,7 +38,7 @@ The five `tune_varlen_*.sh` launchers use BF16, dynamic CP, ZeRO-2 (`optim_grads
 
 | Launcher | Nodes × PPUs | TP / DP / EP | Global batch | Tokens per rank | Packing and compute |
 |---|---:|---:|---:|---:|---|
-| `tune_varlen_2b.sh` | 1 × 8 | 1 / 8 / 1 | 768 | 14,336 | Native planner, vocabulary projection at supervised positions |
+| `tune_varlen_2b.sh` | 1 × 8 | 1 / 8 / 1 | 768 | 16,384 | Native planner, vocabulary projection at supervised positions |
 | `tune_varlen_4b.sh` | 1 × 8 | 1 / 8 / 1 | 768 | 12,288 | Balance ranks within each logical microbatch, supervised projection |
 | `tune_varlen_9b.sh` | 1 × 8 | 1 / 8 / 1 | 768 | 10,240 | Native planner, supervised projection |
 | `tune_varlen_27b.sh` | 2 × 8 | 2 / 8 / 1 | 768 | 8,192 | 24-layer block recompute, FP32 gradient reduction, TE vocabulary-parallel cross-entropy |
@@ -106,6 +106,30 @@ bash tune_varlen_2b.sh
 ```
 
 For 4B, 9B or 27B, use the matching processor and launcher, a fresh directory and the topology in the table. For 27B, generate once and launch on both nodes with their respective ranks. To check the planner without training, run `python -m unittest test_generate_varlen_mock` in the same directory.
+
+The 2B launcher now defaults to 16,384 tokens per rank. The explicit 8,192 above
+reproduces the original CP coverage. Use 16,384 for the throughput profile. The
+16K workload then uses CP1 and the 32K workload uses CP1 and CP2.
+
+### Experimental 27B Dynamic CP with ZeRO-3
+
+Keep the TP2 ZeRO-2 default for general data. The TP1 ZeRO-3 profile requires
+a rebuilt image with Core `SequencePackingPlan.validate_pack_coverage` and the
+matching Bridge patch. Until the Core change lands in `dev`, build with
+`--build-arg MEGATRON_LM_BRANCH=feat/packed-fsdp-coverage`. Generate the same
+192-sample global batches as the DP8 reference. Launch in a fresh shell on each node with the same `MASTER_ADDR`,
+the local `RANK` (0 or 1), and the shared `DATA_DIR` set.
+
+```bash
+SEQ_LEN=32768 TRAIN_ITERS=6 FSDP_SHARDING_STRATEGY=optim_grads_params bash tune_varlen_27b.sh
+```
+
+This selects TP1, DP16, MBS6, GA2, 4,096 tokens per rank and no activation
+recomputation. Explicit environment overrides take precedence. Every pack on
+every rank must include a visual sample so sharded vision weights are gathered
+in the same order. Empty and text-only packs stop the step before routing.
+Use ZeRO-2 for those workloads. Short benchmark runs showed gradient norm
+differences with frozen weights, so convergence parity is still unverified.
 
 The benchmark used cached preprocessing. The examples above reproduce the input workload with live preprocessing. Use the same cache settings and software revisions for throughput comparisons.
 

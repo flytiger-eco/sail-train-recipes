@@ -29,8 +29,17 @@ if [[ "$GLOBAL_BATCH_PACKING" == 1 && ( "$TP" != 1 || "$PP" != 1 ) ]]; then
     fi
 fi
 if [[ "$GLOBAL_BATCH_PACKING" == 1 && "$FSDP" == 1 ]]; then
-    if [[ "$FSDP_SHARDING_STRATEGY" != optim_grads || "$GRAD_OVERLAP" != 1 ]]; then
-        echo "global packing与FSDP当前要求ZeRO2 optim_grads及GRAD_OVERLAP=1。" >&2
+    if [[ "$FSDP_SHARDING_STRATEGY" == optim_grads_params ]]; then
+        if [[ "${MODEL_SIZE:-}:$DYNAMIC_CP:$TP:$PP:$CP" != 27b:1:1:1:1 ]] || (( NPROC * NNODES != 16 )); then
+            echo "Packed ZeRO-3 requires 27B Dynamic CP, TP1/PP1/CP1 and 16 devices." >&2
+            exit 2
+        fi
+    elif [[ "$FSDP_SHARDING_STRATEGY" != optim_grads ]]; then
+        echo "Global packing requires ZeRO-2 or the 27B ZeRO-3 profile." >&2
+        exit 2
+    fi
+    if [[ "$GRAD_OVERLAP" != 1 ]]; then
+        echo "Global packing with FSDP requires GRAD_OVERLAP=1." >&2
         exit 2
     fi
 fi

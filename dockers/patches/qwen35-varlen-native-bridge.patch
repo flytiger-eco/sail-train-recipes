@@ -372,18 +372,19 @@ index dbed67a5b..4bf0883fb 100644
          or cu_seqlens[0] != 0
          or physical_cu_seqlens[0] != 0
 diff --git a/src/megatron/bridge/models/qwen_vl/qwen35_vl_provider.py b/src/megatron/bridge/models/qwen_vl/qwen35_vl_provider.py
-index 2943bad22..91ca56bdf 100644
+index 2943bad22..dc4e04a80 100644
 --- a/src/megatron/bridge/models/qwen_vl/qwen35_vl_provider.py
 +++ b/src/megatron/bridge/models/qwen_vl/qwen35_vl_provider.py
-@@ -131,6 +131,7 @@ class Qwen35VLModelProvider(GPTModelProvider):
+@@ -131,6 +131,8 @@ class Qwen35VLModelProvider(GPTModelProvider):
      """
  
      global_batch_packing_forward_kind: ClassVar[Literal["gpt", "vlm"]] = "vlm"
 +    supports_tp2_packed_inputs: ClassVar[bool] = True
++    supports_packed_vision_zero3: ClassVar[bool] = True
      modality_keys: ClassVar[dict[str, str]] = {_IMAGES_MODALITY_KEY: _QWEN_VISUAL_ENCODER_KEY}
      MODEL_CLASS: ClassVar[type[Qwen3VLModel] | None] = None
  
-@@ -367,6 +368,9 @@ class Qwen35VLMoEModelProvider(GPTModelProvider):
+@@ -367,6 +369,9 @@ class Qwen35VLMoEModelProvider(GPTModelProvider):
      standard Gated Attention layers). GDN layers have separate head counts.
      """
  
@@ -394,7 +395,7 @@ index 2943bad22..91ca56bdf 100644
  
      # =========================================================================
 diff --git a/src/megatron/bridge/training/config.py b/src/megatron/bridge/training/config.py
-index 64f1072e2..30c2a6af9 100644
+index 64f1072e2..ad2d99379 100644
 --- a/src/megatron/bridge/training/config.py
 +++ b/src/megatron/bridge/training/config.py
 @@ -1326,6 +1326,8 @@ class ConfigContainer(Container):
@@ -406,7 +407,7 @@ index 64f1072e2..30c2a6af9 100644
          if getattr(self.dataset, "uses_prepared_global_batch_packing", False):
              owner = getattr(model, "provider", model)
              kind = getattr(owner, "global_batch_packing_forward_kind", None)
-@@ -1334,25 +1336,52 @@ class ConfigContainer(Container):
+@@ -1334,28 +1336,71 @@ class ConfigContainer(Container):
              self.dataset.global_batch_packing_forward_kind = kind
              if kind == "gpt" and getattr(owner, "vision_config", None) is not None:
                  raise ValueError(f"{feature}的视觉模型必须显式声明已实现融合后的运行时CP切分。")
@@ -444,16 +445,28 @@ index 64f1072e2..30c2a6af9 100644
              if getattr(model, "use_dist_train", False):
                  raise ValueError(f"{feature}的prepared payload路径不支持独立vision/text进程池。")
          if getattr(self.ddp, "use_megatron_fsdp", False):
++            # ZeRO-3 gathers parameters during forward. Every pack must run the vision
++            # encoder on every replica, including every rank of a dynamic CP group.
++            vision_zero3 = (
++                self.ddp.data_parallel_sharding_strategy == "optim_grads_params"
++                and dynamic_cp
++                and getattr(self.dataset, "uses_prepared_global_batch_packing", False)
++                and getattr(getattr(model, "provider", model), "supports_packed_vision_zero3", False)
++                and model.tensor_model_parallel_size == model.context_parallel_size == 1
++                and not getattr(model, "vision_dp_when_cp", False)
++                and not getattr(model, "num_moe_experts", None)
++            )
              if (
                  getattr(self.ddp, "megatron_fsdp_version", 1) != 1
-                 or self.ddp.data_parallel_sharding_strategy != "optim_grads"
+-                or self.ddp.data_parallel_sharding_strategy != "optim_grads"
 -                or model.tensor_model_parallel_size != 1
++                or (self.ddp.data_parallel_sharding_strategy != "optim_grads" and not vision_zero3)
 +                or (model.tensor_model_parallel_size != 1 and not tensor_sharded)
                  or model.pipeline_model_parallel_size != 1
                  or not self.ddp.overlap_grad_reduce
              ):
 -                raise ValueError(f"{feature}与FSDP当前要求V1 ZeRO2 optim_grads、TP1/PP1及overlap_grad_reduce。")
-+                raise ValueError(f"{feature} requires FSDP V1 ZeRO-2 optim_grads, PP1, supported TP, and overlap_grad_reduce.")
++                raise ValueError(f"{feature} requires FSDP V1 ZeRO-2 or packed vision ZeRO-3, PP1, supported TP, and overlap_grad_reduce.")
              if self.ddp.average_in_collective:
                  raise ValueError(f"{feature}按有效token归一化，FSDP collective必须执行SUM而非AVG。")
 -            if getattr(model, "expert_model_parallel_size", 1) != 1:
@@ -466,8 +479,17 @@ index 64f1072e2..30c2a6af9 100644
 +                raise ValueError(f"{feature} requires an explicit packed MoE router-padding contract for ZeRO-2.")
              if not hasattr(self.ddp, "megatron_fsdp_track_grad_usage"):
                  raise ValueError(f"{feature}要求Core提供原生FSDP梯度使用跟踪，请加载对应Core分支。")
-             self.ddp.megatron_fsdp_track_grad_usage = True
-@@ -1566,9 +1595,15 @@ class ConfigContainer(Container):
+-            self.ddp.megatron_fsdp_track_grad_usage = True
++            if vision_zero3 and (
++                self.ddp.megatron_fsdp_track_grad_usage
++                or getattr(self.ddp, "megatron_fsdp_ordered_grad_reduce", False)
++            ):
++                raise ValueError("Packed ZeRO-3 cannot use ZeRO-2 gradient usage tracking or ordered reduction.")
++            self.ddp.megatron_fsdp_track_grad_usage = not vision_zero3
+         if getattr(model, "max_seqlen_per_dp_cp_rank", None) is None:
+             raise ValueError(
+                 "model.max_seqlen_per_dp_cp_rank must be set explicitly for global-batch packing: it is the token "
+@@ -1566,9 +1611,15 @@ class ConfigContainer(Container):
              self._validate_global_batch_packing()
  
          if hasattr(self.dataset, "pad_to_max_length"):
@@ -487,29 +509,31 @@ index 64f1072e2..30c2a6af9 100644
              self.dataset.pad_to_max_length = self.dataset.pad_to_max_length or requires_fixed_seq_len
  
 diff --git a/src/megatron/bridge/training/global_batch_packing.py b/src/megatron/bridge/training/global_batch_packing.py
-index 681db7937..849f7cbd4 100644
+index 681db7937..e97da7385 100644
 --- a/src/megatron/bridge/training/global_batch_packing.py
 +++ b/src/megatron/bridge/training/global_batch_packing.py
-@@ -164,6 +164,8 @@ def wrap_data_iterator_for_global_batch_packing(
+@@ -164,6 +164,9 @@ def wrap_data_iterator_for_global_batch_packing(
      *,
      prepared_samples: bool = False,
      fold_alignment_padding: bool = False,
 +    prepared_sample_cache_dir: str | None = None,
 +    logical_micro_batch_size: int | None = None,
++    require_packed_vision: bool = False,
  ) -> tuple[Any, int, float, float]:
      """Pack this step's global batch into THD microbatches.
  
-@@ -186,6 +188,8 @@ def wrap_data_iterator_for_global_batch_packing(
+@@ -186,6 +189,9 @@ def wrap_data_iterator_for_global_batch_packing(
              num_microbatches,
              pg_collection,
              fold_alignment_padding=fold_alignment_padding,
 +            prepared_sample_cache_dir=prepared_sample_cache_dir,
 +            logical_micro_batch_size=logical_micro_batch_size,
++            require_packed_vision=require_packed_vision,
          )
      wrap_data_iterator, _ = _scheduler_api()
      return wrap_data_iterator(
 diff --git a/src/megatron/bridge/training/payload_packing.py b/src/megatron/bridge/training/payload_packing.py
-index 1f8447665..991c2534a 100644
+index 1f8447665..c0f1afae4 100644
 --- a/src/megatron/bridge/training/payload_packing.py
 +++ b/src/megatron/bridge/training/payload_packing.py
 @@ -22,6 +22,7 @@ import logging
@@ -553,7 +577,7 @@ index 1f8447665..991c2534a 100644
  def route_samples(
      samples: Sequence[PreparedPackingSample],
      descriptors: Sequence[dict[str, Any]],
-@@ -120,6 +103,71 @@ def route_samples(
+@@ -120,6 +103,91 @@ def route_samples(
      }
  
  
@@ -622,15 +646,36 @@ index 1f8447665..991c2534a 100644
 +    return batch
 +
 +
++def _validate_packed_vision(plan, descriptors: Sequence[dict[str, Any]]) -> None:
++    """Reject divergent ZeRO-3 vision gathers using the already shared descriptors."""
++    if not hasattr(plan, "validate_pack_coverage"):
++        raise RuntimeError("Packed ZeRO-3 requires Megatron Core with SequencePackingPlan.validate_pack_coverage.")
++
++    def populated(fields, key):
++        shape = fields.get(key, ((),))[0]
++        return bool(shape) and all(dim > 0 for dim in shape)
++
++    visual_ids = set()
++    for gid, descriptor in enumerate(descriptors):
++        fields = descriptor["fields"]
++        if descriptor["adapter"] == "qwen_vl" and (
++            (populated(fields, "pixel_values") and populated(fields, "image_grid_thw"))
++            or (populated(fields, "pixel_values_videos") and populated(fields, "video_grid_thw"))
++        ):
++            visual_ids.add(gid)
++    plan.validate_pack_coverage(visual_ids, feature="ZeRO-3 vision (use ZeRO-2 for text-only or empty packs)")
++
++
  def wrap_prepared_data_iterator(
      data_iterator: Any,
      model_config: Any,
-@@ -127,11 +175,23 @@ def wrap_prepared_data_iterator(
+@@ -127,11 +195,24 @@ def wrap_prepared_data_iterator(
      pg_collection: ProcessGroupCollection,
      *,
      fold_alignment_padding: bool = False,
 +    prepared_sample_cache_dir: str | None = None,
 +    logical_micro_batch_size: int | None = None,
++    require_packed_vision: bool = False,
  ) -> tuple[RerunDataIterator, int, float, float]:
      """按Core装箱计划处理模型自有payload，保持全局逻辑样本数不变。"""
      pg = pg_collection
@@ -651,7 +696,7 @@ index 1f8447665..991c2534a 100644
      if pg.gtp_remat is not None and pg.gtp_remat.size() > 1:
          raise ValueError("prepared payload尚不支持GTP rematerialization。")
      samples = []
-@@ -148,15 +208,18 @@ def wrap_prepared_data_iterator(
+@@ -148,15 +229,20 @@ def wrap_prepared_data_iterator(
          error = f"{type(exc).__name__}: {exc}"
      errors = [None] * pg.dp_cp.size()
      dist.all_gather_object(errors, error, group=pg.dp_cp)
@@ -669,13 +714,15 @@ index 1f8447665..991c2534a 100644
 -    if len(set(digests)) != 1:
 -        raise ValueError("原静态CP副本的数据内容或payload形状不一致，拒绝路由。")
 +    digest = hashlib.sha256(
-+        json.dumps((gathered, bool(prepared_sample_cache_dir), logical_micro_batch_size), sort_keys=True).encode()
++        json.dumps(
++            (gathered, bool(prepared_sample_cache_dir), logical_micro_batch_size, require_packed_vision), sort_keys=True
++        ).encode()
 +    ).hexdigest()
 +    _check_packing_agreement(digest, pg, "sample descriptors")
      offsets = [0]
      for items in gathered:
          offsets.append(offsets[-1] + len(items))
-@@ -171,39 +234,46 @@ def wrap_prepared_data_iterator(
+@@ -171,39 +257,48 @@ def wrap_prepared_data_iterator(
      lengths = [
          (gid, math.ceil(descriptor["length"] / alignment) * alignment) for gid, descriptor in enumerate(descriptors)
      ]
@@ -685,8 +732,10 @@ index 1f8447665..991c2534a 100644
 +    if logical_micro_batch_size is not None and all(len(items) == len(gathered[0]) for items in gathered):
 +        plan_kwargs["logical_micro_batch_size"] = logical_micro_batch_size
 +    plan = build_sequence_packing_plan(lengths, model_config, pg_collection=pg, **plan_kwargs)
-+    if pg.tp.size() > 1:
++    if pg.tp.size() > 1 or require_packed_vision:
 +        _check_packing_agreement(hashlib.sha256(repr(plan.assignments).encode()).hexdigest(), pg, "assignments")
++    if require_packed_vision:
++        _validate_packed_vision(plan, descriptors)
      device = torch.device("cuda", torch.cuda.current_device())
 -    received = route_samples(samples, descriptors, offsets, plan.assignments, pg_collection=pg, device=device)
 +    if prepared_sample_cache_dir is None:
@@ -747,12 +796,17 @@ index 1f8447665..991c2534a 100644
          batches.append(batch)
      if dist.get_rank() == 0:
 diff --git a/src/megatron/bridge/training/train.py b/src/megatron/bridge/training/train.py
-index 81f0e233c..225fa22a2 100644
+index 81f0e233c..c28d022ac 100644
 --- a/src/megatron/bridge/training/train.py
 +++ b/src/megatron/bridge/training/train.py
-@@ -957,6 +957,10 @@ def train_step(
+@@ -956,7 +956,15 @@ def train_step(
+                     get_num_microbatches(),
                      pg_collection,
                      prepared_samples=getattr(global_state.cfg.dataset, "uses_prepared_global_batch_packing", False),
++                    require_packed_vision=(
++                        getattr(global_state.cfg.ddp, "use_megatron_fsdp", False)
++                        and global_state.cfg.ddp.data_parallel_sharding_strategy == "optim_grads_params"
++                    ),
                      fold_alignment_padding=getattr(global_state.cfg.dataset, "fold_alignment_padding", False),
 +                    prepared_sample_cache_dir=getattr(global_state.cfg.dataset, "prepared_sample_cache_dir", None),
 +                    logical_micro_batch_size=getattr(
@@ -762,7 +816,7 @@ index 81f0e233c..225fa22a2 100644
                  has_wrapped_data_iterator = True
                  rerun_data_iterator = packed_data_iterator
 diff --git a/tests/unit_tests/training/test_payload_packing.py b/tests/unit_tests/training/test_payload_packing.py
-index 1e1250ecc..4eab41709 100644
+index 1e1250ecc..1c0400f51 100644
 --- a/tests/unit_tests/training/test_payload_packing.py
 +++ b/tests/unit_tests/training/test_payload_packing.py
 @@ -131,7 +131,8 @@ def test_model_forward_capabilities_are_explicit():
@@ -775,7 +829,7 @@ index 1e1250ecc..4eab41709 100644
      from megatron.bridge.data.builders.direct_hf_sft import DirectHFSFTDatasetConfig, build_direct_hf_sft_split
      from megatron.bridge.data.sources.hf import HFDatasetSourceConfig
  
-@@ -155,5 +156,62 @@ def test_builder_rejects_model_adapter_contract_mismatch():
+@@ -155,5 +156,80 @@ def test_builder_rejects_model_adapter_contract_mismatch():
              ]
          }
      ]
@@ -838,3 +892,21 @@ index 1e1250ecc..4eab41709 100644
 +        for start, sample in zip(offsets, rows):
 +            valid[start : start + sample.sequence_length] = True
 +        torch.testing.assert_close(~mask[0], valid)
++
++
++def test_zero3_vision_coverage_checks_all_packs_before_routing():
++    from megatron.core.datasets.data_schedule import SequencePackingPlan
++
++    from megatron.bridge.training.payload_packing import _validate_packed_vision
++
++    def descriptor(**fields):
++        return {"adapter": "qwen_vl", "fields": {k: (shape, "torch.float32") for k, shape in fields.items()}}
++
++    text = descriptor()
++    image = descriptor(pixel_values=(4, 8), image_grid_thw=(1, 3))
++    video = descriptor(pixel_values_videos=(8, 8), video_grid_thw=(1, 3))
++    plan = SequencePackingPlan((((0, 1), (0, 1), (2,)),), True)
++    _validate_packed_vision(plan, [text, image, video])
++    for invalid in (text, descriptor(image_grid_thw=(1, 3)), descriptor(pixel_values=(0, 8), image_grid_thw=(1, 3))):
++        with pytest.raises(ValueError, match="ZeRO-3 vision.*rank 2"):
++            _validate_packed_vision(plan, [text, image, invalid])

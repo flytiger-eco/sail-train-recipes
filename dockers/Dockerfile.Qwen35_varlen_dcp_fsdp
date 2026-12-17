@@ -8,6 +8,7 @@ FROM ${BASE_IMAGE}
 ARG GIT_PROXY
 ARG GIT_SSL_VERIFY
 ARG MEGATRON_BRIDGE_COMMIT=7bd66ba0001d39f04523c7317d61d342ff9dddd0
+ARG MEGATRON_LM_BRANCH=dev
 ARG MEGATRON_LM_DEV_SHA
 
 ENV DEBIAN_FRONTEND=noninteractive \
@@ -40,7 +41,7 @@ RUN git checkout "$MEGATRON_BRIDGE_COMMIT" \
     && git apply /tmp/qwen35-native-bridge.patch \
     && GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
         git -c http.proxy="$GIT_PROXY" -c http.sslVerify="$GIT_SSL_VERIFY" \
-        clone --depth 1 --single-branch --branch dev \
+        clone --depth 1 --single-branch --branch "$MEGATRON_LM_BRANCH" \
         https://github.com/flytiger-eco/Megatron-LM-for-sail.git 3rdparty/Megatron-LM \
     && { test -z "$MEGATRON_LM_DEV_SHA" || test "$(git -C 3rdparty/Megatron-LM rev-parse HEAD)" = "$MEGATRON_LM_DEV_SHA"; } \
     && git -C 3rdparty/Megatron-LM rev-parse HEAD \

@@ -33,15 +33,24 @@ NUM_WORKERS="${NUM_WORKERS:-0}"
 PRETRAINED_CHECKPOINT="${PRETRAINED_CHECKPOINT:-${PPU_RECIPES_ROOT}/output/megatron_checkpoints/Qwen3.5-27B-fsdp-dtensor}"
 TAG_SUFFIX="${TAG_SUFFIX:-}"
 SAVE_INTERVAL="${SAVE_INTERVAL:-0}"
-RECOMPUTE="${RECOMPUTE:-block}"
-
-TP="${TP:-2}"
+# Opt in with FSDP_SHARDING_STRATEGY=optim_grads_params. Keep GBS=192
+# on 16 devices and leave enough space to disable activation recomputation.
+if [[ "${FSDP:-1}:${DYNAMIC_CP:-1}:${FSDP_SHARDING_STRATEGY:-optim_grads}" == 1:1:optim_grads_params ]]; then
+    TP="${TP:-1}"
+    MBS="${MBS:-6}"
+    GA="${GA:-2}"
+    MAX_SEQLEN_PER_RANK="${MAX_SEQLEN_PER_RANK:-4096}"
+    RECOMPUTE="${RECOMPUTE:-none}"
+else
+    TP="${TP:-2}"
+    MBS="${MBS:-12}"
+    GA="${GA:-8}"
+    MAX_SEQLEN_PER_RANK="${MAX_SEQLEN_PER_RANK:-8192}"
+    RECOMPUTE="${RECOMPUTE:-block}"
+fi
 PP="${PP:-1}"
 CP="${CP:-1}"
-MBS="${MBS:-12}"
-GA="${GA:-8}"
 DYNAMIC_CP="${DYNAMIC_CP:-1}"
-MAX_SEQLEN_PER_RANK="${MAX_SEQLEN_PER_RANK:-8192}"
 
 # FSDP ZeRO-2 + grad/param overlap are the defaults for this sweep; append any
 # extra entrypoint flags through EXTRA_ARGS.

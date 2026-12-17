@@ -38,7 +38,7 @@ CP="${CP:-1}"
 MBS="${MBS:-12}"
 GA="${GA:-8}"
 DYNAMIC_CP="${DYNAMIC_CP:-1}"
-MAX_SEQLEN_PER_RANK="${MAX_SEQLEN_PER_RANK:-14336}"
+MAX_SEQLEN_PER_RANK="${MAX_SEQLEN_PER_RANK:-16384}"
 
 # FSDP ZeRO-2 + grad/param overlap are the defaults for this sweep; append any
 # extra entrypoint flags through EXTRA_ARGS.

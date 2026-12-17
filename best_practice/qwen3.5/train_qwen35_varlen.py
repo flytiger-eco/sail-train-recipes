@@ -599,7 +599,21 @@ def build_config(args: argparse.Namespace) -> ConfigContainer:
         cfg.dataset.pad_to_max_length = False
         cfg.dataset.dataloader_type = "single"
         if args.enable_fsdp and args.fsdp_sharding_strategy != "optim_grads":
-            raise ValueError("本轮global packing的FSDP合同仅支持V1 ZeRO2 optim_grads。")
+            if not (
+                args.fsdp_sharding_strategy == "optim_grads_params"
+                and args.model_size == "27b"
+                and args.dynamic_cp
+                and args.enable_grad_overlap
+                and (world_size, tp, pp, cp) == (16, 1, 1, 1)
+            ):
+                raise ValueError("Packed FSDP requires ZeRO-2 or the 16-device 27B TP1 Dynamic CP ZeRO-3 profile.")
+            from megatron.core.datasets.data_schedule import SequencePackingPlan
+
+            if not hasattr(SequencePackingPlan, "validate_pack_coverage") or not getattr(
+                cfg.model, "supports_packed_vision_zero3", False
+            ):
+                raise RuntimeError("Rebuild with the packed ZeRO-3 Core and Bridge updates.")
+            cfg.model.vision_dp_when_cp = False
         logger.info(
             "GLOBAL_PACKING_CONFIG logical_MBS=%s logical_GA=%s GBS=%s physical_MBS=1 dynamic_cp=%s",
             args.mbs,
