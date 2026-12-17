@@ -16,6 +16,7 @@ This task is real PPO continuation training, not the older SceneE single-box env
 | PhysX patch | CUDA 13 / CCCL paths, strict single-device headless CUDA, cp310/pybind compatibility, Fabric/replicator guards and tendon setter; assembly adds the USD gravity workaround without replacing the paired tensor binding |
 | Warp | v1.5.0, `75544dfa34d46262e05900c13fa66d91f35e63dd`; source rebuild, `sm_89`, dynamic PPU cudart/NVRTC, MathDx disabled, CUDA 13 and CUB iterator compatibility |
 | WBC motion-loader patch | Drain producer queues before joining workers to avoid the historical producer/consumer lifecycle blockage; bounded worker cleanup |
+| WBC gradient checks | Optional batched nonfinite detection with per-parameter fallback. Disabled by default. |
 | Runtime dependencies | Recorded inventory and overlays, supplemented by explicit Isaac Sim 4.5 training/asset components and their official metadata dependencies (including osqp, qdldl and pyperclip); TRL 0.28.0 remains pinned; not a complete hash-locked install closure |
 | Training adapter | Parameterized source/venv/staging paths, Kit-before-heavy-import ordering and PPU operator shims; removes historical forced exits and releases visualization and replication callbacks, tensor views, the environment and Kit in that order |
 | Adapter deviations | Historical glob acceleration and memory-probe instrumentation are not included. Startup timing and cleanup equivalence to the historical adapter have not been established |
@@ -157,6 +158,8 @@ docker exec "$CONTAINER" "$PY310" "$DRIVERS/acquire_assets.py" fetch \
 ```
 
 ## 5. Launch Real Continuation Training from the Host
+
+The [batched gradient check](#optional-batched-gradient-check) is optional. The command below uses the original checks unless you enable it explicitly.
 
 ```bash
 export TERRAIN=plane
@@ -310,3 +313,38 @@ The wall timer included initialization, training, saving, shutdown and checkpoin
 **Optional reuse.** Preserve a private copy of `/usr/local/PPU_SDK/rtccache` from a trusted, compatible runtime after training stops. For a disposable container, mount a writable copy before starting the job so it survives removal. In step 2, place `-v "${RTC_CACHE:?Set a private cache directory}:/usr/local/PPU_SDK/rtccache"` before the image name. Use an absolute host directory outside the workspace and data mounts. Initialize it with the required compatibility files. Use a separate copy per job and start from a matching seed cache when the image, driver, SDK or device changes. Keep the model, motion index, sampler settings and training budget fixed.
 
 **Remaining limits.** Both processes shut down normally, but the logs contain Vulkan, extension and USD type errors. The prepared runtime reused processed inputs. These runs do not validate a fresh installation, all motions, convergence or the historical cross-device quality gate, which remains failed.
+
+### Host affinity and gradient checks
+
+The [single-card trials](../performance/wbc-tuning.csv) kept the prepared runtime, populated SDK cache, seed, starting checkpoint, indexed motions, 20 updates and checks above. Each job used one idle M890 in its own offline container. A and B in the CSV identify two physical devices. Trials ran in the listed order within each device. The diagnostic saved a checkpoint every update. Step 5 retains the longer training schedule and its original save cadence.
+
+Compare throughput over updates 6–20 within the same device and timing mode. Wall time also includes startup, I/O and shutdown. Use `ppu-smi topo -m` to find the CPU list and NUMA node local to the device. To try local placement, insert `--cpuset-cpus="$LOCAL_CPUS" --cpuset-mems="$LOCAL_NODE"` before the image in step 2. Use only CPUs and memory nodes available to the job. Omit both flags for the control.
+
+| Measurement on device A | Default placement | Local placement | Rate change |
+| --- | ---: | ---: | ---: |
+| Without events, default first | 23,514 steps/s | 23,876 steps/s | +1.54% |
+| With events, local first | 23,726 steps/s | 23,914 steps/s | +0.79% |
+
+![M890 PPO phase timings by host placement](../performance/wbc-ppo.png)
+
+For the [PPO profile](../performance/wbc-ppo.csv), record start and end events on the current Torch stream at the trainer timer boundaries. Synchronize the end of each PPO update, then sum each phase over five epochs and four minibatches. Average the 15 retained updates. Stream intervals include host submission gaps. They do not measure device utilization or Tensor Core activity. On the local node, backward took 843 ms, forward 426 ms, and gradient checks plus clipping 273 ms out of 1,660 ms. The profile used the original checks.
+
+#### Optional batched gradient check
+
+The original loop transfers a Boolean result to the host for each NaN and infinity test. With `WBC_BATCH_GRAD_CHECK=1`, the single-device path reduces the same flags on the device and reads a single result on the finite path. Any flagged gradient triggers the original per-parameter check, diagnostic, gradient clearing and skipped update. Mixed devices keep the original loop. Gradient clipping, its 0.1 limit and the optimizer are unchanged.
+
+Build the image and runtime with the updated WBC patch. In step 5, set `export WBC_BATCH_GRAD_CHECK=1` before training. Use `unset WBC_BATCH_GRAD_CHECK` to restore the default, or set it to `0` for an explicit control. Use a fresh run name for each job. The launch command records the flag in `launch.json`.
+
+| Device A, local placement, no events | Collection (ms/update) | Learning (ms/update) | Steps/s |
+| --- | ---: | ---: | ---: |
+| Original checks | 2,430.6 | 1,685.7 | 23,876 |
+| Batched checks | 2,423.3 | 1,652.7 | 24,118 |
+| Option disabled | 2,425.9 | 1,676.4 | 23,969 |
+
+Relative to the first local control, batched checks reduced learning time by 1.96% and increased the pooled rate by 1.01%. Relative to the subsequent run with the option disabled, the changes were 1.42% less learning time and +0.62% throughput. Device B achieved 24,134 steps/s with batching. Its subsequent control was stopped before training when a second process appeared on the device. That pair is excluded. No multi-device rate is reported.
+
+**Validation.** The visible device and model inputs were checked before each run. Across completed trials, the 11,443 training draws, all 20 logged reward, entropy, episode length and tracking records, and 55 policy plus 17 value tensors matched the warm control. The first load and initialization draws sometimes differed before the training marker. The CSV lists the mismatches against the control. Final tensor equality covers this seed and short horizon.
+
+A separate fault test compared the upstream and patched clipping methods with the option unset, off and on. Ten cases on both CPU and M890 covered finite, zero, missing and nonfinite gradients, including multiple failures. The first failing parameter, skipped updates and final weights matched. The M890 test required the existing Torch concatenation workaround, also active in training. Without it, even the original clip operation failed on this runtime.
+
+**Scope.** These incremental runs used a prepared installation with the trainer under test mounted from the pinned source. They are single observations per setting. Preserve the default until more seeds and longer runs confirm the benefit. Kit errors remained in all runs. The clean build, full budget and cross-device quality checks remain open.

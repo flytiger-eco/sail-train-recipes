@@ -60,6 +60,8 @@ def validate_args():
     seed = os.environ.get('SEED', '1337')
     if seed not in ('1337', '2026'):
         raise RuntimeError('Use SEED=1337 or SEED=2026 with separate output names')
+    if os.environ.get('WBC_BATCH_GRAD_CHECK', '0') not in ('0', '1'):
+        raise RuntimeError('Use WBC_BATCH_GRAD_CHECK=0 or 1')
     return int(seed)
 
 
@@ -114,9 +116,11 @@ def host():
     shutil.copyfile(source, checkpoint)
     if digest(checkpoint) != digest(source):
         raise RuntimeError('Checkpoint copy differs from the official input')
+    grad_check = os.environ.get('WBC_BATCH_GRAD_CHECK', '0')
     command = ['docker', 'exec', '-e', f'ROOT={root}', '-e', f'RUN_DIR={run_dir}',
         '-e', f'MODEL_RUN={model_dir}', '-e', f'MODEL_INPUT={model}', '-e', f'ASSET_LOCK={lock}',
         '-e', f'DATA_INPUT={data}', '-e', f'SEED={seed}',
+        '-e', f'WBC_BATCH_GRAD_CHECK={grad_check}',
         '-e', f'EXPECTED_UUID={uuid}', os.environ['CONTAINER'], 'python3',
         '/opt/EmbodiedAI.GEAR-SONIC-NVlabs/drivers/launch_train.py', '--inside']
     exclusive_json(run_dir / 'launch.json', {'container_id': info['Id'], 'image_id': info['Image'],
@@ -170,6 +174,10 @@ def inside():
         raise RuntimeError('Container input identity differs from the verified host launch')
     environment = json.loads((root / 'runtime/environment.json').read_text())
     env = {**os.environ, **environment, 'CUDA_VISIBLE_DEVICES': '0', 'RECIPE_RUN_DIR': str(run_dir)}
+    if env.get('WBC_BATCH_GRAD_CHECK') == '1':
+        trainer = Path(env['WBC_REPO']) / 'gear_sonic/trl/trainer/ppo_trainer.py'
+        if 'WBC_BATCH_GRAD_CHECK' not in trainer.read_text():
+            raise RuntimeError('Rebuild the image and runtime with the batched gradient check patch')
     check(0, os.environ['EXPECTED_UUID'])
     python = root / 'runtime/venv310/bin/python'
     # Checkpoint inspection occurs in a separate process, not before Kit in the

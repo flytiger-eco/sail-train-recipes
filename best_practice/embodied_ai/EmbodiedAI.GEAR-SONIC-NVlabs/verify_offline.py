@@ -288,7 +288,10 @@ class DeliveryChecks(unittest.TestCase):
                "PYTHONDONTWRITEBYTECODE": "1", "PATH": str(stubs) + ":" + os.environ["PATH"]}
         result = execute(["bash", str(HERE / "train.sh")], env=env)
         self.assertEqual(result.returncode, 78, result.stderr)
-        for values in ({"PPU": "-1"}, {"TERRAIN": "trimesh"}, {"RUN_NAME": "../bad"}, {"PPU": ""}):
+        for flag in ("0", "1"):
+            result = execute(["bash", str(HERE / "train.sh")], env={**env, "WBC_BATCH_GRAD_CHECK": flag})
+            self.assertEqual(result.returncode, 78, result.stderr)
+        for values in ({"WBC_BATCH_GRAD_CHECK": "yes"}, {"PPU": "-1"}, {"TERRAIN": "trimesh"}, {"RUN_NAME": "../bad"}, {"PPU": ""}):
             with self.subTest(values=values):
                 result = execute(["bash", str(HERE / "train.sh")], env={**env, **values})
                 self.assertNotEqual(result.returncode, 0)

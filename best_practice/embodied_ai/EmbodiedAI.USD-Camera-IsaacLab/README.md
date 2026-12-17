@@ -65,4 +65,24 @@ CAMERA_BLOCK_DIM=256 bash run.sh
 
 For the quality check, render each live step again at both alternative sizes before advancing physics. Across 100 steps and two cameras per size, RGBA, RGB, planar depth, normals, shape indices, semantic labels, instance labels and derived IDs matched the default byte for byte. Body poses stayed unchanged during these extra renders. Every saved label mapping passed in the timed trials. Independent rollouts still showed pose differences. The small observed gain leaves the option experimental and the RTX comparison above unresolved.
 
+### Live physics and host affinity
+
+These [M890 trials](../performance/camera-physics.csv) keep both cameras at 64 threads, both physics substeps, all eight objects and all outputs. Each timing run uses steps 11–100. Compare configurations within a series. Each configuration has three runs in the first two series.
+
+| Experiment | Setting | Mean full step (ms) | Change vs control |
+| --- | --- | ---: | ---: |
+| CPU and memory placement | Default | 6.542 | Reference |
+| CPU and memory placement | Device-local NUMA node | 6.529 | −0.21% |
+| MJWarp constraint rows | 300 (default) | 6.587 | Reference |
+| MJWarp constraint rows | 160 | 6.596 | +0.14% |
+| MJWarp constraint rows | 128 | 6.572 | −0.22% |
+
+The affinity experiment used Docker CPU and memory sets from `ppu-smi topo -m`. The capacity experiment changed only `sim_cfg.physics.solver_cfg.njmax` before creating the simulation context. Both effects were smaller than the spread among the respective control runs. Every saved frame passed the label mapping check. Independent trajectories differed, including among controls.
+
+**Where time went.** Two additional runs per capacity sampled all 1,200 solver substeps and synchronized after `sim.step()`. The maximum was 104 constraint rows and 28 of 48 contact slots, with no overflow. At the default capacity, physics averaged 5.174 ms of a 6.596 ms instrumented step. With 160 and 128 rows, physics averaged 5.214 and 5.239 ms. Over the 540 timed steps, physics time correlated with the summed solver iterations of both substeps (Pearson r = 0.836). Steps with six iterations averaged 4.621 ms (120 samples). Steps with eight averaged 5.676 ms (119 samples). Preserve the solver tolerance and iteration limit.
+
+**Kernel launch study.** A separate diagnostic changed one MJWarp block dimension at a time. Physics took 5.200 ms at the default 32 threads, 5.119 and 5.135 ms at 64 and 128 threads for blocked Cholesky, and 5.208 ms for each larger line-search block. Each setting had only one run. All 1,000 substeps had clear overflow flags. A preliminary wrapper hid the constructor signature from IsaacLab and reduced the effective limit to 64 rows. Those two trials overflowed and were discarded. The corrected probe preserved the signature, checked the actual 300-row and 48-contact limits, and traced the launched block dimensions.
+
+The launcher keeps the original physics settings. Smaller buffers could truncate contacts in another scene. The kernel trials lack repeatability and matched-state numerical checks.
+
 [Paired data and timing definitions](../performance/README.md)

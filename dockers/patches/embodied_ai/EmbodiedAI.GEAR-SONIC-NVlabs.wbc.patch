@@ -43,3 +43,27 @@ diff --git a/gear_sonic/utils/motion_lib/motion_lib_base.py b/gear_sonic/utils/m
  
                  self.res_non_nav_dataset = res_acc.copy()
  
+diff --git a/gear_sonic/trl/trainer/ppo_trainer.py b/gear_sonic/trl/trainer/ppo_trainer.py
+--- a/gear_sonic/trl/trainer/ppo_trainer.py
++++ b/gear_sonic/trl/trainer/ppo_trainer.py
+@@ -2052,8 +2052,18 @@
+         args = self.args
+         model = self.model
+
+-        # Check for NaN/Inf in gradients
+-        for name, param in model.named_parameters():
++        # Synchronize once on the common finite path. Keep the original
++        # per-parameter diagnostic for failures and mixed-device models.
++        parameters = model.named_parameters()
++        if os.environ.get("WBC_BATCH_GRAD_CHECK") == "1":
++            parameters = [(n, p) for n, p in parameters if p.grad is not None]
++            if len({p.grad.device for _, p in parameters}) == 1:
++                flags = []
++                for _, p in parameters:
++                    flags.extend((torch.isnan(p.grad).any(), torch.isinf(p.grad).any()))
++                if not torch.stack(flags).any():
++                    parameters = ()
++        for name, param in parameters:
+             if param.grad is not None and (
+                 torch.isnan(param.grad).any() or torch.isinf(param.grad).any()
+             ):

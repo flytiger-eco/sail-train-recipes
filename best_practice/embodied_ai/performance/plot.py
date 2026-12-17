@@ -120,9 +120,43 @@ def wbc_cache():
     save(fig, "wbc-cache")
 
 
+def ppo_stages():
+    with (ROOT / "wbc-ppo.csv").open(encoding="utf-8") as src:
+        runs = {r["affinity"]: r for r in csv.DictReader(src)}
+    names = [
+        ("Backward", "backward_ms"), ("Forward", "forward_ms"),
+        ("Gradient checks and clipping", "check_and_clip_ms"),
+        ("Optimizer", "optimizer_ms"), ("Minibatch preparation", "minibatch_ms"),
+        ("Loss", "loss_ms"), ("Statistics", "stats_ms"),
+    ]
+    fig = plt.figure(figsize=(11, 4.6), facecolor="white")
+    fig.text(.04, .905, "E   M890 PPO update", size=18, weight="bold", color=INK)
+    fig.text(.04, .836, "Mean milliseconds per update   /   20 minibatches   /   original gradient checks",
+             size=10.5, color=MUTED)
+    ax = fig.add_axes([.29, .105, .64, .65])
+    ax.axis("off")
+    ax.set_ylim(len(names) - .5, -.5)
+    ax.set_xlim(0, 1000)
+    ax.axvline(0, color="#BBCBD3", lw=1)
+    for i, (label, key) in enumerate(names):
+        ax.text(-.02, i, label, ha="right", va="center", fontsize=10.5, color=INK,
+                transform=ax.get_yaxis_transform())
+        for offset, scope, color in [(-.18, "default", INK), (.18, "local", BLUE)]:
+            ms = float(runs[scope][key])
+            ax.barh(i + offset, ms, height=.29, color=color)
+            ax.annotate(f"{ms:.1f}", (ms, i + offset), xytext=(5, 0), textcoords="offset points",
+                        color=color, weight="bold", va="center", fontsize=9)
+    fig.text(.76, .91, "■ Default placement", color=INK, weight="bold")
+    fig.text(.76, .85, "■ Local NUMA node", color=BLUE, weight="bold")
+    fig.text(.04, .035, "Stream events over updates 6–20. Gaps between measured stages are excluded.",
+             size=10, color=MUTED)
+    save(fig, "wbc-ppo")
+
+
 if __name__ == "__main__":
     overview()
     wbc_cache()
+    ppo_stages()
     chart("amp-forward", "B   Humanoid AMP", "Three forward passes   /   ms per batch of 4,096   /   excludes physics and learning", [
         ("Eager   ·   lower is faster", "B eager", ["Trial 1", "Trial 2", "Trial 3"], 3),
         ("Captured   ·   lower is faster", "B graph", ["Trial 1", "Trial 2", "Trial 3"], 3)])
