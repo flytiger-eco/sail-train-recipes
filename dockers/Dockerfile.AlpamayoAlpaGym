@@ -1,0 +1,147 @@
+# M890 compatibility build. The official tiny-cuda-nn revision remains in versions.lock.json.
+ARG BASE_IMAGE=pkg.flytiger-eco.com/docker_release/llm:sdk2.2.0-pytorch2.10.0-ubuntu24.04-cuda13.0-py312-20261008
+FROM ${BASE_IMAGE} AS base
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_INPUT=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 GIT_LFS_SKIP_SMUDGE=1 GIT_TERMINAL_PROMPT=0 \
+    COSMOS_NCCL_SO_FILE=/usr/local/pccl/nccl_wrapper/lib/libnccl.so.2
+COPY dockers/alpamayo/Alpamayo.AlpaGym/build_*.py dockers/alpamayo/Alpamayo.AlpaGym/setup_image.py dockers/alpamayo/Alpamayo.AlpaGym/versions.lock.json dockers/alpamayo/Alpamayo.AlpaGym/verify_m890.py /opt/alpamayo-alpagym/dockers/alpamayo/Alpamayo.AlpaGym/
+COPY dockers/patches/alpagym-gsplat.patch dockers/patches/alpagym-tinycudann.patch /opt/alpamayo-alpagym/dockers/patches/
+WORKDIR /opt/alpamayo-alpagym
+
+FROM base AS gsplat_m890
+RUN python3 -B /opt/alpamayo-alpagym/dockers/alpamayo/Alpamayo.AlpaGym/build_m890.py gsplat \
+    --work-dir /opt/alpamayo-alpagym/workspace/gsplat --jobs 4 || \
+    { tail -n 60 /opt/alpamayo-alpagym/workspace/*/build.log; exit 1; }
+
+FROM base AS tinycudann_m890
+RUN python3 -B /opt/alpamayo-alpagym/dockers/alpamayo/Alpamayo.AlpaGym/build_m890.py tinycudann \
+    --work-dir /opt/alpamayo-alpagym/workspace/tinycudann --jobs 4 || \
+    { tail -n 60 /opt/alpamayo-alpagym/workspace/*/build.log; exit 1; }
+
+FROM base AS kernels_m890
+RUN python3 -B /opt/alpamayo-alpagym/dockers/alpamayo/Alpamayo.AlpaGym/build_nurec_extensions.py \
+    --work-dir /opt/alpamayo-alpagym/workspace/kernels --jobs 4 || \
+    { tail -n 60 /opt/alpamayo-alpagym/workspace/*/build.log; exit 1; }
+
+FROM base AS shaders_m890
+RUN python3 -B /opt/alpamayo-alpagym/dockers/alpamayo/Alpamayo.AlpaGym/build_shaders.py \
+    --build-toolchain --components-dir /opt/alpamayo-alpagym/workspace/nurec-components \
+    --work-dir /opt/alpamayo-alpagym/workspace/shaders --jobs 6 || \
+    { tail -n 60 /opt/alpamayo-alpagym/workspace/*/build.log; exit 1; }
+
+FROM shaders_m890 AS m890_renderer
+WORKDIR /opt/alpamayo-alpagym/workspace
+COPY --from=kernels_m890 /opt/alpamayo-alpagym/workspace/kernels/source/ ./sources/nurec/
+COPY --from=shaders_m890 /opt/alpamayo-alpagym/workspace/shaders/install/nurec/ ./sources/nurec/nurec/
+COPY --from=kernels_m890 /opt/alpamayo-alpagym/workspace/kernels/kernel-build.json ./kernels/
+COPY --from=gsplat_m890 /opt/alpamayo-alpagym/workspace/gsplat/install/ ./gsplat/install/
+COPY --from=gsplat_m890 /opt/alpamayo-alpagym/workspace/gsplat/m890-build.json ./gsplat/
+COPY --from=tinycudann_m890 /opt/alpamayo-alpagym/workspace/tinycudann/install/ ./tinycudann/install/
+COPY --from=tinycudann_m890 /opt/alpamayo-alpagym/workspace/tinycudann/m890-build.json ./tinycudann/
+ENV PYTHONPATH=/opt/alpamayo-alpagym/workspace/sources/nurec:/opt/alpamayo-alpagym/workspace/gsplat/install:/opt/alpamayo-alpagym/workspace/tinycudann/install
+RUN python3 -B /opt/alpamayo-alpagym/dockers/alpamayo/Alpamayo.AlpaGym/verify_m890.py
+CMD ["/bin/bash"]
+
+FROM m890_renderer AS m890_nurec_python
+COPY dockers/requirements/alpamayo/Alpamayo.AlpaGym.nurec.json /opt/alpamayo-alpagym/dockers/requirements/alpamayo/
+COPY dockers/alpamayo/Alpamayo.AlpaGym/fetch_nurec.py /opt/alpamayo-alpagym/dockers/alpamayo/Alpamayo.AlpaGym/
+RUN python3 -B /opt/alpamayo-alpagym/dockers/alpamayo/Alpamayo.AlpaGym/fetch_nurec.py /tmp/nurec-pypi && \
+    python3 -m pip install --no-cache-dir --no-deps --no-index --no-build-isolation --target /opt/nurec-python /tmp/nurec-pypi/* && \
+    rm -rf /tmp/nurec-pypi && mkdir /opt/nurec-python/python && \
+    ln -s ../runfiles /opt/nurec-python/python/runfiles
+ENV PYTHONPATH=/opt/nurec-python:${PYTHONPATH}
+WORKDIR /opt/alpamayo-alpagym/workspace/sources/nurec
+ENV SLANGC_PATH=/opt/alpamayo-alpagym/workspace/nurec-components/slang-build/Release/bin/slangc RUNFILES_DIR=/opt/nurec-runfiles
+RUN rm -rf /opt/nurec-python/slangtorch/bin && mkdir "$RUNFILES_DIR" && ln -s "$PWD" "$RUNFILES_DIR/nurec_repo" && \
+    python3 -B -c 'from slangtorch.slangtorch import slangcPath; from python.runfiles import runfiles; import os; assert slangcPath == os.environ["SLANGC_PATH"] and os.access(slangcPath, os.X_OK); assert os.path.isfile(runfiles.Create().Rlocation("nurec_repo/nurec/libs/slang_gaussians/collector/collector.slang-module"))'
+RUN python3 -B -c 'import nurec, click_default_group, cv2, ncore.data, grpc_health.v1.health, omegaconf, zarr, simplejpeg; from pxr import Usd; from python.runfiles import runfiles; print(nurec.__version__, Usd.GetVersion())'
+CMD ["/bin/bash"]
+
+FROM m890_nurec_python AS m890_lietorch
+COPY dockers/alpamayo/Alpamayo.AlpaGym/build_lietorch.py /opt/alpamayo-alpagym/dockers/alpamayo/Alpamayo.AlpaGym/
+RUN python3 -B /opt/alpamayo-alpagym/dockers/alpamayo/Alpamayo.AlpaGym/build_lietorch.py
+RUN python3 -B -c 'import torch, lietorch, lietorch_backends, lietorch_extras'
+
+FROM m890_lietorch AS m890_scatter
+RUN set -eu; \
+    rev=6cf77c420f837a427b0d57965e414d68c1bd89ec; \
+    grep -F "torch_scatter built for commit $rev" deps/python/requirements_3_13_common.in; \
+    mkdir /tmp/scatter-src; cd /tmp/scatter-src; \
+    curl -fsSL --retry 3 --max-time 300 "https://codeload.github.com/rusty1s/pytorch_scatter/tar.gz/$rev" -o source.tar.gz; \
+    echo "88e115b675a3226f70d6309f6b9814350a811b00ee3f3048f53b801c5ce64fac  source.tar.gz" | sha256sum -c -; \
+    tar -xzf source.tar.gz --strip-components=1; \
+    CUDA_HOME=/usr/local/PPU_SDK/CUDA_SDK PATH=/usr/local/PPU_SDK/CUDA_SDK/bin:$PATH \
+    TORCH_CUDA_ARCH_LIST=8.9 MAX_JOBS=2 FORCE_CUDA=1 \
+    python3 -m pip install --no-cache-dir --no-index --no-deps --no-build-isolation --target /opt/nurec-python .; \
+    cd /; rm -rf /tmp/scatter-src
+RUN python3 -B -c 'import torch, torch_scatter; assert torch.ops.torch_scatter.cuda_version() > 0'
+
+FROM m890_scatter AS m890_ppisp
+RUN set -eu; \
+    rev=a247368047651db2e03e6f97a36e4f5bebbe5c5f; \
+    grep -F 'ppisp-1.3.0+gita247368' deps/python/requirements_3_13_common.in; \
+    git init /tmp/ppisp-src; cd /tmp/ppisp-src; \
+    git fetch --depth=1 https://github.com/nv-tlabs/ppisp.git "$rev"; git checkout --detach FETCH_HEAD; \
+    test "$(git rev-parse HEAD)" = "$rev"; \
+    CUDA_HOME=/usr/local/PPU_SDK/CUDA_SDK PATH=/usr/local/PPU_SDK/CUDA_SDK/bin:$PATH \
+    TORCH_CUDA_ARCH_LIST=8.9 MAX_JOBS=2 \
+    python3 -m pip install --no-cache-dir --no-index --no-deps --no-build-isolation --target /opt/nurec-python .; \
+    cd /; rm -rf /tmp/ppisp-src
+RUN python3 -B -c 'import torch, ppisp, ppisp_cuda; assert ppisp.__version__ == "1.3.0"'
+COPY dockers/alpamayo/Alpamayo.AlpaGym/verify_m890_ops.py /opt/alpamayo-alpagym/dockers/alpamayo/Alpamayo.AlpaGym/
+
+FROM m890_ppisp AS m890_pcu_sources
+COPY dockers/alpamayo/Alpamayo.AlpaGym/prepare_pcu.py /opt/alpamayo-alpagym/dockers/alpamayo/Alpamayo.AlpaGym/
+RUN python3 -B /opt/alpamayo-alpagym/dockers/alpamayo/Alpamayo.AlpaGym/prepare_pcu.py /tmp/pcu
+
+FROM m890_pcu_sources AS m890_grpc
+COPY dockers/alpamayo/Alpamayo.AlpaGym/patch_collector_jit.py /opt/alpamayo-alpagym/dockers/alpamayo/Alpamayo.AlpaGym/
+RUN python3 -B /opt/alpamayo-alpagym/dockers/alpamayo/Alpamayo.AlpaGym/patch_collector_jit.py
+RUN echo "26feeb5965cb9f47db8b1fabf4b98787f4e07fe79632780a9e9adf4c5837724b  nurec/utils/types.py" | sha256sum -c - && \
+    sed -i 's/return super().from_dict(kvs, infer_missing=infer_missing)/return super(RigTrajectories, cls).from_dict(kvs, infer_missing=infer_missing)  # Modified for M890 Python 3.12 slots/' nurec/utils/types.py
+COPY dockers/alpamayo/Alpamayo.AlpaGym/defer_nurec_exports.py dockers/alpamayo/Alpamayo.AlpaGym/smoke_nurec_frame.py /opt/alpamayo-alpagym/dockers/alpamayo/Alpamayo.AlpaGym/
+RUN python3 -B /opt/alpamayo-alpagym/dockers/alpamayo/Alpamayo.AlpaGym/defer_nurec_exports.py
+RUN CMAKE_POLICY_VERSION_MINIMUM=3.5 python3 -m pip install --no-cache-dir --no-index --no-build-isolation --no-deps --target /opt/nurec-python /tmp/pcu
+RUN python3 -B -c 'import point_cloud_utils, kornia, flow_vis, lpips, pytorch_lightning'
+ENV CUDA_HOME=/usr/local/PPU_SDK/CUDA_SDK TORCH_CUDA_ARCH_LIST=8.9 MAX_JOBS=2
+ENV PATH=${CUDA_HOME}/bin:${PATH}
+
+# This stage is independent of the NuRec interpreter and can be tested without a card.
+FROM ${BASE_IMAGE} AS training
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_INPUT=1 PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    GIT_LFS_SKIP_SMUDGE=1 GIT_TERMINAL_PROMPT=0 COSMOS_NCCL_SO_FILE=/usr/local/pccl/nccl_wrapper/lib/libnccl.so.2
+WORKDIR /opt/alpagym
+COPY dockers/alpamayo/Alpamayo.AlpaGym/install.py ./
+COPY dockers/requirements/alpamayo/rl.txt ./
+RUN python3 install.py rl
+COPY dockers/requirements/alpamayo/sim.txt ./
+RUN python3 install.py sim
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends cargo-1.85 rustc-1.85 && rm -rf /var/lib/apt/lists/*
+ENV PATH="/usr/lib/rust-1.85/bin:${PATH}"
+COPY dockers/alpamayo/Alpamayo.AlpaGym/runtime.lock.json ./
+COPY dockers/patches/alpagym-runtime.patch dockers/patches/alpagym-alpamayo-recipes.patch dockers/patches/alpagym-alpamayo15.patch dockers/patches/alpagym-cosmos-rl.patch ./patches/
+RUN python3 install.py checkout
+RUN cargo --version && rustc --version && python3 install.py packages
+
+FROM training AS recipe
+COPY best_practice/alpamayo/alpamayo1.5/Alpamayo.AlpaGym/runtime/ ./sources/runtime/
+RUN rl/bin/python -m pip install --no-deps --no-build-isolation -e ./sources/runtime/a15_sde_plugin && \
+    mkdir -p sources/runtime/recipe_runs && chmod +x sources/runtime/bin_shims/* && \
+    test -x rl/bin/redis-server && test -x rl/bin/redis-cli && \
+    sim/bin/python -c "import alpasim_runtime, alpasim_utils, utils_rs, trajdata, warp, casadi" && \
+    rl/bin/python -c "import alpagym_host, alpagym_runtime, alpamayo1_5, cosmos_rl, alpagym_a15_sde"
+COPY best_practice/alpamayo/alpamayo1.5/Alpamayo.AlpaGym/*.py best_practice/alpamayo/alpamayo1.5/Alpamayo.AlpaGym/assets.json /opt/alpagym/entry/
+ENV HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
+ENTRYPOINT ["/opt/alpagym/rl/bin/python", "-B", "/opt/alpagym/entry/launch.py"]
+
+FROM recipe AS runtime
+COPY --from=m890_grpc /opt/nurec-python/ /opt/nurec-python/
+COPY --from=m890_grpc /opt/nurec-runfiles/ /opt/nurec-runfiles/
+COPY --from=m890_grpc /opt/alpamayo-alpagym/workspace/sources/nurec/ /opt/alpamayo-alpagym/workspace/sources/nurec/
+COPY --from=m890_grpc /opt/alpamayo-alpagym/workspace/gsplat/install/ /opt/alpamayo-alpagym/workspace/gsplat/install/
+COPY --from=m890_grpc /opt/alpamayo-alpagym/workspace/tinycudann/install/ /opt/alpamayo-alpagym/workspace/tinycudann/install/
+COPY --from=m890_grpc /opt/alpamayo-alpagym/workspace/nurec-components/slang-build/Release/bin/ /opt/alpamayo-alpagym/workspace/nurec-components/slang-build/Release/bin/
+COPY --from=m890_grpc /opt/alpamayo-alpagym/workspace/nurec-components/slang-build/Release/lib/ /opt/alpamayo-alpagym/workspace/nurec-components/slang-build/Release/lib/
+COPY --from=m890_grpc /opt/alpamayo-alpagym/workspace/nurec-components/sources/slang/prelude/ /opt/alpamayo-alpagym/workspace/nurec-components/sources/slang/prelude/
+RUN test -x /opt/alpamayo-alpagym/workspace/nurec-components/slang-build/Release/bin/slangc && \
+    test -f /opt/nurec-runfiles/nurec_repo/nurec/libs/slang_gaussians/collector/collector.slang-module

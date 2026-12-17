@@ -1,0 +1,36 @@
+{
+  "repos": {
+    "alpagym_source": {
+      "url": "https://github.com/NVlabs/alpagym.git",
+      "commit": "972d160eed0e23d388497851504a3a233fec5879",
+      "patch": "alpagym-runtime.patch",
+      "patch_sha256": "ebfb039e06f861f3c5138a89cbc7c2ca20fdb8109ca242c4d572d6e03edd5b12"
+    },
+    "alpasim_source": {
+      "url": "https://github.com/NVlabs/alpasim",
+      "commit": "affc2eab209fa43bdfa2f26c0f8d437922d78a68"
+    },
+    "cosmos_rl_source": {
+      "url": "https://github.com/nvidia-cosmos/cosmos-rl.git",
+      "commit": "747d1bd7cd46a266895fd1f98f28b10122c0b923",
+      "patch": "alpagym-cosmos-rl.patch",
+      "patch_sha256": "4a2a8d469a59500d87c2e33ea9af55238acfe5ead4781e037c7c710c9ea281ba"
+    },
+    "alpamayo15_source": {
+      "url": "https://github.com/NVlabs/alpamayo1.5.git",
+      "commit": "36aeb4c5938cbc2eb2aed33b22434773da4ab639",
+      "patch": "alpagym-alpamayo15.patch",
+      "patch_sha256": "6f90778c517f4b1fd5aed7e387f554482843a9874a51e341114fb090d95cbb2a"
+    },
+    "alpamayo_recipes": {
+      "url": "https://github.com/NVlabs/alpamayo-recipes.git",
+      "commit": "622f9d23ff9e4961ba8c6aac71367776cdf6b016",
+      "patch": "alpagym-alpamayo-recipes.patch",
+      "patch_sha256": "e5e4acd556fbf3edd68243699ac273830650dd7826f7d771e14824ed8763c64c"
+    },
+    "trajdata": {
+      "url": "https://github.com/NVlabs/trajdata.git",
+      "commit": "a0c1310c5fba190c181c6fb4f00c06fc5c77b417"
+    }
+  }
+}

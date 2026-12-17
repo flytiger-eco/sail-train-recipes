@@ -1,0 +1,12 @@
+**
+!dockers/Dockerfile.AlpamayoAlpaGym
+!dockers/alpamayo/Alpamayo.AlpaGym/*.py
+!dockers/alpamayo/Alpamayo.AlpaGym/*.json
+!dockers/requirements/alpamayo/*.txt
+!dockers/requirements/alpamayo/Alpamayo.AlpaGym.nurec.json
+!dockers/patches/alpagym-*.patch
+!best_practice/alpamayo/alpamayo1.5/Alpamayo.AlpaGym/*.py
+!best_practice/alpamayo/alpamayo1.5/Alpamayo.AlpaGym/runtime/**
+**/__pycache__/
+**/*.pyc
+!best_practice/alpamayo/alpamayo1.5/Alpamayo.AlpaGym/assets.json
