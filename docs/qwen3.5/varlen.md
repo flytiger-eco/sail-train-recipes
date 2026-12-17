@@ -1,8 +1,8 @@
 [← Qwen3.5-VL](../../best_practice/qwen3.5/README.md) · [Fixed-length benchmarks](benchmarks.md)
 
-# Variable-length training
+# Variable-length SFT
 
-The `tune_varlen_*.sh` launchers call [train_qwen35_varlen.py](../../best_practice/qwen3.5/train_qwen35_varlen.py) through Megatron-Bridge. The data loader packs conversations within each microbatch and passes their sequence boundaries to `vlm_step`.
+The `tune_*.sh` launchers call [train_qwen35_varlen.py](../../best_practice/qwen3.5/sft/train_qwen35_varlen.py) through Megatron-Bridge. The data loader packs conversations within each microbatch and passes their sequence boundaries to `vlm_step`.
 
 ## Prepare the Bridge image
 
@@ -23,21 +23,21 @@ Run the image with the repository, dataset, model cache and checkpoint mounted. 
 
 ## Run 2B SFT
 
-**This command starts training.** Variable-length launchers ignore `TUNE_DRY_RUN`.
+**This command starts training.** SFT launchers reject `TUNE_DRY_RUN=1`.
 From the repository root inside the Bridge container, replace the example paths with your mounts.
 
 ```bash
-cd best_practice/qwen3.5
+cd best_practice/qwen3.5/sft
 export DATA_DIR=/data/llava-next/json
 export HF_HOME=/models/hf-cache
 export PRETRAINED_CHECKPOINT=/checkpoints/Qwen3.5-2B-fsdp-dtensor
-bash tune_varlen_2b.sh
+bash tune_2b.sh
 ```
 
-Other launchers cover [4B](../../best_practice/qwen3.5/tune_varlen_4b.sh), [9B](../../best_practice/qwen3.5/tune_varlen_9b.sh), [27B](../../best_practice/qwen3.5/tune_varlen_27b.sh) and [35B-A3B](../../best_practice/qwen3.5/tune_varlen_35b_a3b.sh).
+Other launchers cover [4B](../../best_practice/qwen3.5/sft/tune_4b.sh), [9B](../../best_practice/qwen3.5/sft/tune_9b.sh), [27B](../../best_practice/qwen3.5/sft/tune_27b.sh) and [35B-A3B](../../best_practice/qwen3.5/sft/tune_35b_a3b.sh).
 Check each script's node count and checkpoint defaults. Without a checkpoint, the Python entry point selects pretraining from random initialization.
 
 ## Logs and profiling
 
-The [2B launcher](../../best_practice/qwen3.5/tune_varlen_2b.sh) writes logs to `$LOG_DIR/<tag>/train_node<RANK>.log`.
+The [2B launcher](../../best_practice/qwen3.5/sft/tune_2b.sh) writes logs to `$LOG_DIR/<tag>/train_node<RANK>.log`.
 For Asys, set `ENABLE_ASYS=1` and `PROFILE_RANGE=20,20`. The launcher passes the range directly to `prof.sh` through `MODEL_PROFILE_RANGE`.

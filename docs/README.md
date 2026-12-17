@@ -7,6 +7,6 @@
 | Task | Guide |
 |---|---|
 | Fixed-length benchmarks | [Set up MCore](qwen3.5/setup.md#build-and-run) · [Configure a run](qwen3.5/tuning.md) · [Capture a trace](qwen3.5/profiling.md) |
-| Variable-length training | [Set up Bridge](qwen3.5/varlen.md#prepare-the-bridge-image) · [Run 2B SFT](qwen3.5/varlen.md#run-2b-sft) · [Profile](qwen3.5/varlen.md#logs-and-profiling) |
+| Variable-length SFT | [Set up Bridge](qwen3.5/varlen.md#prepare-the-bridge-image) · [Run 2B SFT](qwen3.5/varlen.md#run-2b-sft) · [Profile](qwen3.5/varlen.md#logs-and-profiling) |
 | Fixed-length results | [4K and 8K results](qwen3.5/benchmarks.md#performance-results) · [CSV](qwen3.5/performance.csv) · [Long context](qwen3.5/long-context.md) · [122B FSDP](qwen3.5/122b.md#text-presets) |
 | Train with RL | [GoLongRL with slime or verl](qwen3.5/golongrl.md) |

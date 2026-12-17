@@ -17,7 +17,7 @@ class OptimizationModeTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.recipe = Path(self.tmp.name) / 'qwen3.5'
-        shutil.copytree(ROOT / 'best_practice/qwen3.5', self.recipe)
+        shutil.copytree(ROOT / 'best_practice/qwen3.5/benchmark', self.recipe)
 
     def upstream(self):
         path = self.recipe / 'internal/common.sh'

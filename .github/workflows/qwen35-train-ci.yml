@@ -6,7 +6,7 @@ name: Qwen3.5 cluster training CI
 #
 # This workflow covers the fixed-length sweep and smoke launcher.
 #
-#  * qwen35-smoke runs best_practice/qwen3.5/internal/smoke.sh on one
+#  * qwen35-smoke runs best_practice/qwen3.5/benchmark/internal/smoke.sh on one
 #    8-GPU node: the proxy model (no checkpoint), multi-image mock data, THD
 #    packing, context parallelism and vision CP, two training iterations. A passing
 #    run starts the image, builds the HybridModel and trains. The image must be built from
@@ -416,7 +416,7 @@ jobs:
           nproc_per_node: "8"
           timeout_minutes: ${{ matrix.timeout }}
           source_dir: /workspace/source
-          command: cd best_practice/qwen3.5 && bash tune_${{ matrix.tune }}.sh
+          command: cd best_practice/qwen3.5/benchmark && bash tune_${{ matrix.tune }}.sh
           # Profiling stays off by default; the console's capture_asys/capture_native
           # requests inject their own switches. This mirrors the release default.
           extra_env: HF_MODEL=${{ vars.QWEN35_MODEL_ROOT }}/${{ matrix.hf_dir }}
@@ -443,7 +443,7 @@ jobs:
           nproc_per_node: "8"
           timeout_minutes: 45
           source_dir: /workspace/source
-          command: cd best_practice/qwen3.5 && bash internal/smoke.sh
+          command: cd best_practice/qwen3.5/benchmark && bash internal/smoke.sh
           extra_env: HF_MODEL=${{ vars.QWEN35_MODEL_ROOT }}/Qwen3.5-2B
           # The training log plus meta/run.env and meta/cmd.txt land under
           # smoke_out/<tag>/ relative to the source checkout.

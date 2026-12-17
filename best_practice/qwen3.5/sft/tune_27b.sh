@@ -1,42 +1,49 @@
 #!/usr/bin/env bash
 #
-# Variable-length SFT tuning for Qwen3.5-VL 9B (dense) — LLaVA-NeXT-Data
+# Variable-length SFT tuning for Qwen3.5-VL 27B (dense) — LLaVA-NeXT-Data
 # In-batch packing / THD + vlm_step; GBS = MBS * DP * GA.
-# Usage: ENABLE_ASYS=1 PROFILE_RANGE=20,20 bash tune_varlen_9b.sh
+# Usage: ENABLE_ASYS=1 PROFILE_RANGE=20,20 bash tune_27b.sh
 # Logs: $LOG_DIR/<tag>/train_node<RANK>.log; TensorBoard: $OUTPUT_DIR/<tag>/.
 
 set -uo pipefail
 
+if [[ "${TUNE_DRY_RUN:-0}" == 1 ]]; then
+    echo "TUNE_DRY_RUN is only supported by the benchmark launchers. SFT was not started." >&2
+    exit 2
+fi
+
 SCRIPT_DIR_LOCAL="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PPU_RECIPES_ROOT="${PPU_RECIPES_ROOT:-$(cd "${SCRIPT_DIR_LOCAL}/../../.." && pwd)}"
+PPU_RECIPES_ROOT="${PPU_RECIPES_ROOT:-$(cd "${SCRIPT_DIR_LOCAL}/../../../.." && pwd)}"
 
 # ─── User config ────────────────────────────────────────────────────────────
-MODEL_SIZE="${MODEL_SIZE:-9b}"
-OUTPUT_DIR="${OUTPUT_DIR:-${PPU_RECIPES_ROOT}/output/llava_next}"
+MODEL_SIZE="27b"
+OUTPUT_DIR="${OUTPUT_DIR:-${PPU_RECIPES_ROOT}/output/llava_next_27b}"
 LOG_DIR="${LOG_DIR:-${PPU_RECIPES_ROOT}/logs}"
 NPROC="${NPROC:-8}"
 NNODES="${NNODES:-1}"
 RANK="${RANK:-0}"
 MASTER_ADDR="${MASTER_ADDR:-localhost}"
 MASTER_PORT="${MASTER_PORT:-29501}"
-TRAIN_ITERS="${TRAIN_ITERS:-20}"
+TRAIN_ITERS="${TRAIN_ITERS:-24}"
 LOG_INTERVAL="${LOG_INTERVAL:-1}"
 
 DATA_DIR="${DATA_DIR:-/cpfs/datasets/llava-next-data/json}"
 SCHEMA_ADAPTER="${SCHEMA_ADAPTER:-none}"
 SEQ_LEN="${SEQ_LEN:-8192}"
-NUM_WORKERS="${NUM_WORKERS:-2}"
-PRETRAINED_CHECKPOINT="${PRETRAINED_CHECKPOINT:-}"
+NUM_WORKERS="${NUM_WORKERS:-8}"
+PRETRAINED_CHECKPOINT="${PRETRAINED_CHECKPOINT:-${PPU_RECIPES_ROOT}/output/megatron_checkpoints/Qwen3.5-27B-fsdp-dtensor}"
 TAG_SUFFIX="${TAG_SUFFIX:-}"
 SAVE_INTERVAL="${SAVE_INTERVAL:-0}"
-
+# 0|none = off, 1|selective = core_attn only, full = every layer.
+# 27B at MBS12/GA2 overflows 144 GB without full recompute (ZeRO-2 keeps
+# replicated params): default to full here, override with RECOMPUTE=0.
 RECOMPUTE="${RECOMPUTE:-0}"
 
-TP="${TP:-2}"
+TP="${TP:-1}"
 PP="${PP:-1}"
 CP="${CP:-1}"
-MBS="${MBS:-8}"
-GA="${GA:-1}"
+MBS="${MBS:-12}"
+GA="${GA:-2}"
 
 # FSDP ZeRO-2 + grad/param overlap are the defaults for this sweep; append any
 # extra entrypoint flags through EXTRA_ARGS.
@@ -44,10 +51,13 @@ FSDP_ARGS="--enable-fsdp --fsdp-sharding-strategy optim_grads --enable-grad-over
 TE_ARGS="--cross-entropy-fusion-impl te"
 EXTRA_ARGS="${EXTRA_ARGS:-$FSDP_ARGS $TE_ARGS}"
 
+# ENABLE_ASYS=1 wraps torchrun with prof.sh and sets MODEL_PROFILE_RANGE, which
+# model_prof turns into cudaProfilerStart/Stop around those training steps.
+# Default 20,20 captures a single steady-state step (step 20).
 ENABLE_ASYS="${ENABLE_ASYS:-0}"
 PROFILE_RANGE="${PROFILE_RANGE:-20,20}"
 
-SCRIPT="train_qwen35_varlen.py"
+SCRIPT="${SCRIPT_DIR_LOCAL}/train_qwen35_varlen.py"
 TORCHRUN="python -m torch.distributed.run"
 
 mkdir -p "$OUTPUT_DIR" "$LOG_DIR"
@@ -184,5 +194,5 @@ if [[ -n "$PRETRAINED_CHECKPOINT" ]]; then
     MODE="sft"
 fi
 
-run_exp "llava_next_${MODEL_SIZE}_${MODE}_${SEQ_LEN}seq_${MBS}mbs_${GA}ga_tp${TP}_fsdpz2${TAG_SUFFIX}" \
+run_exp "llava_next_${MODEL_SIZE}_${MODE}_${SEQ_LEN}seq_${MBS}mbs_${GA}ga_tp${TP}_fsdpz2${TAG_SUFFIX:-}" \
     "$TP" "$PP" "$CP" "$MBS" "$GA" ${EXTRA_ARGS:-}

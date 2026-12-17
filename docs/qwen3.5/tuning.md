@@ -6,7 +6,7 @@ Start with a [benchmark preset](benchmarks.md#run-a-benchmark). The native MCore
 
 ## Common options
 
-From `best_practice/qwen3.5`, preview an 8K text run on one node.
+From `best_practice/qwen3.5/benchmark`, preview an 8K text run on one node.
 
 ```bash
 TUNE_DRY_RUN=1 SEQ_LEN=8192 NUM_IMAGES=0 bash tune_2b.sh
@@ -46,4 +46,4 @@ Setting `TP=2` halves DP and the global batch to 8 and 64 respectively.
 | `MEGATRON_SWIGLU_USE_CUDAC=0` | Disable CUDAC SwiGLU. |
 | `CROSS_ENTROPY_FUSION_IMPL=none` | Disable fused cross entropy. |
 
-See the [launcher](../../best_practice/qwen3.5/internal/common.sh), [model](../../best_practice/qwen3.5/internal/qwen_model_template.sh), [parallel layout](../../best_practice/qwen3.5/internal/parallel_template.sh) and [SAIL defaults](../../best_practice/qwen3.5/internal/sail_optimizations.sh) for implementation details.
+See the [launcher](../../best_practice/qwen3.5/benchmark/internal/common.sh), [model](../../best_practice/qwen3.5/benchmark/internal/qwen_model_template.sh), [parallel layout](../../best_practice/qwen3.5/benchmark/internal/parallel_template.sh) and [SAIL defaults](../../best_practice/qwen3.5/benchmark/internal/sail_optimizations.sh) for implementation details.

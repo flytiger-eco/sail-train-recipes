@@ -2,7 +2,7 @@
 
 # Long context
 
-Run from `best_practice/qwen3.5`. The scripts select chunkwise context parallelism (CP) by default.
+Run from `best_practice/qwen3.5/benchmark`. The scripts select chunkwise context parallelism (CP) by default.
 
 ```bash
 # 9B · one node · 32K
@@ -22,8 +22,8 @@ Text only, microbatch 1, 8 accumulation steps. These measurements predate the cu
 
 | Model | Nodes | CP 1 | CP 2 | CP 4 | CP 8 |
 |---|---:|---:|---:|---:|---:|
-| [2B](../../best_practice/qwen3.5/tune_2b.sh) | 1 | 16K / 219.6 | 32K / 189.4 | 64K / 169.1 | 128K / 163.0 |
-| [4B](../../best_practice/qwen3.5/tune_4b.sh) | 1 | 8K / 219.3 | 16K / 194.9 | 32K / 178.2 | 64K / 169.6 |
-| [9B](../../best_practice/qwen3.5/tune_9b.sh) | 1 | 8K / 262.1 | 16K / 238.5 | 32K / 218.6 | 64K / 205.2 |
-| [27B](../../best_practice/qwen3.5/tune_27b.sh) · TP2 | 2 | 8K / 224.7 | 16K / 210.6 | 32K / 203.7 | 64K / 192.2 |
-| [35B-A3B](../../best_practice/qwen3.5/tune_35b_a3b.sh) · EP16 | 2 | 8K / 133.2 | 16K / 119.6 | 32K / 116.2 | 64K / 118.6 |
+| [2B](../../best_practice/qwen3.5/benchmark/tune_2b.sh) | 1 | 16K / 219.6 | 32K / 189.4 | 64K / 169.1 | 128K / 163.0 |
+| [4B](../../best_practice/qwen3.5/benchmark/tune_4b.sh) | 1 | 8K / 219.3 | 16K / 194.9 | 32K / 178.2 | 64K / 169.6 |
+| [9B](../../best_practice/qwen3.5/benchmark/tune_9b.sh) | 1 | 8K / 262.1 | 16K / 238.5 | 32K / 218.6 | 64K / 205.2 |
+| [27B](../../best_practice/qwen3.5/benchmark/tune_27b.sh) · TP2 | 2 | 8K / 224.7 | 16K / 210.6 | 32K / 203.7 | 64K / 192.2 |
+| [35B-A3B](../../best_practice/qwen3.5/benchmark/tune_35b_a3b.sh) · EP16 | 2 | 8K / 133.2 | 16K / 119.6 | 32K / 116.2 | 64K / 118.6 |

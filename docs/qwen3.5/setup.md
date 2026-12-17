@@ -2,7 +2,7 @@
 
 # Fixed-length setup on M890
 
-These benchmarks use native MCore and [pretrain_qwen35.py](../../best_practice/qwen3.5/pretrain_qwen35.py).
+These benchmarks use native MCore and [pretrain_qwen35.py](../../best_practice/qwen3.5/benchmark/pretrain_qwen35.py).
 For packed conversations, follow the [Megatron-Bridge guide](varlen.md).
 
 ## Build and run
@@ -19,13 +19,13 @@ docker run -it --privileged --network host --ipc host --init \
   -v /etc/environment:/etc/environment:ro \
   -v "$PWD:/workspace/sail-train-recipes" \
   -v "${MODEL_ROOT:?Set MODEL_ROOT to the host model directory}:/models:ro" \
-  -w /workspace/sail-train-recipes/best_practice/qwen3.5 \
+  -w /workspace/sail-train-recipes/best_practice/qwen3.5/benchmark \
   ppu-qwen35:M890 bash
 ```
 
 ## Open the container
 
-The run command opens a shell in `best_practice/qwen3.5`. In each container, build the dataset helper once.
+The run command opens a shell in `best_practice/qwen3.5/benchmark`. In each container, build the dataset helper once.
 
 ```bash
 make -C /workspace/Megatron-LM-for-sail/megatron/core/datasets
@@ -43,4 +43,4 @@ Rebuild the image if you used the old Bridge launchers. For `CKPT_LOAD` and `CKP
 
 ## NVIDIA upstream
 
-For the [upstream entry point](../../best_practice/qwen3.5/internal/upstream_optimizations.sh), comment out the `apply_sail_optimizations` call in [common.sh](../../best_practice/qwen3.5/internal/common.sh). Set `MEGATRON_LM_PATH` to a compatible NVIDIA checkout and use its CUDA, PyTorch and TE environment. Its single square mock image differs from the published workloads.
+For the [upstream entry point](../../best_practice/qwen3.5/benchmark/internal/upstream_optimizations.sh), comment out the `apply_sail_optimizations` call in [common.sh](../../best_practice/qwen3.5/benchmark/internal/common.sh). Set `MEGATRON_LM_PATH` to a compatible NVIDIA checkout and use its CUDA, PyTorch and TE environment. Its single square mock image differs from the published workloads.
