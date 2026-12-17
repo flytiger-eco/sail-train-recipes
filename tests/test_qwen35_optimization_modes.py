@@ -1,5 +1,6 @@
 """Check documented Qwen3.5 launches and the upstream-only mode."""
 import csv
+from itertools import takewhile
 import os
 from pathlib import Path
 import shlex
@@ -43,6 +44,19 @@ class OptimizationModeTests(unittest.TestCase):
         return shlex.split(next(line.split(':', 1)[1] for line in result.stdout.splitlines()
                                 if line.startswith('TUNE_DRY_RUN_CMD:')))
 
+    def benchmark_commands(self, docs):
+        for line in (docs / 'benchmarks.md').read_text().splitlines():
+            if line.startswith('SEQ_LEN='):
+                yield line
+
+        # The 122B guide shares exports across two multi-line launch commands.
+        shared = []
+        for line in (docs / '122b.md').read_text().replace('\\\n', '').splitlines():
+            if line.startswith('export '):
+                shared.append(line.removeprefix('export '))
+            elif line.startswith('NUM_IMAGES='):
+                yield ' '.join([*shared, line])
+
     def test_published_benchmarks(self):
         docs = ROOT / 'docs/qwen3.5'
         with (docs / 'performance.csv').open(newline='') as source:
@@ -50,15 +64,14 @@ class OptimizationModeTests(unittest.TestCase):
         pending = {(r['model'], r['sequence'], r['images']): r for r in rows}
         self.assertEqual(len(pending), len(rows))
         self.assertTrue(pending)
-        for line in (docs / 'benchmarks.md').read_text().splitlines():
-            if not line.startswith('SEQ_LEN='):
-                continue
+        for line in self.benchmark_commands(docs):
             with self.subTest(command=line):
                 *settings, shell, script = shlex.split(line)
                 self.assertEqual(shell, 'bash')
                 model = script.removeprefix('tune_').removesuffix('.sh')
                 self.assertIn(model, MODELS)
                 env = dict(item.split('=', 1) for item in settings)
+                env.pop('OUTPUT_DIR', None)  # Keep dry-run output in the test directory.
                 key = (model.upper().replace('_', '-'), env['SEQ_LEN'], env['NUM_IMAGES'])
                 row = pending.pop(key)
                 cmd = self.command(self.launch(model, **env))
@@ -88,6 +101,12 @@ class OptimizationModeTests(unittest.TestCase):
                 if model == '122b_a10b':
                     self.assertIn('--enable-deepep-autotune', cmd)
                     self.assertNotIn('--overlap-grad-reduce', cmd)
+                    self.assertEqual('--moe-shared-expert-overlap' in cmd, row['images'] == '0')
+                    self.assertEqual(cmd[cmd.index('--recompute-granularity') + 1], 'selective')
+                    modules = ['moe_act'] if row['images'] == '0' else ['moe_act', 'gdn_norm_out']
+                    start = cmd.index('--recompute-modules') + 1
+                    actual = takewhile(lambda arg: not arg.startswith('--'), cmd[start:])
+                    self.assertEqual(list(actual), modules)
         self.assertFalse(pending)
 
     def test_preset_overrides_and_other_layouts(self):
