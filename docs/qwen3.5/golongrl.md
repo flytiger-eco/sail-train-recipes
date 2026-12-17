@@ -41,13 +41,14 @@ installs `math_verify==0.9.0` and runs static landing checks (patch-effect ancho
 `py_compile`). The two patches were consolidated from the original per-feature set
 and verified byte-identical to its sequential apply on the pristine base image.
 
-#### 2. Create the container (host)
+#### 2. Create the container from the repository root (host)
 
 ```bash
 docker run -dit --name golongrl_m890 \
     --network=host --ipc=host --pid=host --privileged --init \
     --shm-size=64g --ulimit memlock=-1 --ulimit stack=67108864 \
     --device=/dev/infiniband --device=/dev/alixpu_ctl --device=/dev/alixpu \
+    -v "$PWD:/workspace/sail-train-recipes:ro" \
     -v /mnt:/mnt -v /cpfs:/cpfs \
     ppu-qwen35-golongrl:M890 /bin/bash
 ```
@@ -58,17 +59,17 @@ Set the storage roots to your layout first (config block at the top of each
 script); the defaults are neutral placeholders.
 
 ```bash
-cd /path/to/sail-train-recipes/best_practice/qwen3.5
+cd /workspace/sail-train-recipes/best_practice/qwen3.5/rl/slime
 export MODEL_ROOT=/path/to/models NAS_ROOT=/path/to/golongrl
 export HF_CKPT=${MODEL_ROOT}/Qwen3.5-35B-A3B
 
 # TP2 weights for the 64k/128k bands:
-bash golongrl_prepare_weights.sh
+bash prepare_weights.sh
 # TP1 weights for the 32k/256k bands (conversion TP must match training TP):
-CONVERT_TP=1 SAVE_DIR=${MODEL_ROOT}/Qwen3.5-35B-A3B_slime_torch_dist_gdn_tp1 bash golongrl_prepare_weights.sh
+CONVERT_TP=1 SAVE_DIR=${MODEL_ROOT}/Qwen3.5-35B-A3B_slime_torch_dist_gdn_tp1 bash prepare_weights.sh
 
 # Band jsonl (HF download -> token counting -> banding -> slime jsonl):
-bash golongrl_prepare_data.sh                 # all four bands; BAND=32k for a single band
+bash prepare_data.sh                 # all four bands; BAND=32k for a single band
 ```
 
 #### 4. Train / tune (inside container)
@@ -77,13 +78,13 @@ bash golongrl_prepare_data.sh                 # all four bands; BAND=32k for a s
 
 ```bash
 # 32k recommended config (TP1 CP4 EP8, DP2, no recompute):
-BAND=32k bash tune_slime_golongrl.sh
+BAND=32k bash train.sh
 
 # 128k recommended config (TP2 CP4 EP8, block-recompute 20 layers, expandable on):
-BAND=128k bash tune_slime_golongrl.sh
+BAND=128k bash train.sh
 
 # 256k (TP1 CP8 EP8, full-uniform recompute, expandable on; auto-resolves TP1 weights):
-BAND=256k bash tune_slime_golongrl.sh
+BAND=256k bash train.sh
 ```
 
 ### Performance Results
@@ -110,18 +111,18 @@ Reproduce a row (inside container, after weights/data prep):
 
 ```bash
 # 32k
-BAND=32k NUM_ROLLOUT=3 EXP_TAG=perf32k bash tune_slime_golongrl.sh
+BAND=32k NUM_ROLLOUT=3 EXP_TAG=perf32k bash train.sh
 # 128k
-BAND=128k NUM_ROLLOUT=3 EXP_TAG=perf128k bash tune_slime_golongrl.sh
+BAND=128k NUM_ROLLOUT=3 EXP_TAG=perf128k bash train.sh
 ```
 
 ### Files
 
 | File | Description |
 |------|-------------|
-| `tune_slime_golongrl.sh` | Training/tuning entry with per-band validated defaults. |
-| `golongrl_prepare_weights.sh` | HF -> GDN torch_dist weight conversion. |
-| `golongrl_prepare_data.sh` | GoLongRL HF -> banded slime jsonl (idempotent). |
+| `train.sh` | Training/tuning entry with per-band validated defaults. |
+| `prepare_weights.sh` | HF -> GDN torch_dist weight conversion. |
+| `prepare_data.sh` | GoLongRL HF -> banded slime jsonl (idempotent). |
 | `../../dockers/Dockerfile.Qwen35SlimeGoLongRL` | Image build (base + adaptation patches + reward). |
 | `../../dockers/patches/qwen35-golongrl-megatron.patch` | Megatron-LM adaptation (GDN CP + contiguous a2a). |
 | `../../dockers/patches/qwen35-golongrl-slime.patch` | slime adaptation (GDN/TE-CE/IPC/FLOPs + reward plugin). |
@@ -176,24 +177,25 @@ Band configs (validated defaults; rollout always TP8-EP8; `expandable_segments:T
 # 1. Build the image (from repository root; CPU/network job, no GPU needed)
 docker build -f dockers/Dockerfile.Qwen35VerlGoLongRL -t ppu-qwen35-golongrl-verl:M890 .
 
-# 2. Start the container (shared host: never ray stop; --pid=host caveat)
+# 2. Start the container from the repository root. Avoid ray stop on shared hosts.
 docker run -d --name golongrl_verl --privileged --shm-size=64g \
     --network=host --ipc=host --init --pid=host \
     --device /dev/infiniband --device /dev/alixpu_ctl --device /dev/alixpu \
     -v /mnt:/mnt -v /path/to/workspace:/workspace \
+    -v "$PWD:/workspace/sail-train-recipes:ro" \
     ppu-qwen35-golongrl-verl:M890 sleep infinity
 
 # 3. Prepare weights (HF download + integrity check; no TP conversion) and
 #    data (B1 full tokenize ~1-2h; idempotent, resumable)
-docker exec golongrl_verl bash /workspace/best_practice/qwen3.5/golongrl_prepare_weights_verl.sh
-docker exec golongrl_verl bash -c 'DATA_DIR=/workspace/golongrl/datas bash /workspace/best_practice/qwen3.5/golongrl_prepare_data_verl.sh'
+docker exec golongrl_verl bash /workspace/sail-train-recipes/best_practice/qwen3.5/rl/verl/prepare_weights.sh
+docker exec golongrl_verl bash -c 'DATA_DIR=/workspace/golongrl/datas bash /workspace/sail-train-recipes/best_practice/qwen3.5/rl/verl/prepare_data.sh'
 
 # 4. Train (preflight refuses unless all 8 cards are idle)
-docker exec golongrl_verl bash -c 'BAND=32k NAS_ROOT=/workspace/golongrl bash /workspace/best_practice/qwen3.5/tune_verl_golongrl.sh'
+docker exec golongrl_verl bash -c 'BAND=32k NAS_ROOT=/workspace/golongrl bash /workspace/sail-train-recipes/best_practice/qwen3.5/rl/verl/train.sh'
 # Other bands / probes:
-#   BAND=256k bash tune_verl_golongrl.sh
-#   BAND=32k TP_OVERRIDE=2 CP_OVERRIDE=4 EXP_TAG=dp1 bash tune_verl_golongrl.sh
-#   BAND=128k RECOMPUTE_OVERRIDE=off bash tune_verl_golongrl.sh   # memory-boundary probe
+#   BAND=256k bash train.sh
+#   BAND=32k TP_OVERRIDE=2 CP_OVERRIDE=4 EXP_TAG=dp1 bash train.sh
+#   BAND=128k RECOMPUTE_OVERRIDE=off bash train.sh   # memory-boundary probe
 ```
 
 ### Performance Results
@@ -215,19 +217,20 @@ Validated on 8x M890, bf16, GRPO `n=8`, rollout batch 16 / global batch 128. All
 Reproduce a row (inside the container, after weights/data prep):
 
 ```bash
+cd /workspace/sail-train-recipes/best_practice/qwen3.5/rl/verl
 # 32k
-BAND=32k EXP_TAG=perf32k NAS_ROOT=/workspace/golongrl bash tune_verl_golongrl.sh
+BAND=32k EXP_TAG=perf32k NAS_ROOT=/workspace/golongrl bash train.sh
 # 128k
-BAND=128k EXP_TAG=perf128k NAS_ROOT=/workspace/golongrl bash tune_verl_golongrl.sh
+BAND=128k EXP_TAG=perf128k NAS_ROOT=/workspace/golongrl bash train.sh
 ```
 
 ### Files
 
 | File | Description |
 |------|-------------|
-| `tune_verl_golongrl.sh` | Training/tuning entry with per-band validated defaults, preflight, and `TUNE_STATUS: OK/FAILED` marker. |
-| `golongrl_prepare_weights_verl.sh` | HF weight presence check / download fallback / architecture integrity validation. |
-| `golongrl_prepare_data_verl.sh` | GoLongRL download -> token count -> band windows -> verl 5-column parquets (idempotent). |
+| `train.sh` | Training/tuning entry with per-band validated defaults, preflight, and `TUNE_STATUS: OK/FAILED` marker. |
+| `prepare_weights.sh` | HF weight presence check / download fallback / architecture integrity validation. |
+| `prepare_data.sh` | GoLongRL download -> token count -> band windows -> verl 5-column parquets (idempotent). |
 | `../../dockers/Dockerfile.Qwen35VerlGoLongRL` | Image build (official verl 0.9.1 base + TMS + adaptation patches + final guard). |
 | `../../dockers/patches/qwen35-golongrl-verl.patch` | Combined verl-tree patch (12 files: rollout stability, GoLongRL reward, TE CE memory opt, zigzag CP wiring). |
 | `../../dockers/patches/qwen35-golongrl-verl-megatron.patch` | Combined site-packages patch (12 files: megatron TMS hookmode + chunkwise GDN CP + a2a converter, sglang KV resume serialize). |

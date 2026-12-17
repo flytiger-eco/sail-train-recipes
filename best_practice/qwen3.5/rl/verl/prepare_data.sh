@@ -20,14 +20,14 @@
 #   B5 verl 5-column parquet: data_source / prompt / ability /
 #      reward_model{style,ground_truth} / extra_info{index,split,reward_mode,
 #      band,max_response_len} -> golongrl-verl-bands/band<N>k/{train,val}.parquet
-#      (the layout tune_verl_golongrl.sh consumes)
+#      (the layout train.sh consumes)
 #
-# Prereq: golongrl_prepare_weights_verl.sh first (tokenizer); transformers,
+# Prereq: prepare_weights.sh first (tokenizer); transformers,
 # pyarrow, pandas available. B1 full tokenize takes ~1-2h (22965 rows).
 #
 # Usage (inside container):
-#   DATA_DIR=/path/to/datas bash golongrl_prepare_data_verl.sh
-#   BANDS="32k" DATA_DIR=/path/to/datas bash golongrl_prepare_data_verl.sh
+#   DATA_DIR=/path/to/datas bash prepare_data.sh
+#   BANDS="32k" DATA_DIR=/path/to/datas bash prepare_data.sh
 # ============================================================================
 set -euo pipefail
 

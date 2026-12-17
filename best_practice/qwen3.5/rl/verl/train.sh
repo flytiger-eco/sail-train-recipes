@@ -19,9 +19,9 @@
 # Rollout is always TP8 EP8. expandable_segments on for all bands.
 #
 # Usage (inside container):
-#   BAND=32k  bash tune_verl_golongrl.sh
-#   BAND=128k RECOMPUTE_OVERRIDE=off bash tune_verl_golongrl.sh   # memory probe
-#   BAND=32k TP_OVERRIDE=2 CP_OVERRIDE=4 EXP_TAG=dp1 bash tune_verl_golongrl.sh
+#   BAND=32k  bash train.sh
+#   BAND=128k RECOMPUTE_OVERRIDE=off bash train.sh   # memory probe
+#   BAND=32k TP_OVERRIDE=2 CP_OVERRIDE=4 EXP_TAG=dp1 bash train.sh
 #
 # Main knobs (env): BAND / EXP_TAG / TOTAL_STEPS / TP_OVERRIDE / CP_OVERRIDE /
 #   EP_OVERRIDE / RECOMPUTE(off|on|block|selective) / RECOMPUTE_OVERRIDE /
@@ -87,7 +87,7 @@ esac
 # ----------------------------- data ----------------------------------------
 export TRAIN_FILE=${TRAIN_FILE:-${DATA_DIR}/golongrl-verl-bands/band${BAND}/train.parquet}
 export VAL_FILE=${VAL_FILE:-${DATA_DIR}/golongrl-verl-bands/band${BAND}/val.parquet}
-[[ -f "${TRAIN_FILE}" ]] || { echo "ERROR: missing ${TRAIN_FILE} (run golongrl_prepare_data_verl.sh)" >&2; exit 1; }
+[[ -f "${TRAIN_FILE}" ]] || { echo "ERROR: missing ${TRAIN_FILE} (run prepare_data.sh)" >&2; exit 1; }
 
 # ----------------------------- parallelism ---------------------------------
 export ACTOR_TP=${TP_OVERRIDE:-${ACTOR_TP:-${TP_D}}}
