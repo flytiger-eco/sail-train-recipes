@@ -9,12 +9,12 @@ Input resolution is set to 1920 × 1080. A dash marks a configuration without a 
 
 | Model and launcher | Cards | 4K text | 4K · 2 images | 8K text | 8K · 4 images |
 |---|---:|---:|---:|---:|---:|
-| [2B](../../best_practice/qwen3.5/tune_2b.sh) | 8 | 200.9 | 150.2 | 221.8 | 158.4 |
-| [4B](../../best_practice/qwen3.5/tune_4b.sh) | 8 | 210.5 | 168.1 | 227.2 | 178.6 |
-| [9B](../../best_practice/qwen3.5/tune_9b.sh) | 8 | 252.3 | 185.9 | 265.1 | 193.0 |
-| [27B](../../best_practice/qwen3.5/tune_27b.sh) | 16 | 246.9 | 218.1 | 241.9 | 204.9 |
-| [35B-A3B](../../best_practice/qwen3.5/tune_35b_a3b.sh) | 16 | 122.6 | 119.3 | 139.6 | 127.5 |
-| [122B-A10B](../../best_practice/qwen3.5/tune_122b_a10b.sh) | 64 | — | — | 138.7 | — |
+| [2B](../../best_practice/qwen3.5/benchmark/tune_2b.sh) | 8 | 200.9 | 150.2 | 221.8 | 158.4 |
+| [4B](../../best_practice/qwen3.5/benchmark/tune_4b.sh) | 8 | 210.5 | 168.1 | 227.2 | 178.6 |
+| [9B](../../best_practice/qwen3.5/benchmark/tune_9b.sh) | 8 | 252.3 | 185.9 | 265.1 | 193.0 |
+| [27B](../../best_practice/qwen3.5/benchmark/tune_27b.sh) | 16 | 246.9 | 218.1 | 241.9 | 204.9 |
+| [35B-A3B](../../best_practice/qwen3.5/benchmark/tune_35b_a3b.sh) | 16 | 122.6 | 119.3 | 139.6 | 127.5 |
+| [122B-A10B](../../best_practice/qwen3.5/benchmark/tune_122b_a10b.sh) | 64 | — | — | 138.7 | — |
 
 See [measurement details](#measurement-details) for batch sizes and memory settings.
 These short runs measure throughput only.

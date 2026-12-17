@@ -3,7 +3,7 @@
 # Fixed-length profiling
 
 Inside the [MCore container](setup.md#open-the-container), set `HF_MODEL` to the 2B tokenizer folder.
-Run each command separately from `best_practice/qwen3.5`. Use `PROFILE=off` when measuring throughput.
+Run each command separately from `best_practice/qwen3.5/benchmark`. Use `PROFILE=off` when measuring throughput.
 
 ## Capture one step
 

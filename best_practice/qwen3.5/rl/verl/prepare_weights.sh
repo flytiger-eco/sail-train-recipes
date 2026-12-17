@@ -11,8 +11,8 @@
 # effective train TP (no per-TP torch_dist directories).
 #
 # Usage (inside container):
-#   bash golongrl_prepare_weights_verl.sh
-#   HF_MODEL_PATH=/path/to/models/Qwen3.5-35B-A3B bash golongrl_prepare_weights_verl.sh
+#   bash prepare_weights.sh
+#   HF_MODEL_PATH=/path/to/models/Qwen3.5-35B-A3B bash prepare_weights.sh
 # ============================================================================
 set -euo pipefail
 

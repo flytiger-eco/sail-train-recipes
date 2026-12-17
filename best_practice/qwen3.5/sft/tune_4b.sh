@@ -2,13 +2,18 @@
 #
 # Variable-length SFT tuning for Qwen3.5-VL 4B (dense) — LLaVA-NeXT-Data
 # In-batch packing / THD + vlm_step; GBS = MBS * DP * GA.
-# Usage: ENABLE_ASYS=1 PROFILE_RANGE=20,20 bash tune_varlen_4b.sh
+# Usage: ENABLE_ASYS=1 PROFILE_RANGE=20,20 bash tune_4b.sh
 # Logs: $LOG_DIR/<tag>/train_node<RANK>.log; TensorBoard: $OUTPUT_DIR/<tag>/.
 
 set -uo pipefail
 
+if [[ "${TUNE_DRY_RUN:-0}" == 1 ]]; then
+    echo "TUNE_DRY_RUN is only supported by the benchmark launchers. SFT was not started." >&2
+    exit 2
+fi
+
 SCRIPT_DIR_LOCAL="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PPU_RECIPES_ROOT="${PPU_RECIPES_ROOT:-$(cd "${SCRIPT_DIR_LOCAL}/../../.." && pwd)}"
+PPU_RECIPES_ROOT="${PPU_RECIPES_ROOT:-$(cd "${SCRIPT_DIR_LOCAL}/../../../.." && pwd)}"
 
 # ─── User config ────────────────────────────────────────────────────────────
 MODEL_SIZE="4b"
@@ -48,7 +53,7 @@ EXTRA_ARGS="${EXTRA_ARGS:-$FSDP_ARGS $TE_ARGS}"
 ENABLE_ASYS="${ENABLE_ASYS:-0}"
 PROFILE_RANGE="${PROFILE_RANGE:-20,20}"
 
-SCRIPT="train_qwen35_varlen.py"
+SCRIPT="${SCRIPT_DIR_LOCAL}/train_qwen35_varlen.py"
 TORCHRUN="python -m torch.distributed.run"
 
 mkdir -p "$OUTPUT_DIR" "$LOG_DIR"
