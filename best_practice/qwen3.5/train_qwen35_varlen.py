@@ -1,27 +1,42 @@
-"""Qwen3.5-VL standard-path benchmark with MockPerfVLMProvider.
+"""Qwen3.5-VL variable-length training entrypoint (2B/4B/9B/27B/35B-A3B).
 
-This script trains dense and MoE Qwen3.5-VL models using the standard
-pretrain() path with a fixed-length mock VLM dataset for fair throughput
-comparison against the MegatronMIMO variant (``train_qwen35_vl_mimo.py``).
+Trains on pre-converted variable-length conversation JSONL: CORD-v2 through the
+``cord_v2`` schema adapter, or typed conversations such as LLaVA-NeXT with no
+adapter. In-batch packing turns each microbatch into a THD pack in the Qwen2.5/
+Qwen3-VL collate; ``vlm_step`` consumes the resulting ``cu_seqlens``. The
+Qwen3-VL-specific step (``qwen3_vl_step``) would pad the batch to a fixed
+length instead.
 
-Supported model sizes: 2b, 4b, 9b (dense), 27b (dense), 35b_a3b (MoE).
-
-Must be launched via torchrun::
+Variable-length pretrain (random init)::
 
     torchrun --standalone --nproc_per_node=8 \\
-        train_qwen35_vl_vlm.py \\
-        --model-size 9b --tp 2 --pp 1 --cp 1 \\
-        --seq-length 4096 --train-iters 20 \\
-        --enable-sp --enable-cuda-graph-te --enable-recompute
+        train_qwen35_varlen.py \\
+        --model-size 9b --data /cpfs/datasets/llava-next-data/json \\
+        --schema-adapter none --seq-length 8192 --mbs 8 --ga 1 \\
+        --tp 2 --pp 1 --cp 1 --train-iters 20
+
+SFT from a converted Megatron checkpoint::
+
+    torchrun --standalone --nproc_per_node=8 \\
+        train_qwen35_varlen.py \\
+        --model-size 9b --data /cpfs/datasets/llava-next-data/json \\
+        --schema-adapter none --seq-length 8192 --mbs 8 --ga 1 \\
+        --tp 2 --pp 1 --cp 1 --train-iters 100 \\
+        --pretrained-checkpoint /path/to/megatron_checkpoints/Qwen3.5-9B-tp2
 
 MoE example (35B-A3B, 16 GPUs)::
 
     torchrun --nproc_per_node=8 --nnodes=2 \\
-        train_qwen35_vl_vlm.py \\
-        --model-size 35b_a3b --tp 2 --ep 16 \\
-        --seq-length 4096 --train-iters 20 \\
-        --moe-dispatcher-type flex --moe-dispatcher-backend deepep \\
-        --enable-sp --enable-cuda-graph-te --enable-recompute
+        train_qwen35_varlen.py \\
+        --model-size 35b_a3b --data /cpfs/datasets/llava-next-data/json \\
+        --schema-adapter none --seq-length 8192 --mbs 4 --ga 1 \\
+        --tp 2 --ep 16 --pp 1 --cp 1 --train-iters 20
+
+Profiling: ``model_prof``/asys runs are launched through ``prof.sh`` with
+``MODEL_PROFILE_RANGE=start,end``; ``MyStepCallback`` calls ``prof_iter(step)``
+after each training step (see ``tune_varlen_9b.sh``). The ``--enable-profiler``
+and ``--enable-memory-snapshot`` flags below control Megatron's own PyTorch
+profiler / memory snapshot independently.
 """
 
 from __future__ import annotations
@@ -33,20 +48,21 @@ import subprocess
 
 import torch
 
-from megatron.bridge.data.vlm_datasets.mock_perf_provider import MockPerfVLMProvider
-from megatron.bridge.models.qwen_vl.qwen3_vl_step import forward_step
-from megatron.bridge.recipes.qwen_vl import (
-    qwen35_vl_2b_sft_config,
-    qwen35_vl_4b_sft_config,
-    qwen35_vl_9b_sft_config,
-    qwen35_vl_27b_sft_config,
-    qwen35_vl_35b_a3b_sft_config,
+from megatron.bridge.data.sources.hf import HFDatasetSourceConfig
+from megatron.bridge.recipes.qwen_vl.h100.qwen35_vl import (
+    qwen35_vl_2b_sft_1gpu_h100_bf16_config,
+    qwen35_vl_4b_sft_2gpu_h100_bf16_config,
+    qwen35_vl_9b_sft_4gpu_h100_bf16_config,
+    qwen35_vl_27b_sft_16gpu_h100_bf16_config,
+    qwen35_vl_35b_a3b_sft_16gpu_h100_bf16_config,
 )
 from megatron.bridge.training.callbacks import Callback
 from megatron.bridge.training.comm_overlap import CommOverlapConfig
 from megatron.bridge.training.config import ConfigContainer
+from megatron.bridge.training.finetune import finetune
 from megatron.bridge.training.mixed_precision import MixedPrecisionConfig
 from megatron.bridge.training.pretrain import pretrain
+from megatron.bridge.training.vlm_step import forward_step as vlm_step
 
 
 logger = logging.getLogger(__name__)
@@ -108,12 +124,19 @@ except ImportError:
 
 
 class MyStepCallback(Callback):
-    """Profiling callback injected at the end of each training step."""
+    """Apply runtime packing policy and drive model_prof step ranges."""
+
+    def __init__(self, pad_to_max_length: bool | None = None) -> None:
+        self.pad_to_max_length = pad_to_max_length
+
+    def on_data_init_start(self, context):
+        """Apply an explicit packing-width policy after config validation."""
+        if self.pad_to_max_length is not None:
+            context.state.cfg.dataset.pad_to_max_length = self.pad_to_max_length
 
     def on_train_step_end(self, context):
-        """Called automatically after each training step."""
-        step = context.state.train_state.step
-        prof_iter(step)
+        """Notify model_prof that one training step completed."""
+        prof_iter(context.state.train_state.step)
 
 
 # ---------------------------------------------------------------------------
@@ -121,11 +144,11 @@ class MyStepCallback(Callback):
 # ---------------------------------------------------------------------------
 
 _RECIPE_MAP = {
-    "2b": qwen35_vl_2b_sft_config,
-    "4b": qwen35_vl_4b_sft_config,
-    "9b": qwen35_vl_9b_sft_config,
-    "27b": qwen35_vl_27b_sft_config,
-    "35b_a3b": qwen35_vl_35b_a3b_sft_config,
+    "2b": qwen35_vl_2b_sft_1gpu_h100_bf16_config,
+    "4b": qwen35_vl_4b_sft_2gpu_h100_bf16_config,
+    "9b": qwen35_vl_9b_sft_4gpu_h100_bf16_config,
+    "27b": qwen35_vl_27b_sft_16gpu_h100_bf16_config,
+    "35b_a3b": qwen35_vl_35b_a3b_sft_16gpu_h100_bf16_config,
 }
 
 
@@ -166,6 +189,8 @@ def enable_full_recompute(cfg: ConfigContainer) -> None:
 def enable_recompute(cfg: ConfigContainer) -> None:
     """Selective activation recompute on core_attn only."""
     cfg.model.recompute_granularity = "selective"
+    cfg.model.recompute_method = None
+    cfg.model.recompute_num_layers = None
     cfg.model.recompute_modules = ["core_attn"]
 
 
@@ -223,7 +248,7 @@ def enable_pytorch_profiler(
 def enable_full_activation_offload(cfg: ConfigContainer) -> None:
     """Enable layer-level CPU activation offloading."""
     cfg.model.cpu_offloading = True
-    cfg.model.cpu_offloading_num_layers = 31
+    cfg.model.cpu_offloading_num_layers = max(1, getattr(cfg.model, "num_layers", 32) - 1)
     cfg.model.cpu_offloading_activations = True
     cfg.model.cpu_offloading_weights = False
 
@@ -294,7 +319,7 @@ def _apply_moe_overrides(cfg: ConfigContainer, args: argparse.Namespace) -> None
 
 
 def build_config(args: argparse.Namespace) -> ConfigContainer:
-    """Build ConfigContainer from CLI args and enable requested features."""
+    """Build ConfigContainer from CLI args and the variable-length data source."""
     world_size = int(os.environ.get("WORLD_SIZE", "8"))
     cp = args.cp
     tp = args.tp
@@ -302,22 +327,34 @@ def build_config(args: argparse.Namespace) -> ConfigContainer:
     dp = max(1, world_size // (tp * pp * cp))
     gbs = args.gbs if args.gbs is not None else max(args.mbs * dp * args.ga, 1)
 
-    cfg = _get_recipe_config(args.model_size)(hf_path=args.hf_processor_path)
+    cfg = _get_recipe_config(args.model_size)()
     cfg.model.seq_length = args.seq_length
     cfg.model.tensor_model_parallel_size = tp
     cfg.model.pipeline_model_parallel_size = pp
     cfg.model.virtual_pipeline_model_parallel_size = args.vpp
     cfg.model.context_parallel_size = cp
+    # The 35B-A3B recipe pins a 2-stage layer split (17/23) for 16 GPUs; with
+    # PP=1 all layers live on the single stage, so drop the split.
+    if pp == 1:
+        cfg.model.num_layers_in_first_pipeline_stage = None
+        cfg.model.num_layers_in_last_pipeline_stage = None
+    # The fused pre-GDR path requires the causal-conv1d package. Keep it off by
+    # default so a missing/incompatible build cannot break training; enable it
+    # explicitly with --enable-gdn-pregdr-fusion.
+    if hasattr(cfg.model, "gdn_pre_gated_delta_rule_fusion"):
+        cfg.model.gdn_pre_gated_delta_rule_fusion = args.enable_gdn_pregdr_fusion
+        logger.info(f"gdn_pre_gated_delta_rule_fusion={cfg.model.gdn_pre_gated_delta_rule_fusion}")
+
     cfg.train.micro_batch_size = args.mbs
     cfg.train.global_batch_size = gbs
     cfg.train.train_iters = args.train_iters
     cfg.train.manual_gc = True
     cfg.train.manual_gc_interval = 100
-    cfg.checkpoint.save = None
-    cfg.checkpoint.save_interval = 0
+
     cfg.validation.eval_interval = 0
     cfg.validation.eval_iters = 0
     cfg.logger.log_interval = args.log_interval
+    cfg.logger.tensorboard_dir = os.path.join(args.output_dir, "tensorboard")
     cfg.logger.log_throughput_to_tensorboard = True
     cfg.logger.log_timers_to_tensorboard = True
     cfg.logger.log_memory_to_tensorboard = True
@@ -333,24 +370,39 @@ def build_config(args: argparse.Namespace) -> ConfigContainer:
     cfg.ddp.use_distributed_optimizer = True
     cfg.ddp.nccl_ub = os.getenv("ENABLE_COPY_ENGINE", "0") == "1"
 
-    # Fixed-length mock VLM dataset
-    cfg.dataset = MockPerfVLMProvider(
-        seq_length=args.seq_length,
-        hf_processor_path=args.hf_processor_path,
-        num_images=args.num_images,
-        image_size=(args.image_size_w, args.image_size_h),
-        output_format="vlm",
-        num_workers=args.num_workers,
-        dataloader_type="single",
-        data_sharding=True,
-        pin_memory=True,
-        persistent_workers=False,
-        create_attention_mask=True,
+    # Variable-length JSONL source; packing happens in the Qwen collate and is
+    # consumed by vlm_step through cu_seqlens/position_ids.
+    data_jsonl = args.data_jsonl or os.path.join(args.data, "train.jsonl")
+    schema_adapter = None if args.schema_adapter.lower() in ("", "none") else args.schema_adapter
+    cfg.dataset.seq_length = args.seq_length
+    cfg.dataset.source = HFDatasetSourceConfig(
+        path_or_dataset="json",
+        split="train",
+        schema_adapter=schema_adapter,
+        load_kwargs={"data_files": data_jsonl},
     )
+    cfg.dataset.enable_in_batch_packing = True
+    if args.pad_to_max_length is not None:
+        cfg.dataset.pad_to_max_length = args.pad_to_max_length
+    cfg.dataset.defer_in_batch_packing_to_step = False
+    cfg.dataset.in_batch_packing_pad_to_multiple_of = 64
+    cfg.dataset.num_workers = args.num_workers
+    cfg.dataset.do_validation = False
+    cfg.dataset.do_test = False
+
+    # Checkpoint: finetune() needs a pretrained checkpoint, pretrain() does not.
+    cfg.checkpoint.pretrained_checkpoint = args.pretrained_checkpoint
+    cfg.checkpoint.load = None
+    if args.save_interval > 0:
+        cfg.checkpoint.save = os.path.join(args.output_dir, "checkpoints")
+        cfg.checkpoint.save_interval = args.save_interval
+    else:
+        cfg.checkpoint.save = None
+        cfg.checkpoint.save_interval = 0
 
     # MoE overrides (CLI > recipe defaults)
     _apply_moe_overrides(cfg, args)
-    # Disable MTP (MTP routes are not imported/exported in this benchmark conversion path).
+    # MTP routes are not imported/exported by the HF <-> Megatron conversion path.
     cfg.model.mtp_num_layers = None
 
     # CP > 1 required configuration
@@ -358,9 +410,6 @@ def build_config(args: argparse.Namespace) -> ConfigContainer:
         cfg.model.calculate_per_token_loss = True
         cfg.ddp.average_in_collective = False
         cfg.model.cross_entropy_loss_fusion = False
-
-    if args.output_dir:
-        cfg.logger.tensorboard_dir = args.output_dir
 
     cfg.validation.eval_micro_batch_size = None
     cfg.validation.eval_global_batch_size = None
@@ -370,17 +419,16 @@ def build_config(args: argparse.Namespace) -> ConfigContainer:
     if args.enable_sp or args.enable_tp_overlap:
         cfg.model.sequence_parallel = True
 
-    # GDN linear CP mode (chunkwise/headwise). "legacy" is the historical recipe label for
-    # the zigzag + all-to-all path, which upstream Megatron calls "headwise"; normalize it so
-    # Megatron's TransformerConfig only ever sees community values (it rejects "legacy").
+    # GDN linear CP mode (chunkwise/headwise). "legacy" is the historical recipe
+    # label for the zigzag + all-to-all path, which upstream Megatron calls
+    # "headwise"; normalize it so Megatron only ever sees community values.
     if args.linear_cp_mode is not None:
-        cfg.model.linear_cp_mode = (
-            "headwise" if args.linear_cp_mode == "legacy" else args.linear_cp_mode
-        )
+        cfg.model.linear_cp_mode = "headwise" if args.linear_cp_mode == "legacy" else args.linear_cp_mode
         logger.info(f"Set linear_cp_mode={cfg.model.linear_cp_mode}")
 
     if args.cross_entropy_fusion_impl is not None:
         cfg.model.cross_entropy_fusion_impl = args.cross_entropy_fusion_impl
+        cfg.model.cross_entropy_loss_fusion = True
         logger.info(
             f"cross_entropy_fusion_impl overridden to '{args.cross_entropy_fusion_impl}' "
             f"(cross_entropy_loss_fusion={cfg.model.cross_entropy_loss_fusion})"
@@ -389,6 +437,9 @@ def build_config(args: argparse.Namespace) -> ConfigContainer:
     if args.disable_cross_entropy_fusion:
         cfg.model.cross_entropy_loss_fusion = False
         logger.info("cross_entropy_loss_fusion forced off by --disable-cross-entropy-fusion")
+
+    if args.enable_grad_overlap:
+        enable_grad_overlap(cfg)
 
     if args.enable_tp_overlap:
         enable_tp_overlap(cfg)
@@ -436,9 +487,7 @@ def build_config(args: argparse.Namespace) -> ConfigContainer:
     if args.enable_vision_activation_offload:
         cfg.model.vision_activation_offload = True
         if args.vision_activation_offload_num_layers is not None:
-            cfg.model.vision_activation_offload_num_layers = (
-                args.vision_activation_offload_num_layers
-            )
+            cfg.model.vision_activation_offload_num_layers = args.vision_activation_offload_num_layers
 
     if args.enable_fp8:
         enable_fp8(cfg)
@@ -448,15 +497,22 @@ def build_config(args: argparse.Namespace) -> ConfigContainer:
         cfg.ddp.use_megatron_fsdp = True
         cfg.ddp.average_in_collective = False
         cfg.checkpoint.ckpt_format = "fsdp_dtensor"
-        cfg.ddp.data_parallel_sharding_strategy = "optim_grads_params"
+        cfg.ddp.data_parallel_sharding_strategy = args.fsdp_sharding_strategy
+        # Full-model SFT requires all target weights; partial loading may leave randomly initialized parameters.
+        if args.pretrained_checkpoint and hasattr(cfg.checkpoint, "strict_fsdp_dtensor_load"):
+            cfg.checkpoint.strict_fsdp_dtensor_load = True
+            # Initialize SFT from model weights without requiring RNG or optimizer state in converted checkpoints.
+            cfg.checkpoint.load_rng = False
+            cfg.checkpoint.load_optim = False
+            cfg.checkpoint.save_rng = False
+        logger.info(f"Megatron FSDP sharding strategy: {args.fsdp_sharding_strategy}")
 
     if args.enable_profiler:
-        tb_dir = args.output_dir or "nemo_experiments/qwen35_vl_vlm/tb_logs"
         enable_pytorch_profiler(
             cfg,
             step_start=args.profile_step_start,
             step_end=args.profile_step_end,
-            output_dir=tb_dir,
+            output_dir=cfg.logger.tensorboard_dir,
         )
 
     if args.enable_memory_snapshot:
@@ -465,6 +521,16 @@ def build_config(args: argparse.Namespace) -> ConfigContainer:
         cfg.profiling.profile_step_start = args.profile_step_start
         cfg.profiling.profile_step_end = args.profile_step_end
         cfg.profiling.profile_ranks = [0]
+
+    mode = "sft" if args.pretrained_checkpoint else "pretrain"
+    logger.info(
+        f"Qwen3.5-VL {args.model_size} variable-length: mode={mode} data={data_jsonl} "
+        f"schema={schema_adapter} seq={args.seq_length} mbs={args.mbs} gbs={gbs} "
+        f"ga={gbs // (args.mbs * dp)} dp={dp} tp={tp} pp={pp} cp={cp} "
+        f"packing={cfg.dataset.enable_in_batch_packing} "
+        f"defer={cfg.dataset.defer_in_batch_packing_to_step} "
+        f"checkpoint={args.pretrained_checkpoint}"
+    )
 
     return cfg
 
@@ -477,7 +543,7 @@ def build_config(args: argparse.Namespace) -> ConfigContainer:
 def _build_parser() -> argparse.ArgumentParser:
     """Build the argument parser."""
     p = argparse.ArgumentParser(
-        description="Qwen3.5-VL standard-path benchmark (SFT, must use torchrun)",
+        description="Qwen3.5-VL variable-length training (must use torchrun)",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
 
@@ -489,7 +555,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--ep", type=int, default=None, help="Expert parallel size (MoE models only)")
     p.add_argument("--etp", type=int, default=None, help="Expert tensor parallel size (MoE models only)")
 
-    # Model
+    # Model / training
     p.add_argument(
         "--model-size",
         type=str,
@@ -497,13 +563,48 @@ def _build_parser() -> argparse.ArgumentParser:
         choices=list(_RECIPE_MAP.keys()),
         help="Qwen3.5-VL model size",
     )
-    p.add_argument("--seq-length", type=int, default=4096)
-    p.add_argument("--mbs", type=int, default=1, help="Micro batch size")
+    p.add_argument("--seq-length", type=int, default=8192)
+    p.add_argument("--mbs", type=int, default=4, help="Micro batch size")
     p.add_argument("--ga", type=int, default=1, help="Gradient accumulation steps")
     p.add_argument("--gbs", type=int, default=None, help="Global batch size (default: mbs * dp * ga)")
     p.add_argument("--train-iters", type=int, default=20)
     p.add_argument("--log-interval", type=int, default=1)
-    p.add_argument("--output-dir", default=None, help="TensorBoard output directory")
+    p.add_argument("--output-dir", default="./output", help="TensorBoard / checkpoint output root")
+
+    # Variable-length dataset
+    ds = p.add_argument_group("variable-length dataset")
+    ds.add_argument("--data", default="/cpfs/datasets/cord-v2/json", help="Dataset directory")
+    ds.add_argument(
+        "--data-jsonl",
+        default=None,
+        help="Override the JSONL file (default: <data>/train.jsonl)",
+    )
+    ds.add_argument(
+        "--schema-adapter",
+        default="cord_v2",
+        help="HF schema adapter; 'none' for typed conversations",
+    )
+    ds.add_argument("--num-workers", type=int, default=2, help="DataLoader num_workers")
+    ds.add_argument(
+        "--pad-to-max-length",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Force or disable fixed-width in-batch packs after config validation.",
+    )
+
+    # Checkpoint
+    ckpt = p.add_argument_group("checkpoint")
+    ckpt.add_argument(
+        "--pretrained-checkpoint",
+        default=None,
+        help="Megatron checkpoint for SFT finetune; omit to run pretrain from random init",
+    )
+    ckpt.add_argument(
+        "--save-interval",
+        type=int,
+        default=0,
+        help="Save a Megatron checkpoint every N steps; 0 disables saving",
+    )
 
     # MoE configuration
     moe = p.add_argument_group("MoE configuration")
@@ -567,15 +668,6 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Expert rank capacity factor for static MoE buffer sizing",
     )
 
-    # Mock dataset
-    ds = p.add_argument_group("mock VLM dataset")
-    ds.add_argument("--hf-processor-path", default="Qwen/Qwen3.5-9B",
-                     help="HF model path for AutoProcessor (tokenizer/processor)")
-    ds.add_argument("--num-images", type=int, default=2, help="Number of mock images per sample")
-    ds.add_argument("--image-size-w", type=int, default=384, help="Mock image width")
-    ds.add_argument("--image-size-h", type=int, default=384, help="Mock image height")
-    ds.add_argument("--num-workers", type=int, default=2, help="DataLoader num_workers")
-
     # Advanced features
     feat = p.add_argument_group("advanced features")
     feat.add_argument("--enable-sp", action="store_true", help="Sequence Parallel")
@@ -583,6 +675,16 @@ def _build_parser() -> argparse.ArgumentParser:
     feat.add_argument("--enable-grad-overlap", action="store_true", help="Overlap grad-reduce + param-gather")
     feat.add_argument("--enable-full-recompute", action="store_true")
     feat.add_argument("--enable-recompute", action="store_true")
+    feat.add_argument(
+        "--enable-gdn-pregdr-fusion",
+        action="store_true",
+        help="Enable the fused pre-GDR GDN path (requires the causal-conv1d package).",
+    )
+    feat.add_argument(
+        "--disable-causal-conv1d",
+        action="store_true",
+        help="Do not use the pip causal_conv1d backend even if the package is installed.",
+    )
     feat.add_argument(
         "--enable-cuda-graph-te",
         action="store_true",
@@ -610,8 +712,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--vision-cuda-graph-scope",
         type=str,
         default=None,
-        help="Comma-separated vision CUDA graph scope (default: full-layer). "
-        "Examples: 'attn', 'attn,mlp'.",
+        help="Comma-separated vision CUDA graph scope (default: full-layer). Examples: 'attn', 'attn,mlp'.",
     )
     feat.add_argument(
         "--max-vision-cuda-graph-seq-length",
@@ -646,16 +747,16 @@ def _build_parser() -> argparse.ArgumentParser:
         type=str,
         choices=["native", "te"],
         default=None,
-        help="Override model.cross_entropy_fusion_impl. 'te' uses TransformerEngine's "
+        help="Enable cross-entropy fusion with the selected 'native' or 'te' implementation, including CP>1. "
+        "--disable-cross-entropy-fusion takes precedence. 'te' uses TransformerEngine's "
         "triton cross entropy, which keeps logits in bf16 and saves only the in-place "
         "softmaxed logits for backward instead of several fp32 logits-sized buffers.",
     )
     feat.add_argument(
         "--disable-cross-entropy-fusion",
         action="store_true",
-        help="Force model.cross_entropy_loss_fusion=False as well at CP=1. "
-        "Diagnostic control for the CP sweep: CP>1 already disables fusion, "
-        "so this separates the fusion loss from the CP cost.",
+        help="Force model.cross_entropy_loss_fusion=False for any CP size, "
+        "even when --cross-entropy-fusion-impl is specified.",
     )
     feat.add_argument("--enable-fp8", action="store_true", help="FP8 blockwise (Hopper+)")
     feat.add_argument(
@@ -664,8 +765,16 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Enable Megatron FSDP (fully sharded data parallel). "
         "Shards params, grads, and optimizer state across DP ranks for lower memory.",
     )
+    feat.add_argument(
+        "--fsdp-sharding-strategy",
+        type=str,
+        default="optim_grads_params",
+        choices=["no_shard", "optim", "optim_grads", "optim_grads_params"],
+        help="Megatron FSDP sharding strategy: optim=ZeRO-1, optim_grads=ZeRO-2, "
+        "optim_grads_params=ZeRO-3.",
+    )
 
-    # Profiling
+    # Profiling (Megatron PyTorch profiler; model_prof/asys uses prof.sh instead)
     pr = p.add_argument_group("profiling")
     pr.add_argument("--enable-profiler", action="store_true")
     pr.add_argument("--enable-memory-snapshot", action="store_true",
@@ -680,8 +789,8 @@ def _build_parser() -> argparse.ArgumentParser:
 def _apply_hydra_overrides(args: argparse.Namespace, overrides: list[str]) -> None:
     """Apply Hydra-style key=value overrides to an argparse Namespace.
 
-    Keys must match argparse dest names (e.g. ``seq_length``, ``enable_sp``,
-    ``hf_model``).  Values are coerced to the type of the current default.
+    Keys must match argparse dest names (e.g. ``seq_length``, ``mbs``).
+    Values are coerced to the type of the current default.
     """
     for override in overrides:
         if "=" not in override:
@@ -719,7 +828,7 @@ def _apply_hydra_overrides(args: argparse.Namespace, overrides: list[str]) -> No
 
 
 def main() -> None:
-    """Entry point for the standard VLM benchmark."""
+    """Entry point for variable-length pretrain / SFT."""
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
@@ -728,8 +837,14 @@ def main() -> None:
     args, cli_overrides = parser.parse_known_args()
     if cli_overrides:
         _apply_hydra_overrides(args, cli_overrides)
+    if args.disable_causal_conv1d:
+        os.environ["DISABLE_CAUSAL_CONV1D"] = "1"
     cfg = build_config(args)
-    pretrain(cfg, forward_step, callbacks=[MyStepCallback()])
+    callbacks = [MyStepCallback(args.pad_to_max_length)]
+    if args.pretrained_checkpoint:
+        finetune(config=cfg, forward_step_func=vlm_step, callbacks=callbacks)
+    else:
+        pretrain(cfg, vlm_step, callbacks=callbacks)
 
 
 if __name__ == "__main__":
