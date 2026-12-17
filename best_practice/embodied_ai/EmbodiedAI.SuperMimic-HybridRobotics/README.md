@@ -103,6 +103,12 @@ $WORKROOT/ppu_work/customer_scope/supermimic/logs/SuperMimic-GenCoord-G1/<timest
 
 `SAVE_INTERVAL` defaults to `max(1, MAX_ITERS - 1)`. Set `GPU` to a single nonnegative index. Set a positive environment count and save interval. Use a positive iteration count or the default baseline budget of five thousand sampling iterations. The pinned official training entry point controls checkpoint saving; this wrapper does not delete checkpoints or old logs.
 
+### Policy graph and reference motion
+
+See the [policy profile and reference cache experiment](../performance/policy.md) for paired graph timings and accuracy checks. The optional overlay precomputes fixed reference poses and velocities. The default recipe continues to evaluate them on demand.
+
+![Policy replay and reference motion timings](../performance/policy.png)
+
 ### Compilation cache experiment
 
 ![Historical learning phases and separate short process times](../performance/supermimic.png)

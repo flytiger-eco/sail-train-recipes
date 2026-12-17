@@ -37,7 +37,7 @@ def save(fig, name):
 
 
 def chart(code, title, note, panels):
-    fig = figure(title, note, 5.2 if code == "matrices" else 4.2)
+    fig = figure(title, note, 5.2 if code in ("matrices", "policy") else 4.2)
     for i, (heading, scope, cases, decimals) in enumerate(panels):
         x = .04 + i * .48
         fig.text(x, .733, heading, size=11, weight="bold", color=INK)
@@ -157,6 +157,12 @@ if __name__ == "__main__":
     overview()
     wbc_cache()
     ppo_stages()
+    chart("policy", "F   SuperMimic replay", "Mean of updates 5–13   /   64 environments   /   lower is faster   /   separate units", [
+        ("Original policy graph   ·   ms per update", "F policy graph",
+         ["Backward", "Reward", "Ref + sensor", "Actor", "Critic", "Dynamics", "Other"], 1),
+        ("160 steps and one update   ·   seconds", "F replay cycle",
+         ["Cycle / direct", "Cycle / cache", "Collect / direct", "Collect / cache",
+          "Policy / direct", "Policy / cache"], 3)])
     chart("matrices", "Matrix replay", "Milliseconds per operation   /   lower is faster   /   TF32 labels mean permitted   /   separate scales", [
         ("A and B   ·   matrix product with bias", "GEMM A-B",
          ["A • FP32", "A • TF32", "B • FP32", "B • TF32", "B • BF16"], 4),

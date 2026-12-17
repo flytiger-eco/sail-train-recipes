@@ -57,7 +57,7 @@ The motion draws, loaded motion list, logged reward, entropy, episode length, bo
 
 ### F · SuperMimic
 
-The standing-motion test used Torch 2.10.0, 64 environments, seed 42 and 801 iterations. The timings exclude graph capture and replay. Eager learner calls 2 and 3 each contained 1,130 BF16 world model products, plus 1,605 BF16 and 172 FP32 policy products. BF16 covered 97.0% of the combined logical matrix work. The policy learner also issued 116,793 multiplies and 69,917 adds per sampled call. Their device cost and behavior under graph replay remain open.
+The standing-motion test used Torch 2.10.0, 64 environments, seed 42 and 801 iterations. The timings exclude graph capture and replay. Eager learner calls 2 and 3 each contained 1,130 BF16 world model products, plus 1,605 BF16 and 172 FP32 policy products. BF16 covered 97.0% of the combined logical matrix work. The policy learner also issued 116,793 multiplies and 69,917 adds per sampled call. A [separate replay profile](policy.md) measures policy graph stages and tests a reference motion cache.
 
 The run collected 51,264 transitions with five positive learning windows. Four dynamics, ten actor and three critic weight matrices changed. The checkpoint reloaded and produced finite actions over 32 steps. Training logged 68 solver and 123 line-search warnings. The short run does not establish convergence or cross-device parity.
 

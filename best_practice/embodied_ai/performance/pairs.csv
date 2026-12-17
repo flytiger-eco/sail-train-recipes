@@ -70,3 +70,16 @@ GEMM E-F,"E • K 1,645",280,ms,1.63441,0.59457
 GEMM E-F,F • World,280,ms,0.086416,0.0697998
 GEMM E-F,F • Policy,280,ms,0.172909,0.13637
 GEMM E-F,F • TF32,280,ms,0.182834,0.134585
+F policy graph,Backward,9,ms,250.748,560.163
+F policy graph,Reward,9,ms,83.2992,195.318
+F policy graph,Ref + sensor,9,ms,81.5601,187.034
+F policy graph,Actor,9,ms,23.2308,48.9924
+F policy graph,Critic,9,ms,25.7666,49.2094
+F policy graph,Dynamics,9,ms,23.3321,42.4309
+F policy graph,Other,9,ms,5.57437,11.4121
+F replay cycle,Cycle / direct,9,s,3.94822,7.32233
+F replay cycle,Cycle / cache,9,s,2.13844,5.39767
+F replay cycle,Collect / direct,9,s,3.31511,6.00189
+F replay cycle,Collect / cache,9,s,1.58444,4.25689
+F replay cycle,Policy / direct,9,s,0.493,1.09711
+F replay cycle,Policy / cache,9,s,0.413889,0.917556
