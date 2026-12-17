@@ -8,6 +8,7 @@ Use [`master`](https://github.com/flytiger-eco/sail-train-recipes/tree/master) f
 
 | Model | Workload | Accelerators | Start here |
 |---|---|---|---|
+| Alpamayo 1.5 | Closed-loop Flow-GRPO with AlpaGym, AlpaSim and NuRec | 6 M890 on an 8-card host | [Build and train](best_practice/alpamayo/alpamayo1.5/Alpamayo.AlpaGym/README.md) |
 | Alpamayo 2 Super | Stage-1 VLM SFT with ZeRO-3 | 8 or 16 M890 | [Setup and results](best_practice/alpamayo/alpamayo2/Alpamayo2Super/README.md) |
 | Cosmos3 | Nano and Super video training | 8 M890 | [Setup](best_practice/cosmos3/README.md#build-the-image) · [Results](best_practice/cosmos3/README.md#measured-results) |
 | FastWAM | Robotics training on LIBERO and RoboTwin | 8 M890 | [Setup](best_practice/fastwam/README.md#build-an-image-optional) · [Results](best_practice/fastwam/README.md#performance) |

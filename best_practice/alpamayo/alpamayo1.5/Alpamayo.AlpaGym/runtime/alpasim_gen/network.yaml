@@ -1,0 +1,18 @@
+driver:
+  endpoints:
+    - address: localhost:6789
+      managed: false
+physics:
+  endpoints:
+    - address: localhost:7002
+      managed: false
+renderer:
+  endpoints:
+    - address: localhost:8081
+      managed: false
+trafficsim:
+  endpoints: []
+controller:
+  endpoints:
+    - address: localhost:6005
+      managed: true
