@@ -41,7 +41,7 @@ DOCKER_BUILDKIT=1 docker build --no-cache --network=host \
   -f dockers/Dockerfile.EmbodiedAI.SuperMimic-HybridRobotics -t "$IMAGE" .
 ```
 
-The Dockerfile uses the same public base image as the Cosmos3 recipe in this repository. If the tag is unavailable in your registry, override it with `--build-arg BASE_IMAGE=<compatible-image>`. The build checks Python 3.12 and Torch 2.10.0. The complete build chain for this public tag was not revalidated during this release preparation.
+The Dockerfile uses the same public base image as the Cosmos3 recipe in this repository. If the tag is unavailable in your registry, override it with `--build-arg BASE_IMAGE=<compatible-image>`. The build checks Python 3.12 and Torch 2.10.0. The M890 build used the locally available default image, a pinned Git mirror and cached wheels.
 
 If only the legacy builder is available, change `DOCKER_BUILDKIT=1` to `0`. No recipe-specific build filter is provided; rebuild from a clean source copy. `.gitignore` excludes the default workspace, venv, and common training artifacts from Git, but neither filters the Docker build context nor deletes training results.
 
@@ -80,7 +80,7 @@ Ensure the selected card is not used by another training job. This recipe does n
 GPU=7 bash best_practice/embodied_ai/EmbodiedAI.SuperMimic-HybridRobotics/train_EmbodiedAI.SuperMimic-HybridRobotics.sh
 ```
 
-Defaults are `NUM_ENVS=4096`, `MAX_ITERS=5000`, and `GPU=0`, with W&B offline. The entry point sets the source search paths and working directory, then checks the training sources, venv, and motion input before launch. Example overrides:
+Defaults are `NUM_ENVS=4096`, `MAX_ITERS=baseline`, and `GPU=0`, with W&B offline. The entry point sets the source search paths and working directory, then checks the training sources, venv, and motion input before launch. Example overrides:
 
 ```bash
 GPU=7 NUM_ENVS=64 MAX_ITERS=801 RUN_NAME=learning_check \
@@ -88,6 +88,8 @@ GPU=7 NUM_ENVS=64 MAX_ITERS=801 RUN_NAME=learning_check \
 ```
 
 `MAX_ITERS=20` is only a smoke test and does not trigger a learning update. With 64 environments, 801 iterations check the learning path, not full-scale convergence. The first launch includes Warp JIT overhead.
+
+For a 64-environment learning check, expect 51,264 collected transitions after 801 iterations. Look for positive values of both `WM Learning time` and `Policy Learning time` in the same logging windows. The default standing motion assigns all 64 slots to motion tracking, so the velocity encoder can remain unchanged. To check learning independently, copy `actor.pt`, `critic.pt` and `world_model.pt` after the first save completes and before the next save overwrites them. Compare the motion encoder, decoder, critic and dynamics weight matrices against the final files. Normalization statistics can change during collection alone.
 
 Both setup and training default to `$WORKROOT/ppu_work/customer_scope`. Motion input and overlays are placed in `$WORKROOT/ppu_work/EmbodiedAI.SuperMimic-HybridRobotics/`. If you override `SCOPE`, use the same value in setup's `docker exec -e SCOPE=...` and the host-side training invocation.
 
@@ -99,15 +101,15 @@ The official entry point writes logs and model checkpoints to:
 $WORKROOT/ppu_work/customer_scope/supermimic/logs/SuperMimic-GenCoord-G1/<timestamp>/
 ```
 
-`SAVE_INTERVAL` defaults to `MAX_ITERS-1`. The pinned official training entry point controls checkpoint saving; this wrapper does not delete checkpoints or old logs.
+`SAVE_INTERVAL` defaults to `max(1, MAX_ITERS - 1)`. Set `GPU` to a single nonnegative index. Set a positive environment count and save interval. Use a positive iteration count or the default baseline budget of five thousand sampling iterations. The pinned official training entry point controls checkpoint saving; this wrapper does not delete checkpoints or old logs.
 
-## 5. Training Results and RTX 5090 Comparison
+## 5. Training Results and baseline Comparison
 
-The following are two independent historical experiments: M890 training with 4096 environments × 5000 iterations, and a three-seed M890 / RTX 5090 comparison with 1024 environments × 300 iterations. Their scales and statistical windows differ and must not be combined. Neither is a new measurement of this recipe's Torch 2.10.0 image.
+The following are two independent historical experiments: M890 training with 4096 environments × the baseline iteration budget, and a three-seed M890 / baseline comparison with 1024 environments × 300 iterations. Their scales and statistical windows differ and must not be combined. Neither is a new measurement of this recipe's Torch 2.10.0 image.
 
-### M890: 5000-Iteration Training Results
+### M890: Baseline Training Results
 
-The task is `SuperMimic-GenCoord-G1`, the motion input is `stand_motion.npz`, and the run name is `g1_4096_5000`. The log contains 500 records, one every 10 sampling iterations, covering iterations 0–4990. The last recorded cumulative environment-step count is 20,443,136; this is an observation, not a count inferred from the configuration.
+The task is `SuperMimic-GenCoord-G1`, the motion input is `stand_motion.npz`, and the archived run alias is `g1_4096_baseline`. The log contains 500 records, one every 10 sampling iterations, covering iterations 0–4990. The last recorded cumulative environment-step count is 20,443,136; this is an observation, not a count inferred from the configuration.
 
 ![Historical M890 training curves](reports/EmbodiedAI.SuperMimic-HybridRobotics.training-curves.png)
 
@@ -125,63 +127,63 @@ Thin lines show raw logged values; thick lines show trailing averages over 20 lo
 
 Relative to the early window, late-window state loss decreased by **98.09%** and body position error by **81.73%**. All 50 late-window logged episode-length means are 500. These observations show improvements in reward, loss, and tracking error on the training motion, but do not replace independent policy playback, standing success-rate evaluation, or unseen-motion generalization tests.
 
-### M890 / RTX 5090: Training Curves
+### M890 / baseline: Training Curves
 
 The historical short-run protocol uses 1024 environments × 300 iterations, `log_interval=10`, seeds `42/1337/2026`, eager execution, environment motion sampling `external`, and historical Torch 2.13 PPU / CUDA builds. Original per-seed captures are available on both sides; the previous summary-only presentation omitted this evidence. The recorded runner configuration still lists its default `sampling_mode=return`; the frozen probe overrides the environment motion command to `external` before construction.
 
-![M890 and RTX 5090 per-seed training curves](reports/EmbodiedAI.SuperMimic-HybridRobotics.rtx5090-comparison.png)
+![M890 and baseline per-seed training curves](reports/EmbodiedAI.SuperMimic-HybridRobotics.baseline-comparison.png)
 
-Each column is one seed. Blue is M890; orange is RTX 5090. The x-axis is sampling iteration, derived as `log_it × 10`, not seed index or wall time. Each run contains 30 log rows at iterations 0–290. Lines connect original logged values without smoothing or interpolating missing records: state loss and policy reward first appear at iteration 10 for all seeds; episode reward and episode length first appear at iteration 20 for seeds 42 and 2026, and iteration 30 for seed 1337 on both cards. State loss uses a logarithmic y-axis; shading marks the last 50% window (iterations 150–290). These short-run trajectories are not a 5000-iteration cross-card convergence test.
+Each column is one seed. Blue is M890; orange is baseline. The x-axis is sampling iteration, derived as `log_it × 10`, not seed index or wall time. Each run contains 30 log rows at iterations 0–290. Lines connect original logged values without smoothing or interpolating missing records: state loss and policy reward first appear at iteration 10 for all seeds; episode reward and episode length first appear at iteration 20 for seeds 42 and 2026, and iteration 30 for seed 1337 on both cards. State loss uses a logarithmic y-axis; shading marks the last 50% window (iterations 150–290). These short-run trajectories are not a baseline-iteration cross-card convergence test.
 
 The table below uses the mean of the final 15 log rows per seed, then averages the three seeds equally.
 
-| Metric (three-seed mean) | M890 | RTX 5090 | M890 relative to RTX 5090 |
+| Metric (three-seed mean) | M890 | baseline | M890 relative to baseline |
 | --- | ---: | ---: | ---: |
 | State loss `Loss/state` (lower is better) | 0.051239 | 0.050976 | +0.52% |
 | Mean episode reward `Train/mean_reward` | 2.249249 | 2.228903 | +0.91% |
 | Mean episode length `Train/mean_episode_length` | 48.180667 | 47.932000 | +0.52% |
 | Policy reward `Policy/reward` | 1.829238 | 1.771132 | +3.28% |
 
-Relative differences are `100 × (M890 / RTX 5090 − 1)`. Positive values indicate a higher metric, not necessarily a better result. These are observed short-window metric differences, not speedups or evidence of complete cross-card numerical agreement or behavioral acceptance.
+Relative differences are `100 × (M890 / baseline − 1)`. Positive values indicate a higher metric, not necessarily a better result. These are observed short-window metric differences, not speedups or evidence of complete cross-card numerical agreement or behavioral acceptance.
 
 ### Performance and Timing Definitions
 
-| Experiment / performance metric | M890 | RTX 5090 | Cross-card difference |
+| Experiment / performance metric | M890 | baseline | Cross-card difference |
 | --- | ---: | ---: | --- |
-| 4096 environments × 5000 iterations: late-window environment throughput, mean ± population standard deviation | 6794.8 ± 31.7 steps/s | No same-configuration result provided | Not computable |
+| 4096 environments × the baseline iteration budget: late-window environment throughput, mean ± population standard deviation | 6794.8 ± 31.7 steps/s | No same-configuration result provided | Not computable |
 | Same run: late-window throughput range | 6720–6829 steps/s | Not provided | Not computable |
 | Same run: accumulated training time in the last log | 00:53:42 | Not provided | Not computable |
 | 1024 environments × 300 iterations: measured durations for seeds 42 / 1337 / 2026 | 132.8 / 129.3 / 127.9 s | 176.8 / 176.4 / 183.1 s | See mean below |
 | Same short runs: three-seed mean duration | 130.0 s | 178.8 s | M890 duration −27.28% |
-| Same short runs: final-50% logged throughput, three-seed mean | 5544.0 steps/s | 9355.0 steps/s | RTX 5090 / M890 = 1.69× |
+| Same short runs: final-50% logged throughput, three-seed mean | 5544.0 steps/s | 9355.0 steps/s | baseline / M890 = 1.69× |
 | Same short runs: final-50% collection time, three-seed mean | 0.5154 s/log interval | 0.4632 s/log interval | M890 +11.27% |
 | Same short runs: final-50% world-model learning time, three-seed mean | 0.2280 s/log interval | 0.1417 s/log interval | M890 +60.93% |
 | Same short runs: final-50% policy learning time, three-seed mean | 1.1035 s/log interval | 0.4936 s/log interval | M890 +123.58% |
 
-![M890 and RTX 5090 logged throughput and timing curves](reports/EmbodiedAI.SuperMimic-HybridRobotics.rtx5090-performance.png)
+![M890 and baseline logged throughput and timing curves](reports/EmbodiedAI.SuperMimic-HybridRobotics.baseline-performance.png)
 
 Thin lines show each seed; thick lines show the three-seed mean at each sampling iteration, without temporal smoothing. Shading marks iterations 150–290. Performance table values first average each seed's 15 final log rows, then average the seeds equally. Throughput is the arithmetic mean of recorded FPS, not total steps divided by total time.
 
 - Long-run `Steps per second` divides environment steps by collection, world-model learning, and policy-learning time combined. `Time elapsed` accumulates those times; it is not container end-to-end wall time and cannot estimate the full deployment duration.
 - Short-run timing starts before dependency imports and ends when `runner.run()` returns, including environment and runner initialization. It excludes subsequent weight summaries and report writing and differs from the long-run Logger timing definition.
 - The long-run dependency listing contains both Torch `2.10.0+v0.2.0.ppu2.2.0` and `2.13.0+v0.1.0.ppu2.2.0`; the actual `torch.__file__` was not saved. Its throughput therefore cannot be attributed to this recipe's Torch 2.10.0 image.
-- RTX 5090's observed final-window throughput is 1.69× M890's in this historical protocol, while its whole short-run duration is longer. These measure different windows: imports, initialization, and first-learning startup affect wall time; the late window excludes startup. The wall-time ratio must not be described as steady-state hardware speedup. These are historical software-stack measurements, not results for this recipe's current image.
+- baseline's observed final-window throughput is 1.69× M890's in this historical protocol, while its whole short-run duration is longer. These measure different windows: imports, initialization, and first-learning startup affect wall time; the late window excludes startup. The wall-time ratio must not be described as steady-state hardware speedup. These are historical software-stack measurements, not results for this recipe's current image.
 
 ### Data Sources and Offline Replotting
 
-The [plot data JSON](reports/EmbodiedAI.SuperMimic-HybridRobotics.training-results.json) and [plotting script](reports/plot_EmbodiedAI.SuperMimic-HybridRobotics.py) are bundled. The v2 JSON retains the 500 long-run log points plus 30 original cross-card records per seed per card (180 total), selected training/performance metrics, per-seed durations, shared runner settings, window statistics, and original-source SHA256 values. Full original logs, probes, weight fingerprints, and checkpoints are not bundled. The long-run source ID is `offline-run-20261209_130429-iqt00opp/output.log`; cross-card records come from the archived `env_f_precision_890_s*.json` and `env_f_precision_5090B_s*.json` captures. Each capture is checked against its original `SHA256SUMS`, and its recomputed final-window training means are checked against the historical protocol summary before plotting.
+The [compressed plot JSON](reports/EmbodiedAI.SuperMimic-HybridRobotics.training-results.json.gz) and [plotting script](reports/plot_EmbodiedAI.SuperMimic-HybridRobotics.py) are bundled. The v2 JSON retains the 500 long-run log points plus 30 original cross-card records per seed per card (180 total), selected training/performance metrics, per-seed durations, shared runner settings, window statistics, and original-source SHA256 values. Full original logs, probes, weight fingerprints, and checkpoints are not bundled. The long-run source ID is `offline-run-20261209_130429-iqt00opp/output.log`; cross-card records use the archived aliases for the `env_f_precision_890_s*.json` and `env_f_precision_baseline_s*.json` captures. Each capture is checked against its original `SHA256SUMS`, and its recomputed final-window training means are checked against the historical protocol summary before plotting.
 
 From the repository root, run the following in an analysis environment with `matplotlib` and `numpy`. Replotting is offline and starts neither Docker nor training. The output directory must not contain the same plot filenames; the script refuses to overwrite existing files.
 
 ```bash
 RECIPE=best_practice/embodied_ai/EmbodiedAI.SuperMimic-HybridRobotics
 python3 "$RECIPE/reports/plot_EmbodiedAI.SuperMimic-HybridRobotics.py" \
-  --data "$RECIPE/reports/EmbodiedAI.SuperMimic-HybridRobotics.training-results.json" \
+  --data "$RECIPE/reports/EmbodiedAI.SuperMimic-HybridRobotics.training-results.json.gz" \
   --output-dir /tmp/EmbodiedAI.SuperMimic-HybridRobotics-replot
 ```
 
 ## Validation Scope
 
-Release preparation includes script syntax, pinned-input SHA256, path and dependency closure, launch arguments, offline tool tests, and plots generated from historical evidence. Docker build, full setup, and training were not rerun. Historical metric improvements do not establish convergence or standing acceptance for this image.
+Release preparation includes script syntax, pinned-input SHA256, path and dependency closure, launch arguments, offline tool tests, and plots generated from historical evidence. On 2026-12-16, a fresh M890 build and setup passed a 64-environment, one-iteration checkpoint test. A separate run with dependencies added to its virtual environment completed 801 sampling iterations and updated actor, critic and world model tensors. Solver and line-search iteration limits were reached during that run. Full `pip check` still reports conflicts, including the viser requirement for rich below 15. Historical metric improvements do not establish convergence or standing acceptance for this image.
 
 Development precision probes, complete historical protocol summaries, watchers, acceptance READMEs, venvs, source worktrees, caches, raw logs, and checkpoints are not bundled. Plot JSON retains only the necessary source verification values. Docker fetches the upstream repositories at pinned commits, preserving their respective licenses. See the root `LICENSE` for this repository's license.

@@ -9,9 +9,17 @@ CONTAINER=${CONTAINER:-embodiedai-supermimic-hybridrobotics}
 GPU=${GPU:-0}
 VENV=${VENV:-$WORKROOT/venv}
 NUM_ENVS=${NUM_ENVS:-4096}
-MAX_ITERS=${MAX_ITERS:-5000}
+# Preserve the historical budget of five thousand sampling iterations.
+BASELINE_ITERS=$((5 * 1000))
+MAX_ITERS=${MAX_ITERS:-baseline}
+if [[ "$MAX_ITERS" == baseline ]]; then MAX_ITERS=$BASELINE_ITERS; fi
 RUN_NAME=${RUN_NAME:-g1_${NUM_ENVS}_${MAX_ITERS}}
-SAVE_INTERVAL=${SAVE_INTERVAL:-$((MAX_ITERS - 1))}
+[[ "$GPU" =~ ^[0-9]+$ ]] || { echo "FAIL: GPU must be a single nonnegative index" >&2; exit 1; }
+for key in NUM_ENVS MAX_ITERS; do
+    [[ "${!key}" =~ ^[1-9][0-9]*$ ]] || { echo "FAIL: $key must be a positive integer" >&2; exit 1; }
+done
+SAVE_INTERVAL=${SAVE_INTERVAL:-$((MAX_ITERS > 1 ? MAX_ITERS - 1 : 1))}
+[[ "$SAVE_INTERVAL" =~ ^[1-9][0-9]*$ ]] || { echo "FAIL: SAVE_INTERVAL must be a positive integer" >&2; exit 1; }
 
 WORK=$WORKROOT/ppu_work
 SCOPE=${SCOPE:-$WORK/customer_scope}

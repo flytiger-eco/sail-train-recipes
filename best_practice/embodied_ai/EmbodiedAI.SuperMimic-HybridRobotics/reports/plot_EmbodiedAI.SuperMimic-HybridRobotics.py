@@ -2,6 +2,7 @@
 """Generate traceable plots from historical logs or bundled JSON without training."""
 import argparse
 import hashlib
+import gzip
 import json
 import math
 import re
@@ -26,7 +27,7 @@ PERF_METRICS = [
     "Perf/total_fps", "Perf/collection_time", "Perf/wm_learning_time",
     "Perf/policy_learning_time",
 ]
-COLORS = {"M890": "#2878b5", "RTX5090": "#f28e2b"}
+COLORS = {"M890": "#2878b5", "baseline": "#f28e2b"}
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 HEADER = re.compile(r"Learning iteration (\d+)/(\d+)")
 FIELD = re.compile(r"^\s*([^:]+):\s*(\S+)\s*$")
@@ -44,12 +45,17 @@ def statistics(values):
 
 def extract_runs(folder, side, seeds):
     """Read original per-seed captures and verify their archived checksums."""
-    label = "890" if side == "M890" else "5090B"
     checksums = {line.split()[1]: line.split()[0]
                  for line in (folder / "SHA256SUMS").read_text().splitlines() if line.strip()}
     runs, sources = {}, {}
     for seed in seeds:
-        relative = f"protocol_f_s{seed}/env_f_precision_{label}_s{seed}.json"
+        # Resolve the original capture name from its checksum manifest.
+        pattern = re.compile(rf"protocol_f_s{seed}/env_f_precision_([A-Za-z0-9_-]+)_s{seed}\.json")
+        candidates = [m for name in checksums if (m := pattern.fullmatch(name))
+                      and (m[1] == "890") == (side == "M890")]
+        if len(candidates) != 1:
+            raise ValueError(f"Expected one capture for {side} seed {seed}")
+        relative, label = candidates[0][0], candidates[0][1]
         path = folder / relative
         digest = fingerprint(path)
         assert digest == checksums[relative], (side, seed, "archived checksum mismatch")
@@ -81,11 +87,13 @@ def extract_runs(folder, side, seeds):
                                  for key in CROSS_METRICS},
                       "performance": {key: statistics([r["metrics"][key] for r in records[15:]])
                                       for key in PERF_METRICS}}
-        sources[seed] = {"source_id": relative, "sha256": digest}
+        alias = "890" if side == "M890" else "baseline"
+        sources[seed] = {"source_id": f"protocol_f_s{seed}/env_f_precision_{alias}_s{seed}.json",
+                         "sha256": digest}
     return runs, sources
 
 
-def extract(log_path, requirements_path, summary_path, m890_runs, rtx5090_runs):
+def extract(log_path, requirements_path, summary_path, m890_runs, baseline_runs):
     text = ANSI.sub("", log_path.read_text())
     starts = re.findall(r"Starting training loop for (\d+) iterations", text)
     assert len(starts) == 1
@@ -110,12 +118,12 @@ def extract(log_path, requirements_path, summary_path, m890_runs, rtx5090_runs):
         records.append(current)
     assert len(records) == records[0]["log_total"]
     assert [r["log_index"] for r in records] == list(range(len(records)))
-    assert iterations == 5000 and len(records) == 500
+    assert len(records) == 500 and iterations == len(records) * 10
     interval = iterations // len(records)
     # Derive the environment count from the first sample, not manually entered historical parameters.
     envs = int(records[0]["metrics"]["Total steps"])
     assert envs == 4096
-    assert set(re.findall(r"Run name:\s*(\S+)", text)) == {"g1_4096_5000"}
+    assert set(re.findall(r"Run name:\s*(\S+)", text)) == {f"g1_{envs}_{iterations}"}
     for record in records:
         record["iteration"] = record.pop("log_index") * interval
         record.pop("log_total")
@@ -134,41 +142,43 @@ def extract(log_path, requirements_path, summary_path, m890_runs, rtx5090_runs):
     source = json.loads(summary_path.read_text())
     seeds = ["42", "1337", "2026"]
     raw_runs, raw_sources = {}, {}
-    for side, folder in (("M890", m890_runs), ("RTX5090", rtx5090_runs)):
+    for side, folder in (("M890", m890_runs), ("baseline", baseline_runs)):
         raw_runs[side], raw_sources[side] = extract_runs(folder, side, seeds)
+    reference, = (v for k, v in source.items() if k.endswith("_reference")
+                  and isinstance(v, dict) and "steady" in v)
     cross = {}
     for seed in seeds:
-        assert raw_runs["M890"][seed]["runner_config"] == raw_runs["RTX5090"][seed]["runner_config"]
+        assert raw_runs["M890"][seed]["runner_config"] == raw_runs["baseline"][seed]["runner_config"]
         local = source["seeds"][seed]
         assert local["completed"] and local["n_rows"] == 30
         assert local["argv_ok"] and local["motion_sha_ok"] and local["dynamo_off"]
-        remote = source["her_5090B_reference"]["steady"][seed]
+        remote = reference["steady"][seed]
         assert all(math.isfinite(row[key]) for row in (local["steady"], remote) for key in CROSS_METRICS)
         cross[seed] = {"M890": {key: local["steady"][key] for key in CROSS_METRICS},
-                       "RTX5090": {key: remote[key] for key in CROSS_METRICS},
+                       "baseline": {key: remote[key] for key in CROSS_METRICS},
                        "M890_wall_seconds": local["wall"],
                        "M890_vram_peak_mib": local["vram_max_gpu7"],
                        "M890_original_result_sha256": local["json_sha256"],
-                       "RTX5090_wall_seconds": raw_runs["RTX5090"][seed]["wall_seconds"]}
+                       "baseline_wall_seconds": raw_runs["baseline"][seed]["wall_seconds"]}
         assert raw_sources["M890"][seed]["sha256"] == local["json_sha256"]
         assert raw_runs["M890"][seed]["wall_seconds"] == local["wall"]
-        for side in ("M890", "RTX5090"):
+        for side in ("M890", "baseline"):
             assert all(math.isclose(raw_runs[side][seed]["steady"][key], cross[seed][side][key],
                                     rel_tol=1e-12, abs_tol=1e-12) for key in CROSS_METRICS)
     performance = {}
     for key in PERF_METRICS + ["wall_seconds"]:
         values = {side: [raw_runs[side][s]["wall_seconds"] if key == "wall_seconds"
                          else raw_runs[side][s]["performance"][key]["mean"] for s in seeds]
-                  for side in ("M890", "RTX5090")}
+                  for side in ("M890", "baseline")}
         averages = {side: mean(values[side]) for side in values}
         performance[key] = {**averages,
-                            "M890_relative_difference_pct": 100 * (averages["M890"] / averages["RTX5090"] - 1),
-                            "RTX5090_over_M890_ratio": averages["RTX5090"] / averages["M890"]}
+                            "M890_relative_difference_pct": 100 * (averages["M890"] / averages["baseline"] - 1),
+                            "baseline_over_M890_ratio": averages["baseline"] / averages["M890"]}
     aggregates = {}
     for key in CROSS_METRICS:
         local = mean(cross[s]["M890"][key] for s in seeds)
-        remote = mean(cross[s]["RTX5090"][key] for s in seeds)
-        aggregates[key] = {"M890": local, "RTX5090": remote,
+        remote = mean(cross[s]["baseline"][key] for s in seeds)
+        aggregates[key] = {"M890": local, "baseline": remote,
                            "M890_relative_difference_pct": 100 * (local / remote - 1)}
     return {
         "schema": "supermimic_training_results_v2",
@@ -178,7 +188,7 @@ def extract(log_path, requirements_path, summary_path, m890_runs, rtx5090_runs):
                     "historical_torch_requirement_entries": versions,
                     "cross_summary_sha256": fingerprint(summary_path),
                     "cross_summary_schema": source["schema"], "cross_run_sources": raw_sources},
-        "training": {"task": "SuperMimic-GenCoord-G1", "run_name": "g1_4096_5000",
+        "training": {"task": "SuperMimic-GenCoord-G1", "run_name": "g1_4096_baseline",
                      "num_envs": envs, "configured_iterations": iterations,
                      "log_interval": interval, "log_points": len(records),
                      "last_logged_iteration": records[-1]["iteration"],
@@ -204,6 +214,7 @@ def extract(log_path, requirements_path, summary_path, m890_runs, rtx5090_runs):
 
 def draw(data, output):
     records = data["training"]["records"]
+    budget = data["training"]["configured_iterations"]
     fig, axes = plt.subplots(3, 2, figsize=(14, 11), dpi=150)
     panels = [
         [("Mean reward", "Episode reward"), ("Policy/reward", "Policy reward")],
@@ -223,13 +234,14 @@ def draw(data, output):
             ax.plot(x[19:], smooth, color=line.get_color(), lw=1.6, label=label)
         if i in (1, 4):
             ax.set_yscale("log")
-        ax.axvspan(4500, 5000, color="gray", alpha=0.12)
-        ax.set_xlim(0, 5000)
+        ax.axvspan(budget * 0.9, budget, color="gray", alpha=0.12)
+        ax.set_xlim(0, budget)
+        ax.xaxis.set_major_formatter(lambda x, _: f"{x / 1000:g}k")
         ax.set_xlabel("Sampling iteration")
         ax.grid(alpha=0.2)
         ax.legend(fontsize=8)
-    fig.suptitle("Historical M890 | SuperMimic G1 | 4096 envs x 5000 iterations\n"
-                 "Thin: raw; thick: trailing 20-log-point average; shaded: final 10%", fontsize=13)
+    fig.suptitle("Historical M890 | SuperMimic G1 | 4096 envs | baseline iteration budget\n"
+                 "Thin lines show raw samples, thick lines show trailing 20-point means and shading marks the final 10%", fontsize=13)
     fig.tight_layout(rect=(0, 0, 1, 0.95))
     fig.savefig(output / (NAME + ".training-curves.png"))
     plt.close(fig)
@@ -255,10 +267,10 @@ def draw(data, output):
             ax.legend(fontsize=8)
             if row == 3:
                 ax.set_xlabel("Sampling iteration")
-    fig.suptitle("Historical M890 vs RTX 5090 | 1024 envs x 300 iterations\n"
+    fig.suptitle("Historical M890 vs baseline | 1024 envs x 300 iterations\n"
                  "Original per-seed log values; no smoothing; shaded: final 50%", fontsize=13)
     fig.tight_layout(rect=(0, 0, 1, 0.94))
-    fig.savefig(output / (NAME + ".rtx5090-comparison.png"))
+    fig.savefig(output / (NAME + ".baseline-comparison.png"))
     plt.close(fig)
     fig, axes = plt.subplots(2, 2, figsize=(14, 9), dpi=150)
     titles = ["Logged environment throughput (steps/s)", "Collection time (s/log interval)",
@@ -279,10 +291,10 @@ def draw(data, output):
         ax.set_title(title)
         ax.grid(alpha=0.2)
         ax.legend()
-    fig.suptitle("Historical M890 vs RTX 5090 | Logged throughput and timing\n"
+    fig.suptitle("Historical M890 vs baseline | Logged throughput and timing\n"
                  "Thin: individual seeds; thick: three-seed mean at each iteration; shaded: final 50%", fontsize=13)
     fig.tight_layout(rect=(0, 0, 1, 0.94))
-    fig.savefig(output / (NAME + ".rtx5090-performance.png"))
+    fig.savefig(output / (NAME + ".baseline-performance.png"))
     plt.close(fig)
 
 
@@ -293,31 +305,32 @@ def main():
     parser.add_argument("--requirements", type=Path)
     parser.add_argument("--cross-summary", type=Path)
     parser.add_argument("--m890-runs", type=Path, help="Original M890 capture directory with SHA256SUMS")
-    parser.add_argument("--rtx5090-runs", type=Path, help="Original RTX 5090 capture directory with SHA256SUMS")
+    parser.add_argument("--baseline-runs", type=Path, help="Original baseline capture directory with SHA256SUMS")
     parser.add_argument("--output-dir", type=Path, default=Path(__file__).resolve().parent)
     args = parser.parse_args()
-    raw_inputs = (args.training_log, args.requirements, args.cross_summary, args.m890_runs, args.rtx5090_runs)
+    raw_inputs = (args.training_log, args.requirements, args.cross_summary, args.m890_runs, args.baseline_runs)
     if args.data:
         if any(raw_inputs):
             parser.error("--data cannot be combined with raw input arguments")
-        data = json.loads(args.data.read_text())
+        raw = args.data.read_bytes()
+        data = json.loads(gzip.decompress(raw) if args.data.suffix == ".gz" else raw)
         if data.get("schema") != "supermimic_training_results_v2":
             parser.error("Curve plotting requires v2 results containing original cross-card log records")
     else:
         if not all(raw_inputs):
-            parser.error("Generating data requires --training-log, --requirements, --cross-summary, --m890-runs, and --rtx5090-runs")
+            parser.error("Generating data requires --training-log, --requirements, --cross-summary, --m890-runs, and --baseline-runs")
         data = extract(*raw_inputs)
     args.output_dir.mkdir(parents=True, exist_ok=True)
     outputs = [args.output_dir / (NAME + suffix) for suffix in
-               (".training-curves.png", ".rtx5090-comparison.png", ".rtx5090-performance.png")]
-    data_path = args.output_dir / (NAME + ".training-results.json")
+               (".training-curves.png", ".baseline-comparison.png", ".baseline-performance.png")]
+    data_path = args.output_dir / (NAME + ".training-results.json.gz")
     if not args.data:
         outputs.append(data_path)
     if any(p.exists() for p in outputs):
         parser.error("Refusing to overwrite existing plots or results; specify a new --output-dir")
     if not args.data:
         # Compact JSON preserves all finite log values without publishing local paths or other log content.
-        data_path.write_text(json.dumps(data, ensure_ascii=False, allow_nan=False) + "\n")
+        data_path.write_bytes(gzip.compress((json.dumps(data, ensure_ascii=False, allow_nan=False) + "\n").encode(), mtime=0))
     draw(data, args.output_dir)
     print(json.dumps({"training": data["training"]["statistics"],
                       "logger_time": data["training"]["logger_accumulated_time"],
