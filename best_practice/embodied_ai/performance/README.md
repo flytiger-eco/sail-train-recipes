@@ -1,6 +1,6 @@
 # Single-card performance and optimization log
 
-[Recipe index](../README.md) · [Paired measurements](pairs.csv) · [Cache checks](cache.csv) · [Plot source](plot.py)
+[Recipe index](../README.md) · [Paired measurements](pairs.csv) · [F cache checks](cache.csv) · [D live trials](camera-live.csv) · [E cache checks](wbc-cache.csv) · [Plot source](plot.py)
 
 ![M890 speed relative to baseline for each measured workload](overview.png)
 
@@ -10,10 +10,12 @@ Each row compares one task on one device per system. Rates use M890 divided by b
 | --- | ---: | ---: | --- |
 | [A · Rough terrain](../EmbodiedAI.Isaac-Velocity-Rough-G1/README.md) | 165,194 steps/s | 27,782 → 44,591 steps/s | Standard reference. M890 standard and three options combined. Updates 3–14. |
 | [B · Humanoid AMP](../EmbodiedAI.Humanoid-AMP-isaac-sim/README.md) | Pending | 8,204.54 s | Historical M890 training child, including setup and shutdown. No matching reference time. |
+| B · Forward only | 0.4383 → 0.4022 ms | 0.3705 → 0.3638 ms | Eager → captured. Three networks, 4,096 inputs per batch, 300 samples per mode. |
 | [C · Gaussian Splats](../EmbodiedAI.Gaussian-Splats/README.md) | 66.47 FPS | 19.84 FPS | Native RTPT vs software variant 1, 100 frames. Different outputs and image quality. |
 | C · Same software | 22.88 FPS | 19.84 FPS | Same software renderer, variant 1, 100 frames. |
 | C · Quality | 5.70 s | 20.25 s | Mean of five views. Cycles bridge and primary compositing only. |
 | [D · Dual camera](../EmbodiedAI.USD-Camera-IsaacLab/README.md) | 0.110 ms | 1.170 ms | Direct Warp update of two cameras on recorded poses. |
+| D · Captured sensor | 0.0529 → 0.0676 ms | 1.1135 → 0.3581 ms | Sweep 2, 64 → 384 threads per block, fixed poses only. |
 | [E · Whole-body control](../EmbodiedAI.GEAR-SONIC-NVlabs/README.md) | 35,304 steps/s | 24,126 steps/s | Mean logged rate over two seeds and 2,000 updates per seed. Quality gate failed. |
 | [F · SuperMimic](../EmbodiedAI.SuperMimic-HybridRobotics/README.md) | 9,355 steps/s | 5,544 steps/s | Three seeds, 1,024 environments, iterations 150–290 logged every ten iterations. |
 
@@ -21,14 +23,15 @@ Each row compares one task on one device per system. Rates use M890 divided by b
 
 - **A — Keep the task-specific options separate.** Pool steps and collection plus learning time from the [short runs](../EmbodiedAI.Isaac-Velocity-Rough-G1/reports/short-check.csv). The standard run and reference each have one trial. Each optional configuration has two. The combined gain was 60.5% on M890. The buffer and collision checks apply to the tested terrain and rollout. The systems used different Torch and RSL-RL builds.
 - **A — Reuse compilation artifacts for startup.** In a separate pair of 16-update tests with an experimental solver and a populated Warp cache, reusing the M890 SDK cache reduced process time from 159.45 to 67.34 s. Throughput at updates 3–14 changed from 51,553 to 51,223 steps/s. Keep these trials separate from the standard configuration above.
-- **B — Collect a matching run first.** Preserve the official motion, seed 42, 4,096 environments, 80,000 sampling steps, drive checks, checkpoint validation and shutdown. Count both AMP and optimizer updates. The short capacity test cannot supply the missing full-training comparison.
+- **B — Keep capture experimental.** The [network replay](../EmbodiedAI.Humanoid-AMP-isaac-sim/README.md#network-forward-replay) reduced forward latency by 1.80% on M890. Collect a matching training run next. Preserve the official motion, seed 42, 4,096 environments, 80,000 sampling steps, drive checks, checkpoint validation and shutdown. Count both AMP and optimizer updates. The short capacity test cannot supply the missing full-training comparison.
 - **C — Try variant 1 for the fixed view.** The M890 rate rose 26.66% over variant 0. Both systems preserved all five outputs in the eight checked phases. Variant 3 has small RGB differences. Keep native RTPT, the quality path and the software speed test separate.
-- **D — Keep graph replay experimental.** The sensor test saved 4.87% of M890 latency. A live task also needs moving-body, segmentation and object-position checks.
+- **D — Keep graph replay experimental.** The sensor test saved 4.87% of M890 latency. In a separate [block size study](../EmbodiedAI.USD-Camera-IsaacLab/README.md#kernel-block-size-trials), 384 threads reduced M890 sensor replay time by 67.8% but increased live step time by 0.91%. The optional 256-thread setting reduced live step time by 1.16%. Same-pose outputs matched. Keep the default at 64.
+- **E — Reuse the SDK cache for short jobs.** A [20-update repeat](../EmbodiedAI.GEAR-SONIC-NVlabs/README.md#sdk-cache-reuse-on-the-prepared-runtime) on M890 took 264 s versus 525 s. Final model tensors matched. The last 15 updates gained 0.41% in throughput. Kit errors remain.
 - **E — Measure policy learning next.** The M890 mean learning gap was 0.693 s per update versus 0.593 s for collection. Keep the data, sampler, PPO settings and checkpoint fixed. Require the existing tracking and reward checks before accepting a change.
 - **F — Reuse caches as an option.** See the [short training experiment](../EmbodiedAI.SuperMimic-HybridRobotics/README.md#compilation-cache-experiment). Compilation dominates the first learning window. The fourth policy update remains expensive. On M890 the seed-42 repeat reduced process time 78.1%. After matching initial model tensors, the three-seed evaluation found no reward loss on this short test. Repeated training is still needed for a quality decision.
 
 ## Reading and reproducing the figures
 
-Run `python3 plot.py` in this directory with Matplotlib and Pillow installed. The script redraws the five PNGs from [pairs.csv](pairs.csv). It uses no device or network. Each case stores aggregate values. Sample counts refer to frames, updates or logged rows per run. For a duration, the count is one process per trial. The historical F rows average three seeds equally. The E phase rows average two seeds equally. D sensor means pool four groups of 100 updates. The earlier D replay series was collected independently.
+Run `python3 plot.py` in this directory with Matplotlib and Pillow installed. The script redraws the eight PNGs from [pairs.csv](pairs.csv) and [wbc-cache.csv](wbc-cache.csv). It uses no device or network. Each case stores aggregate values. Sample counts refer to frames, updates or logged rows per run. For a duration, the count is one process per trial. The historical F rows average three seeds equally. The E phase rows average two seeds equally. D sensor means pool four groups of 100 updates. The earlier D replay series was collected independently.
 
 When testing an optimization, change one option at a time. Use an idle card, a fresh container and the same task inputs. Record software versions, cold and reused cache state, timer boundaries and device synchronization. Check every required output before reporting a speed gain. For stochastic learning, repeat with paired seeds and compare task metrics against run-to-run variation. Keep a failed or missing quality check visible even when the measured run is faster.

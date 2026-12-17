@@ -50,10 +50,15 @@ def mesh_cone(path,cfg,*args,**kw):
 for i in range(8):
     obj=getattr(cfg,f'rigid_object{i}')
     if isinstance(obj.spawn,sim_utils.ConeCfg):obj.spawn.func=mesh_cone
+block = int(os.environ.get("CAMERA_BLOCK_DIM") or 64)
+if block not in (64, 256, 384):
+    raise ValueError("Expected CAMERA_BLOCK_DIM of 64, 256 or 384")
+print("Camera kernel block dimension", block)
 def make_sensor(i):
     return CameraCfg(prim_path=f"{{ENV_REGEX_NS}}/Origin_{i:02}/CameraSensor",update_period=0,height=480,width=640,
             data_types=['rgb','distance_to_image_plane','normals','semantic_segmentation','instance_segmentation'],
-            renderer_cfg=NewtonWarpRendererCfg(enable_shadows=True,colorize_semantic_segmentation=False,colorize_instance_segmentation=False),
+            renderer_cfg=NewtonWarpRendererCfg(kernel_block_dim=block, enable_shadows=True,
+                colorize_semantic_segmentation=False,colorize_instance_segmentation=False),
             spawn=sim_utils.PinholeCameraCfg(focal_length=24.,focus_distance=400.,horizontal_aperture=20.955,clipping_range=(.1,1.e5)))
 cfg.left=make_sensor(0)
 cfg.right=make_sensor(1)

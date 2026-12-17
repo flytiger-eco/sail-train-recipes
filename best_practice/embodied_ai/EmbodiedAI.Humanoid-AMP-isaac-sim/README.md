@@ -241,11 +241,32 @@ Evidence identities:
 
 ### Current Recipe Status
 
-The [single-card comparison](../performance/README.md) leaves AMP pending until a matching baseline run covers the complete training child. A 32-step capacity check covers two AMP updates and 24 optimizer steps. Its timing would exclude most of the required training.
+The [single-card comparison](../performance/README.md) leaves full AMP training pending until a matching baseline run covers the complete training child. A 32-step capacity check covers two AMP updates and 24 optimizer steps. Its timing would exclude most of the required training.
 
 Fresh Docker build, setup, and full-training acceptance of the current delivered files remain outstanding, including the explicitly supplied base image. The historical results and figures do not certify this version. No M890-versus-baseline training-speed comparison is claimed.
 
 Delivered drivers have distinct byte identities after English translation and removal of personal model paths. The runtime probe SHA256 is `9c0f4c5f9520461f399e68ebf90004254ed5202719e392f1bde52f5bbf4bc93a`; its runtime lock and driver manifest are synchronized. Physics/training logic and pinned upstream versions are unchanged. The Warp texture-header cache-revision mechanism remains enabled.
+
+### Network forward replay
+
+![Three trials of the AMP forward passes on both systems](../performance/amp-forward.png)
+
+This diagnostic times the policy mean, value and discriminator logit together. Each batch has 4,096 rows. The [trial data](../performance/pairs.csv) exclude motion loading, normalization, physics, action sampling, gradient computation and optimizer updates. The training entry point is unchanged.
+
+| FP32 timing | baseline | M890 |
+| --- | ---: | ---: |
+| Eager mean / p95 (ms) | 0.4383 / 0.4413 | 0.3705 / 0.3727 |
+| Captured mean / p95 (ms) | 0.4022 / 0.4050 | 0.3638 / 0.3657 |
+| Mean latency reduction | 8.24% | 1.80% |
+| One-time capture (ms) | 13.071 | 1.201 |
+
+To repeat the comparison, use the same checkpoint from the 32-step capacity check on both devices. Its SHA-256 was `e152867414ccac5eb06440fc2d3d668667ea07b1d7f737edab8aca876e883a20`. The benchmark inputs and checkpoint are external to the recipe.
+
+1. Sample 16,384 rows from the official 154-frame `humanoid_walk.npz` with seed 42, the task motion loader, reference-motion function and training joint order. Apply the saved running scalers once. Use 81 features for the policy and value networks and 162 for the discriminator.
+2. Verify the three FP32 networks against the skrl 2.1.2 CPU model outputs. Each network uses hidden widths 1,024 and 512 with ReLU. Transfer identical weights and four input batches to each system. Disable TF32 and gradients. The baseline used Torch 2.11 and M890 used Torch 2.10.
+3. Warm up 16 times and capture once. Rotate batches in fixed buffers outside the timer. Alternate execution order and synchronize after each call. In each of three trials retain the last 100 of 120 paired timings. Check the outputs for all four batches.
+
+All 491,520 values matched exactly between eager and captured execution on each system. Maximum absolute differences across systems were 1.103e-6 for the policy, 2.504e-6 for value and 2.027e-6 for the discriminator. CPU and cross-device comparisons passed with `rtol=1e-4` and `atol=1e-5`. A full training comparison still needs matched runs and walking metrics.
 
 ## Validation Scope
 

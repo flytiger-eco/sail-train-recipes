@@ -59,14 +59,15 @@ def chart(code, title, note, panels):
 
 
 def overview():
-    fig = figure("Single-card performance", "Relative speed for each workload   /   baseline = 100%   /   higher is faster", 5.85)
+    fig = figure("Single-card performance", "Relative speed for each workload   /   baseline = 100%   /   higher is faster", 6.4)
     ax = fig.add_axes([.04, .09, .92, .70])
     ax.set_xlim(0, 1)
     ax.axis("off")
     rows = [
         ("A   G1 • standard", "A", "Standard", False),
         ("A   G1 • three options", "A", "Mesh schedule", False),
-        ("B   Humanoid AMP", None, None, False),
+        ("B   AMP • training", None, None, False),
+        ("B   AMP • forward only", "B forward", "Eager", True),
         ("C   Splats • RTPT vs refit", "C render", "RTPT vs V1", False),
         ("C   Splats • refit BVH", "C render", "Variant 1", False),
         ("C   Splats • five views", "C quality", None, True),
@@ -82,15 +83,52 @@ def overview():
             continue
         b, m = pair(scope, case)
         ratio = b/m if latency else m/b
-        ax.barh(i-.155, .57, left=.32, height=.25, color=GOLD)
-        ax.barh(i+.155, ratio*.57, left=.32, height=.25, color=BLUE)
+        ax.barh(i-.155, .46, left=.32, height=.25, color=GOLD)
+        ax.barh(i+.155, ratio*.46, left=.32, height=.25, color=BLUE)
         ax.text(.99, i, f"{ratio:.1%}", ha="right", va="center", weight="bold", color=BLUE, size=11)
     fig.text(.04, .033, "Separate workloads and timing windows. See the quality checks before adopting any change.", size=10, color=MUTED)
     save(fig, "overview")
 
 
+def wbc_cache():
+    with (ROOT / "wbc-cache.csv").open(encoding="utf-8") as src:
+        rows = list(csv.DictReader(src))
+    updates = [int(r["update"]) - 41550 for r in rows]
+    fig = plt.figure(figsize=(11, 4.1), facecolor="white")
+    fig.text(.04, .89, "E   M890 continuation", size=18, weight="bold", color=INK)
+    fig.text(.04, .816, "Logged seconds per update   /   logarithmic scale   /   lower is faster", color=MUTED, size=10.5)
+    ax = fig.add_axes([.078, .17, .875, .565])
+    ax.set_yscale("log", base=2)
+    ax.set_ylim(3.25, 270)
+    ticks = [4, 8, 16, 32, 64, 128, 256]
+    ax.set_yticks(ticks, labels=ticks)
+    ax.set_xticks(updates)
+    ax.set_xlim(.65, 20.35)
+    ax.set_xlabel("Update after resuming from step 41,550", color=MUTED, labelpad=7)
+    ax.grid(axis="y", color="#DFE7EB")
+    ax.tick_params(colors=MUTED, length=0, pad=7)
+    for side in ax.spines.values():
+        side.set_visible(False)
+    for key, label, color, marker, size in [
+            ("first", "Initial SDK cache", INK, "o", 7), ("reuse", "Reused SDK cache", BLUE, "D", 4)]:
+        values = [float(r[key + "_seconds"]) for r in rows]
+        ax.plot(updates, values, color=color, label=label, marker=marker, markersize=size, lw=1.8)
+        for i in (0, 4):
+            ax.annotate(f"{values[i]:.2f} s", (updates[i], values[i]), xytext=(7, 3),
+                        textcoords="offset points", color=color, weight="bold")
+    ax.legend(loc="upper right", bbox_to_anchor=(1.04, 1.37), frameon=False, labelcolor=INK)
+    save(fig, "wbc-cache")
+
+
 if __name__ == "__main__":
     overview()
+    wbc_cache()
+    chart("amp-forward", "B   Humanoid AMP", "Three forward passes   /   ms per batch of 4,096   /   excludes physics and learning", [
+        ("Eager   ·   lower is faster", "B eager", ["Trial 1", "Trial 2", "Trial 3"], 3),
+        ("Captured   ·   lower is faster", "B graph", ["Trial 1", "Trial 2", "Trial 3"], 3)])
+    chart("camera-blocks", "D   Camera kernel block size", "Fixed pose replay   /   ms for two cameras   /   lower is faster", [
+        ("Sweep 1   ·   threads per block", "D blocks 1", ["32", "64", "128", "256"], 3),
+        ("Sweep 2   ·   threads per block", "D blocks 2", ["64", "256", "384", "512"], 3)])
     chart("splats", "C   Gaussian Splats", "First row pairs native RTPT with software variant 1   /   all other rows use software on both systems", [
         ("Fixed view   ·   FPS, higher is faster", "C render", ["RTPT vs V1", "Variant 0", "Variant 1", "Variant 3", "Variant 5", "Variant 6"], 2),
         ("Quality phases   ·   seconds, lower is faster", "C quality", ["Front", "Left", "Right", "High", "Glass"], 2)])

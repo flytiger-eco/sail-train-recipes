@@ -285,3 +285,28 @@ The first update took 171.92 seconds including additional kernel compilation. Th
 An incremental test on the prepared runtime continued from update 41550 through 41570 with 4,096 parallel environments and 24 steps per update. The 20 updates covered 1,966,080 environment steps. The process exited normally and the saved policy and value networks passed a separate reload check. This run reused the existing installation, a prepared motion index and processed assets.
 
 The index contained 129,785 robot clips. The recorded episode starts used 1,018 distinct robot clips. The sampler started fresh because the released checkpoint contained 2,598,143 intervals and the local motion index produced 1,012,380. The short run establishes neither full motion coverage nor convergence. A clean build and setup of this integrated recipe remain unverified.
+
+### SDK cache reuse on the prepared runtime
+
+![Seconds per update on M890 with two SDK cache states](../performance/wbc-cache.png)
+
+This follow-up repeated the full inventory check twice on the same idle M890 in separate offline containers with the same image. Both runs used the same verified starting checkpoint, plane terrain, seed 1337, 4,096 environments and 24 steps per update. Each ran all 20 updates from step 41,550 to 41,570. The initial SDK cache had 612 KiB of compatibility files. The repeat started with a private copy of the populated 956 KiB cache.
+
+| Measurement | Initial cache | Reused cache |
+| --- | ---: | ---: |
+| Container wall time (s) | 525 | 264 |
+| Sum of logged updates (s) | 304.42 | 85.87 |
+| First update (s) | 204.54 | 6.49 |
+| Fifth update (s) | 24.45 | 4.11 |
+| Updates 6–20 (steps/s) | 23,417 | 23,514 |
+| SDK cache writes | 12 | 0 |
+| Peak sampled memory (MiB) | 14,876 | 14,876 |
+| Kit error lines | 48 | 46 |
+
+The wall timer included initialization, training, saving, shutdown and checkpoint readback. It excluded staging the cache and inputs. The repeat finished 49.7% sooner. Compilation and startup dominate the observed difference. Host I/O and run order were uncontrolled. Pooling the last 15 updates as 1,474,560 steps divided by their logged seconds gives only a 0.41% increase. A single pair cannot establish a sustained training speedup.
+
+**Quality checks.** Of the 129,785 indexed clips, 129,778 were paired. The two batches loaded 2,030 distinct clips with no missing inputs. The 11,443 episode starts drew 1,018 distinct clips. Both runs reset the incompatible sampler as described above. Load and draw logs matched byte for byte. Reward, entropy, episode length, body error and anchor error matched on every [logged update](../performance/wbc-cache.csv). The last five updates averaged reward 22.221538, body error 0.03956 m and anchor error 0.23274 m. Both networks changed from the initial checkpoint. An independent CPU reload found exact equality across the two final checkpoints for all 55 policy and 17 value tensors.
+
+**Optional reuse.** Preserve a private copy of `/usr/local/PPU_SDK/rtccache` from a trusted, compatible runtime after training stops. For a disposable container, mount a writable copy before starting the job so it survives removal. In step 2, place `-v "${RTC_CACHE:?Set a private cache directory}:/usr/local/PPU_SDK/rtccache"` before the image name. Use an absolute host directory outside the workspace and data mounts. Initialize it with the required compatibility files. Use a separate copy per job and start from a matching seed cache when the image, driver, SDK or device changes. Keep the model, motion index, sampler settings and training budget fixed.
+
+**Remaining limits.** Both processes shut down normally, but the logs contain Vulkan, extension and USD type errors. The prepared runtime reused processed inputs. These runs do not validate a fresh installation, all motions, convergence or the historical cross-device quality gate, which remains failed.
