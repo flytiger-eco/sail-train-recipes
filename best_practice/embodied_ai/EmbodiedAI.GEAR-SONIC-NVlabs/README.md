@@ -1,0 +1,277 @@
+# EmbodiedAI.GEAR-SONIC-NVlabs Recipe — Integrated Build Candidate
+
+Status: **IMPLEMENTED / END-TO-END UNVERIFIED**. The recipe now includes fixed-source acquisition, Python 3.10 dependency installation, PhysX SDK/GPU/PVD and Warp builds, omni cp310 bindings, Kit staging, official model/data acquisition and a real host/container training launcher. The entry layout is Dockerfile → docker run → docker exec setup → host-side train. These newly integrated steps have not passed a fresh Docker/runtime/training acceptance run; do not treat this candidate as an accepted release or substitute historical binaries.
+
+This task is real PPO continuation training, not the older SceneE single-box environment-fingerprint probe. The two historical runs below each completed 2000 additional iterations. Their cross-card judgement is a separate **FAIL**, and they do not certify this candidate's build, runtime, normal shutdown, or learning quality.
+
+## Components and Changes
+
+| Component | Version / change and boundary |
+| --- | --- |
+| GR00T-WholeBodyControl | `1e1ec4f5f27e6c3e03048f693bd7c60cce04afda`; `gear_sonic`, Hydra, TRL PPO and Accelerate |
+| IsaacLab | v2.3.2, `37ddf626871758333d6ed89cf64ad702aef127d0` |
+| Isaac Sim / Kit host | pip Isaac Sim `4.5.0.0`, Kit `106.5.0.162521`; not the isolated Kit 110.3 stack used by the Humanoid-AMP recipe |
+| Python / Torch | Python 3.10, PPU Torch 2.7.0 cp310; do not inherit the Humanoid-AMP recipe's Python 3.12 / Torch 2.10 semantics |
+| PhysX | tag `107.3-omni-and-physx-5.6.1`, commit `09ff24f3279b735e672ff27b155cbf49f6296f4d`; GPU solver, Kit plugins and matching cp310 bindings require a fresh PPU build |
+| PhysX patch | CUDA 13 / CCCL paths, strict single-device headless CUDA, cp310/pybind compatibility, Fabric/replicator guards and tendon setter; assembly adds the USD gravity workaround without replacing the paired tensor binding |
+| Warp | v1.5.0, `75544dfa34d46262e05900c13fa66d91f35e63dd`; source rebuild, `sm_89`, dynamic PPU cudart/NVRTC, MathDx disabled, CUDA 13 and CUB iterator compatibility |
+| WBC motion-loader patch | Drain producer queues before joining workers to avoid the historical producer/consumer lifecycle blockage; bounded worker cleanup |
+| Runtime dependencies | Recorded inventory and overlays, supplemented by explicit Isaac Sim 4.5 training/asset components and their official metadata dependencies (including osqp, qdldl and pyperclip); TRL 0.28.0 remains pinned; not a complete hash-locked install closure |
+| Training adapter | Parameterized source/venv/staging paths, Kit-before-heavy-import ordering and PPU operator shims; removes historical forced exits and releases visualization and replication callbacks, tensor views, the environment and Kit in that order |
+| Adapter deviations | Historical glob acceleration and memory-probe instrumentation are not included. Startup timing and cleanup equivalence to the historical adapter have not been established |
+| CUDA ELF helpers | Explicit fresh local library directory and new audit output required; equal-length SONAME replacement and GNU version-hash repair, not proof of ABI compatibility |
+| Device helper / launcher | Explicit non-negative idle host index, exactly one card mapped to container index 0, host/container UUID checks and rechecks before training; no default or fixed excluded host card |
+
+Repository files:
+- [Dockerfile](../../../dockers/Dockerfile.EmbodiedAI.GEAR-SONIC-NVlabs)
+- [PhysX patch](../../../dockers/patches/embodied_ai/EmbodiedAI.GEAR-SONIC-NVlabs.physx1073.patch), [Warp patch](../../../dockers/patches/embodied_ai/EmbodiedAI.GEAR-SONIC-NVlabs.warp150.patch), [WBC patch](../../../dockers/patches/embodied_ai/EmbodiedAI.GEAR-SONIC-NVlabs.wbc.patch)
+- [Source pins and unresolved inputs](../../../dockers/embodied_ai/EmbodiedAI.GEAR-SONIC-NVlabs/source-lock.json)
+- [Historical runtime inventory](../../../dockers/requirements/embodied_ai/EmbodiedAI.GEAR-SONIC-NVlabs.runtime.txt)
+- [Source/build/runtime helpers](../../../dockers/embodied_ai/EmbodiedAI.GEAR-SONIC-NVlabs/)
+- [Named setup entry](./setup_EmbodiedAI.GEAR-SONIC-NVlabs.sh), [named host training entry](./train_EmbodiedAI.GEAR-SONIC-NVlabs.sh), [training command contract](../../../dockers/embodied_ai/EmbodiedAI.GEAR-SONIC-NVlabs/training-command.json); `setup.sh` and `train.sh` are compatibility aliases
+- [Offline delivery checks](./verify_offline.py), [historical results](./reports/training-results.json.gz)
+
+### Fresh-Build Boundary
+
+The payload ships patches and Python/C helpers, not historical checkouts, venvs, registry caches, compiled libraries, datasets or checkpoints. Docker build fetches seven immutable Git trees (WBC, IsaacLab, PhysX, Warp, OpenUSD, SMPLSim and smplx), materializes LFS and applies the delivered patches. It explicitly clears LFS include/exclude filters for acquisition and object verification: the pinned WBC `.lfsconfig` otherwise excludes `motionbricks/out/**`, leaving unresolved checkpoint pointers. The upstream configuration is not edited; nested attributes and the complete tracked file set are checked. Setup copies and verifies those source manifests in a new workspace, uses private Packman, home and cache directories, obtains Python `3.10.18-nv1`, builds the local dependency wheels and runs `pip check` with no ignored failures.
+
+`setup_runtime.py` invokes `build_sources.sh` (SDK/GPU/PVD/Warp), then `build_omni.py` (USD 22.11 headers, physicsSchemaTools, manual premake generation and explicit omni make targets), and `assemble_runtime.py` (twelve extensions, official cp310 schema, headless URDF and freshly compiled bundled Warp). Fetch precedes dependency-link replacement; no later general repo build may overwrite those links. No `make -k`, historical `.so` input or suppressed build failure is used.
+
+Platform inputs are the selected base image's PPU SDK/compiler/system libraries and the explicitly URL/SHA-pinned PPU Torch/torchvision/Open3D wheels. Official Isaac Sim `4.5.0.0` / Kit `106.5.0.162521` wheels provide the host USD libraries and host-compatible foundation/cooking/schema pieces; official `repo.sh precache_exts` obtains localcache/kvdb. These are disclosed **prebuilt official components**, not source-built PhysX replacements. Interface-version changes and local extension relabeling do not prove cross-generation ABI compatibility.
+
+`download-sha256.json`, `wheel-sha256.json`, `assembly.json` and `setup-status.json` record acquisition/build identities. General PyPI versions are pinned, but their hashes are recorded at first acquisition (TOFU), not supplied as a published all-wheel lock. Registry archive identities and a clean install remain release checks. `setup-status.json ready=true` means the build/structural assembly completed, not that Kit or PPO was accepted. The launcher rehashes the complete executable closure (including Python and workspace-local USD/Packman link targets), checks file-set changes and hashes drivers rather than trusting `release_ready`.
+
+## Prerequisites and Storage
+
+Supply an accessible Ubuntu/apt-compatible PPU base image explicitly, preferably by immutable image digest. It must contain `/usr/local/PPU_SDK/CUDA_SDK/bin/nvcc` and a compatible driver/runtime stack; Docker build checks this. The image also needs Python 3.10 or newer for build orchestration; setup obtains a separate Python 3.10 training interpreter. An arbitrary newer SAIL image is not automatically compatible. No base-image identity has been accepted for this candidate.
+
+A preliminary no-network, no-device check of `pkg.flytiger-eco.com/docker_release/ppu@sha256:dc2b8b1e77e3ac3d12c634816d170e8357c88dc3b944f9bca664d157d2a442f3` found PPU nvcc CUDA 13.0, Python 3.12.3, apt and glibc 2.39. This is a traceable base-image candidate, not proof of this recipe's build, cp310 dependency closure, Kit loading or training compatibility.
+
+Read the [Isaac Sim installation/license guidance](https://docs.isaacsim.omniverse.nvidia.com/4.5.0/installation/install_python.html) before explicitly supplying `ACCEPT_ISAAC_EULA=yes`. This recipe never accepts the license for you. Network access is needed to GitHub/LFS, official Packman/Kit registries, PyPI/NVIDIA PyPI, the pinned PPU wheel service and Hugging Face. BONES-SEED is gated: obtain authorized access to [bones-studio/seed](https://huggingface.co/datasets/bones-studio/seed) and configure `HF_TOKEN` locally if required. Do not paste tokens into commands saved in logs or the repository.
+
+Use a new workspace outside the checkout/build context. Models belong under `/cpfs/models`, datasets under `/cpfs/datasets`, and source/build/logs under that workspace. Downloads plus extracted and converted data can require hundreds of GB; check available storage first. Failed builds/downloads remain evidence; use new output directories for retries. Do not mount historical runtimes, venvs, caches or locally compiled physics libraries.
+
+Select an idle host card explicitly. The conservative guard requires memory below 100 MiB, zero utilization and no compute applications; unknown or high-baseline responses are rejected, not waived. Expose only that card, compare UUIDs and recheck before training. No other workload is stopped. Container local index 0 is not a default host selection.
+
+## 1. Build the Pinned-Source Image
+
+Run from a clean SAIL checkout containing only published recipe files, not a working copy with historical workspaces, venvs, caches or model/data artifacts. `.gitignore` does not filter Docker build contexts. Keep build outputs outside the checkout; no scene-specific `.dockerignore` or alternative build wrapper is supplied. Fill in all blank values first. The following is the implemented workflow, not an executed acceptance record.
+
+```bash
+export REPO_ROOT=  # Your absolute SAIL repository checkout
+export WORK_BASE=  # Existing writable parent outside the checkout
+export BASE_IMAGE=  # Accessible compatible PPU SDK image, preferably an immutable digest
+: "${REPO_ROOT:?Set REPO_ROOT}"
+: "${WORK_BASE:?Set WORK_BASE}"
+: "${BASE_IMAGE:?Set BASE_IMAGE}"
+cd "$REPO_ROOT" || exit 1
+export NAME=EmbodiedAI.GEAR-SONIC-NVlabs
+export IMAGE=embodiedai-gear-sonic-nvlabs:build-candidate
+DOCKER_BUILDKIT=0 docker build --network=host --build-arg BASE_IMAGE="$BASE_IMAGE" \
+  -f "dockers/Dockerfile.$NAME" -t "$IMAGE" .
+```
+
+Add `--no-cache` to re-fetch sources instead of reusing Docker layers; this does not rebuild the base image. Require a zero build exit code and retain the image ID, layer history and pinned-source/patch verification evidence. Docker build acquires sources without accepting the Isaac Sim/Kit license; the explicit license decision gates the later setup step. The subsequent `sleep infinity` process proves only container liveness.
+
+The official step-41550 checkpoint references `trl.trainer.utils.OnlineTrainerState`. The standalone checkpoint reader mirrors the pinned WBC PPO trainer’s alias for the class in TRL 0.28. This keeps the original checkpoint intact. The alias does not make arbitrary pickle files safe to load.
+
+## 2. Create a New Single-Card Container
+
+Select and check an idle card before exposing it. The launcher later validates the same-path mounts and exact single-card mapping.
+
+```bash
+: "${WORK_BASE:?Set an existing workspace parent outside the checkout}"
+export PPU=  # Explicit idle host card index
+: "${PPU:?Set PPU}"
+python3 -B "dockers/embodied_ai/$NAME/device_guard.py" --index "$PPU"
+STAMP=$(date +%Y%m%dT%H%M%S)
+export ROOT="$WORK_BASE/gear_sonic_$STAMP"
+export CONTAINER=gear-sonic-$STAMP
+(
+  set -euo pipefail
+  [[ "$WORK_BASE" = /* && "$WORK_BASE" != / && "$WORK_BASE" != *[[:space:]]* && -d "$WORK_BASE" && ! -L "$WORK_BASE" ]]
+  mkdir "$ROOT"
+  docker run -d --name "$CONTAINER" --network=host --ipc=host \
+    --cap-add=IPC_LOCK --ulimit memlock=-1:-1 \
+    --device=/dev/alixpu --device=/dev/alixpu_ctl \
+    --device="/dev/alixpu_ppu$PPU:/dev/alixpu_ppu0" \
+    -e GEAR_ASSET_ROOT="$ROOT/isaac-assets" \
+    -e ROOT="$ROOT" -v "$ROOT:$ROOT" \
+    -v /cpfs/models:/cpfs/models -v /cpfs/datasets:/cpfs/datasets \
+    "$IMAGE" sleep infinity
+)
+```
+
+Do not use `--privileged`, expose all cards or borrow an existing training container. If the driver does not support this device mapping, the UUID check must fail; do not bypass it.
+
+## 3. Build and Assemble the Fresh Runtime
+
+```bash
+export ACCEPT_ISAAC_EULA=  # Set yes only after reading and accepting the terms yourself
+: "${ACCEPT_ISAAC_EULA:?Explicit license decision required}"
+docker exec -e ROOT="$ROOT" -e ACCEPT_ISAAC_EULA="$ACCEPT_ISAAC_EULA" -e J=16 \
+  "$CONTAINER" bash "/opt/$NAME/setup_$NAME.sh" > "$ROOT/setup.log" 2>&1
+```
+
+The pinned PhysX Packman launcher bootstraps Python `3.10.18-nv1-linux-x86_64` in the private workspace. Setup links `runtime/python310` to that package and checks the exact interpreter version before creating the virtual environment. A second pull from the general Packman registry can fail even when the bootstrap archive is available.
+
+Setup now performs acquisition, compilation and assembly. Any failure is propagated. Only a completed build produces `$ROOT/setup-status.json`; a partial build cannot enable training. Do not edit a receipt or flip a release flag. Successful setup is still **not Kit-load or PPO acceptance**. Review acquisition hashes, compiler/linker failures and assembly provenance before proceeding.
+
+## 4. Acquire and Prepare Official Training Inputs
+
+The plane experiment needs the Isaac Sim 4.5 Grid USD and three textures. Run the host helper below with curl and sha256sum available. It verifies each file and rejects unexpected content without overwriting it. The container receives the mirror through GEAR_ASSET_ROOT. This mirror covers only the ground asset. Kit extensions including isaacsim.storage.native must still be available at startup. A standalone USD load does not verify training or Kit shutdown.
+
+Official model/checkpoint/SMPL source: [nvidia/GEAR-SONIC](https://huggingface.co/nvidia/GEAR-SONIC). Robot CSV source: [bones-studio/seed](https://huggingface.co/datasets/bones-studio/seed). The metadata step freezes immutable revisions, LFS SHA256/size and ordinary-file Git blob identities. Review and retain this lock; later users must use that same lock, not resolve `main` again to claim identical inputs. No published model/data lock has yet been accepted for this candidate.
+
+```bash
+# Stage the official 4.5 Grid file and textures before launching the plane task.
+bash "$REPO_ROOT/best_practice/embodied_ai/$NAME/prepare_ground.sh" "$ROOT/isaac-assets"
+export ASSET_LOCK="$ROOT/official-assets.lock.json"
+export MODEL_INPUT="/cpfs/models/gear-sonic-input-$STAMP"
+export DATA_INPUT="/cpfs/datasets/gear-sonic-input-$STAMP"
+PY310="$ROOT/runtime/venv310/bin/python"
+DRIVERS="/opt/$NAME/drivers"
+docker exec -e HF_TOKEN "$CONTAINER" "$PY310" "$DRIVERS/acquire_assets.py" lock \
+  --output "$ASSET_LOCK"
+# Review the frozen identities before downloading the large inputs.
+docker exec -e HF_TOKEN "$CONTAINER" "$PY310" "$DRIVERS/acquire_assets.py" fetch \
+  --lock "$ASSET_LOCK" --model-dir "$MODEL_INPUT" --data-dir "$DATA_INPUT"
+docker exec "$CONTAINER" "$PY310" "$DRIVERS/prepare_motion.py" \
+  --root "$ROOT" --data-dir "$DATA_INPUT" --fps-source 120 --workers 4
+```
+
+The downloader uses only the selected immutable revisions, verifies size/content before and after copying, streams the seven SMPL parts in explicit aa–ag order, rejects unsafe archive paths/links/duplicates and retains download evidence. The converter runs the pinned WBC implementation with explicit 120→30 FPS; every CSV must convert successfully. The official default filter rules and metadata exception are retained, with flattening collisions rejected and complete input/output hashes recorded. Historical source-FPS equivalence remains unverified; do not label this an identical historical-data replay.
+
+### Use previously downloaded official inputs offline
+
+With the same reviewed lock, you can skip Hub access by supplying a JSON object at `$ROOT/local-inputs.json`. Map every locked filename to an ordered array of absolute file paths visible inside the container. Use one element for a complete file and list split chunks in numeric order. Model and config files must be under `/cpfs/models`, and archives under `/cpfs/datasets`. Only use original input bytes that match the lock. This option does not reuse extracted data or a prior runtime.
+
+The first command reads the files without writing outputs. The second replaces the online fetch command above. It checks the inputs again, copies them to new output directories, verifies the copies, and extracts the archives. Then run the same motion preparation command.
+
+```bash
+docker exec "$CONTAINER" "$PY310" "$DRIVERS/acquire_assets.py" verify-local \
+  --lock "$ASSET_LOCK" --local-inputs "$ROOT/local-inputs.json"
+docker exec "$CONTAINER" "$PY310" "$DRIVERS/acquire_assets.py" fetch \
+  --lock "$ASSET_LOCK" --local-inputs "$ROOT/local-inputs.json" \
+  --model-dir "$MODEL_INPUT" --data-dir "$DATA_INPUT"
+```
+
+## 5. Launch Real Continuation Training from the Host
+
+```bash
+export TERRAIN=plane
+export RUN_NAME="seed1337-$STAMP"  # New name; model/log outputs refuse reuse
+export SEED=1337
+bash "best_practice/embodied_ai/$NAME/train_$NAME.sh"
+```
+
+The launcher verifies runtime/driver hashes and complete official motion file sets, rejects privileged/broad device access and shadow mounts, compares idle host/container UUIDs, copies the official checkpoint into a unique `/cpfs/models/gear-sonic-$RUN_NAME` directory, rechecks input identities inside that container and invokes actual `train_agent.py`. Full training-state pickle loading is deliberately trusted only after official source/content checks; a hash is not a pickle sandbox. Logs live under `$ROOT/runs/$RUN_NAME`. Repeat with `SEED=2026` and a new run name only when the card is idle.
+
+The contract preserves `+exp=manager/universal_token/all_modes/sonic_release`, 4096 environments, 24 steps/environment and the PPO/network/reward configuration. Resume step must be 41550 and the **absolute** target is 43550: 2000 additional iterations, not 43550 new iterations. `TERRAIN=plane` explicitly accepts the historical deviation from official `trimesh`. No replacement dataset or from-scratch run is used.
+
+A successful training receipt requires actual PPO end step 43550, freshly assembled GPU/tensor libraries observed in process mappings, environment/application cleanup, process exit 0 and a separate `last.pt` reload at step 43540 (`save_last_frequency=20`). No forced exit substitutes for cleanup. These checks do not prove improved policy quality or cross-card equivalence; no such current-recipe receipt exists yet.
+
+## Historical Training Results
+
+These figures are generated solely from the four gzip-compressed historical CSV files. Each seed has all 2000 contiguous iterations, 41551–43550. The [result snapshot](./reports/training-results.json.gz) records identities, first-100 / last-100 / all-2000 means and the independent cross-card judgement. They are not current-recipe results.
+
+![Historical GEAR-SONIC reward, episode length and tracking records](./reports/training-metrics.png)
+
+![Historical GEAR-SONIC logged collection, learning and iteration performance](./reports/training-performance.png)
+
+Pale lines show every raw sample; dark lines show trailing means using up to 100 iterations. No samples are excluded. These are real training-record plots, **not robot screenshots or saved motion trajectories**. The included CSVs contain no camera frames or poses, so no visual walking demonstration is claimed or fabricated.
+
+| Historical result | Seed 1337 | Seed 2026 |
+| --- | ---: | ---: |
+| Process exit code | 0 | 0 |
+| Completed additional iterations | 2000 | 2000 |
+| Recorded end iteration | 43550 | 43550 |
+| Last saved checkpoint global step | 43540 | 43540 |
+| Whole-run duration (s) | 8873.5 | 8784.2 |
+| Mean reward, first 100 → last 100 | 21.161231 → 14.042346 | 20.298529 → 14.706310 |
+| Body position error (m), first 100 → last 100 | 0.044078 → 0.053471 | 0.048514 → 0.053127 |
+| Anchor position error (m), first 100 → last 100 | 0.253624 → 0.314882 | 0.240632 → 0.308322 |
+| Timeout fraction, first 100 → last 100 | 0.720642 → 0.648021 | 0.682585 → 0.644587 |
+| Logged steps/s, mean of all 2000 rows | 24025.8295 | 24226.9345 |
+| Logged iteration time (s), mean of all 2000 rows | 4.093430 | 4.059515 |
+
+Reward decreases and position errors increase across these windows. These measurements do **not** establish improved precision, convergence or held-out motion generalization. Curriculum and motion resampling change the sampled training distribution; no fixed-distribution independent evaluation is included. The performance fields are means of logged per-iteration values, not total transitions divided by complete wall time, a pure-kernel benchmark, or an M890-versus-other-card speedup.
+
+Historical limitations:
+- Terrain was changed to `plane`; official `sonic_release` uses `trimesh`. This is not a paper-equivalent terrain reproduction.
+- `save_last_frequency=20` and `save_frequency=2000`: the final marker is 43550, but the last checkpoint is 43540. The final ten iterations' weights were not saved by the historical callback. Do not relabel that checkpoint as 43550.
+- Each saved checkpoint is 456733483 bytes. Seed 1337 SHA256: `d04bc39e5a8f86ca101851777b520d6d4bb6d74972442aa270ff03563de52f3b`; seed 2026: `ac31edb09e973aa58098b074451ffa77d8cb199b99e23003a1539a084aa4affc`. These are historical **output** identities, not download URLs or input-checkpoint locks. Weights and original large logs are not included.
+- Historical process exit 0 used a forced exit; normal shutdown was not accepted. The short diagnostic below uses normal cleanup. The full fresh build still needs acceptance.
+- The historical frozen v3 cross-card protocol ended in **FAIL**, including `anchor_pos_err_m`, `mean_reward` and `timeout_frac`. Pilot thresholds have confounding effects and the single seed-pair envelope lacks a dispersion estimate. Training completion and cross-card equivalence are distinct conclusions.
+
+The [asset manifest](./reports/visualization-assets.json) records figure, CSV, snapshot and generator hashes. To regenerate the figures, use an existing Python environment with Matplotlib and a **new** output directory; no PPU, original workspace, checkpoints or retraining are needed. Outputs refuse overwrite. Rendering hashes can vary with Matplotlib versions; source-data hashes must remain identical.
+
+```bash
+export PLOT_ROOT=  # New output directory outside the checkout
+: "${PLOT_ROOT:?Set a new plot output directory}"
+mkdir "$PLOT_ROOT" || exit 1
+MPLCONFIGDIR="$PLOT_ROOT/matplotlib" python3 -B \
+  "best_practice/embodied_ai/$NAME/reports/plot_training_results.py" --output-dir "$PLOT_ROOT"
+```
+
+## Release Blockers and Acceptance Scope
+
+The [source lock](../../../dockers/embodied_ai/EmbodiedAI.GEAR-SONIC-NVlabs/source-lock.json) retains `release_ready=false`. The pending checks below are release-acceptance requirements, not omissions to be bypassed. Preflight verifies actual build receipts and hashes; without a valid receipt it returns 78 before Docker/device/training activity. A successful receipt allows a candidate runtime attempt but does not change release acceptance.
+
+| Blocker | Required before a runnable release |
+| --- | --- |
+| `usd2211_sdk` | Validate the implemented pinned USD 22.11 header build and ABI=0 Boost/TBB/host-library closure |
+| `usd_schema_tools_v022` | Compile/load the implemented pinned-source v0_22 physicsSchemaTools adaptation; no preseeded library |
+| `registry_extensions_1073` | Execute official precache and retain exact archive identities/checksums for localcache/kvdb 107.3 |
+| `urdf_headless_extension` | Verify the staged 2.3.10+106.4.0 importer, native converter and loaded binding identity on a clean build |
+| `training_tensors_pair` | Execute the implemented USD gravity workaround with actual matching binding/plugin identities |
+| `python_wheel_closure` | Validate the supplemented install closure, publish hashes and test trusted official-checkpoint loading |
+| `motion_conversion` | Acquire exact official inputs, execute the implemented converter/filter and reconcile historical source FPS |
+| `normal_shutdown` | Fresh environment/application cleanup and actual process exit 0 without forced exits or ignored native crashes |
+| Integrated assembly | Freshly execute and validate the implemented cp310/Kit/PhysX setup, host/container UUID guard and actual PPO launcher |
+
+Offline checks are deliberately separate from runnable-release acceptance:
+
+```bash
+: "${WORK_BASE:?Set a writable offline-check parent outside the checkout}"
+python3 -B "best_practice/embodied_ai/$NAME/verify_offline.py" --scratch-parent "$WORK_BASE"
+```
+
+Use Python 3.11 or newer for dependency-free TOML parsing in the offline checker; Python 3.10 requires the pinned `toml==0.10.2` package. Checks cover English payload and PNG metadata, personal-path removal, links/COPY closure, historical records, shell/Python syntax, complete runtime receipts/link targets, official asset locks, motion file sets, container isolation/shadow mounts, safe archives, source/device mocks and ELF helpers. Optional `--patch-source NAME=/path/to/upstream-git` inputs test each patch against pinned Git objects in isolated scratch trees, without modifying the source checkout. This is not full Git/LFS acquisition or runtime acceptance.
+
+The included [offline receipt](./reports/offline-validation.json) covers 31 checks including the three patch round trips. The checker writes its results outside the checkout. Without exact upstream mappings it skips the corresponding patch tests.
+
+Fresh Docker build, clean dependency closure, SDK/omni compilation, Kit loading, short/full PPO, checkpoint save/reload and normal shutdown remain outstanding. Base-image selection and an explicit license decision are required before those executions. Offline checks do not close the end-to-end task.
+
+### Earlier continuation test before the shutdown fix
+
+An isolated diagnostic run used an existing Kit 4.5 runtime with rebuilt GPU PhysX and Warp libraries, a precomputed file index, 128 environments and a temporary target of step 41552. The full index contained 129785 robot motions. Independent CPU reload confirmed the step advanced from 41550 to 41552 and all 27 policy and 7 value weight matrices changed. This test does not establish convergence or validate the clean build.
+
+Two limitations affect interpretation of the result.
+
+- The official checkpoint has 2598143 sampling bins. The filtered motion set produced 1012380. Upstream skipped restoration of episode and failure counters. Treat this as continuation with reset sampler statistics. Exact resumption also requires matching motion identities, ordering, frame counts and bin configuration.
+- The application close call returned and wrote the end receipt, then Python exited with SIGSEGV (139). The launcher must still reject the run. Check the subprocess exit code even when the end receipt exists.
+
+### Headless shutdown and short training validation
+
+The Isaac Sim 4.5 extscache wheel contains URDF 2.3.10. A historical directory labeled 2.3.11 linked back to 2.3.10. Assembly now keeps the installed version, stages the commands and native plugin, and puts the native converter library on the loader path. Loading the full Kit asset conversion extension reproduced a crash after application close in a CPU-only test.
+
+The training adapter disables command visualization after the last PPO update, unregisters the GridCloner callback for the current stage and releases the articulation references to the simulation view. This uses internal fields specific to the pinned IsaacLab version. Check their lifetime again before changing versions. The PhysX patch scopes the Python exclusion list to the replication callback under the GIL. The native path vector still owns the returned data.
+
+The diagnostic ran in separate disposable containers with networking disabled. It used a 256-motion paired subset, 128 environments, seed 1337, 24 steps per environment and two PPO updates. It reused an existing Kit environment and native build objects. The incremental binding build used an equivalent narrower include set because the original Packman cache was unavailable. The production patch keeps the upstream precompiled header. Run the fresh build to validate the complete dependency chain.
+
+The short test recovered step 41550 and wrote step 41552. It reused processed data without installing SMPL-X. The sampler skipped incompatible historical counts as in the earlier test. The following runs check scaling and motion indexing separately. Full data conversion, learning quality and cross-card acceptance remain separate checks.
+
+Both short runs on devices 0 and 7 returned exit code 0 after closing Kit and reloading the checkpoint in a separate process. An independent CPU container compared all 55 policy and 17 value tensors with the earlier 256-motion run and across the two devices. Each tensor matched exactly. This comparison covers those tensors after two updates. The serialized files have different hashes, and the historical 2000-iteration cross-card verdict remains unchanged.
+
+### 4096-environment smoke test
+
+The same incremental build completed two PPO updates on one PPU with 4096 environments, 24 steps per environment, seed 1337 and the same 256 paired motion clips. It ran in a disposable network-disabled container, saved step 41552, shut down normally and passed a separate checkpoint reload. The policy and value networks updated 27 of 27 and 7 of 7 checked weight matrices, respectively.
+
+The first update took 171.92 seconds including additional kernel compilation. The second took 3.82 seconds and reported 25721 environment steps per second. Device memory sampled approximately every two seconds reached 12102 MiB. A single warm iteration cannot establish sustained throughput. The test reused the motion subset, processed assets and existing runtime.
+
+### Full inventory check on the existing runtime
+
+An incremental test on the prepared runtime continued from update 41550 through 41570 with 4,096 parallel environments and 24 steps per update. The 20 updates covered 1,966,080 environment steps. The process exited normally and the saved policy and value networks passed a separate reload check. This run reused the existing installation, a prepared motion index and processed assets.
+
+The index contained 129,785 robot clips. The recorded episode starts used 1,018 distinct robot clips. The sampler started fresh because the released checkpoint contained 2,598,143 intervals and the local motion index produced 1,012,380. The short run establishes neither full motion coverage nor convergence. A clean build and setup of this integrated recipe remain unverified.

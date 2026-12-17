@@ -1,0 +1,7 @@
+libcudart.so.13 {
+  global:
+    cudaGetDeviceProperties_v2;
+    cudaStreamGetCaptureInfo_v2;
+  local:
+    *;
+};

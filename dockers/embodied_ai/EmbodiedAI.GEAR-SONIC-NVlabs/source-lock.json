@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "recipe": "EmbodiedAI.GEAR-SONIC-NVlabs",
+  "release_ready": false,
+  "sources": {
+    "gr00t_wbc": {"url": "https://github.com/NVlabs/GR00T-WholeBodyControl.git", "commit": "1e1ec4f5f27e6c3e03048f693bd7c60cce04afda"},
+    "IsaacLab": {"url": "https://github.com/isaac-sim/IsaacLab.git", "commit": "37ddf626871758333d6ed89cf64ad702aef127d0"},
+    "PhysX": {"url": "https://github.com/NVIDIA-Omniverse/PhysX.git", "commit": "09ff24f3279b735e672ff27b155cbf49f6296f4d"},
+    "warp": {"url": "https://github.com/NVIDIA/warp.git", "commit": "75544dfa34d46262e05900c13fa66d91f35e63dd"},
+    "OpenUSD": {"url": "https://github.com/PixarAnimationStudios/OpenUSD.git", "commit": "0c7b9a95f155c221ff7df9270a39a52e3b23af8b"},
+    "SMPLSim": {"url": "https://github.com/ZhengyiLuo/SMPLSim.git", "commit": "b5c08720503ad5fff64050c4d289c42d947fcf8d"},
+    "smplx": {"url": "https://github.com/ZhengyiLuo/smplx.git", "commit": "a5b8e4ac14f79f3f33fd2cf2a16e6f507146b813"}
+  },
+  "runtime": {"python": "3.10", "isaacsim": "4.5.0.0", "kit": "106.5.0.162521", "torch": "2.7.0 PPU cp310", "warp": "1.5.0 source rebuild", "vector_quantize_pytorch": "1.27.21", "protobuf_overlay": "6.33.5", "rich_overlay": "15.0.0"},
+  "unresolved": [
+    {"id": "usd2211_sdk", "detail": "OpenUSD v22.11 source is pinned and build_omni.py generates its headers. The clean configure/build and host Boost/TBB ABI closure still require fresh validation."},
+    {"id": "usd_schema_tools_v022", "detail": "physicsSchemaTools source is in the pinned PhysX repository. build_omni.py builds its three C++ sources with USD v0_22 and a legacy Plane prim adaptation. Compilation and loading are not yet verified; no historical custom library is accepted."},
+    {"id": "registry_extensions_1073", "detail": "build_omni.py runs official precache_exts with a private Packman/Kit home, and assemble_runtime.py records downloaded component hashes. Fresh access, exact public archive identities and native host ABI still require validation."},
+    {"id": "urdf_headless_extension", "detail": "The Isaac Sim 4.5 extscache wheel supplies URDF 2.3.10 for cp310. Stage the command and native bindings with the asset converter shared library. Verify this layout and shutdown on a fresh build."},
+    {"id": "training_tensors_pair", "detail": "The pinned PhysX patch supplies the tendon setter; assembly applies the portable USD gravity workaround and retains newly built cp310 tensors bindings paired with their plugins. Fresh build and actual loaded-library identities remain unverified."},
+    {"id": "python_wheel_closure", "detail": "The runtime requirements supplement a recorded inventory/overlays with explicit official Isaac Sim training/asset components and their metadata dependencies. They are not an original runtime lock or an all-package hash-verified install closure. Clean installation and checkpoint deserialization must be verified."},
+    {"id": "motion_conversion", "detail": "prepare_motion.py uses the pinned WBC converter and default filter rules, rejects incomplete conversion and records input/output hashes. Raw-data acquisition/identity and the historical source FPS must still be reconciled; source FPS must be supplied explicitly."},
+    {"id": "normal_shutdown", "detail": "An incremental short PPO test completed with normal shutdown. Validate teardown and separate checkpoint reload after a fresh build and the full training schedule. Historical forced exits do not satisfy this check."}
+  ]
+}

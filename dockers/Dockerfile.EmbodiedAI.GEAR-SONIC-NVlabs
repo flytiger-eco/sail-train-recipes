@@ -1,0 +1,32 @@
+# Pinned source acquisition image; runtime is built in a fresh mounted workspace.
+# BASE_IMAGE must supply the PPU SDK/compiler. End-to-end acceptance is outstanding.
+ARG BASE_IMAGE
+FROM ${BASE_IMAGE}
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    git git-lfs cmake build-essential ninja-build pkg-config binutils \
+    libgl-dev libglx-dev libx11-dev libxext6 libxrender1 libxi6 libxrandr2 \
+    libxcursor1 libxinerama1 libxkbcommon0 libsm6 libice6 libglib2.0-0 \
+    libgomp1 libssl-dev zlib1g-dev libffi-dev patchelf unzip ca-certificates python3-venv
+
+ENV RECIPE_NAME=EmbodiedAI.GEAR-SONIC-NVlabs
+WORKDIR /opt/EmbodiedAI.GEAR-SONIC-NVlabs
+COPY dockers/embodied_ai/EmbodiedAI.GEAR-SONIC-NVlabs/ ./drivers/
+COPY dockers/patches/embodied_ai/EmbodiedAI.GEAR-SONIC-NVlabs.physx1073.patch ./patches/
+COPY dockers/patches/embodied_ai/EmbodiedAI.GEAR-SONIC-NVlabs.warp150.patch ./patches/
+COPY dockers/patches/embodied_ai/EmbodiedAI.GEAR-SONIC-NVlabs.wbc.patch ./patches/
+COPY dockers/requirements/embodied_ai/EmbodiedAI.GEAR-SONIC-NVlabs.runtime.txt ./requirements.txt
+COPY best_practice/embodied_ai/EmbodiedAI.GEAR-SONIC-NVlabs/setup.sh ./setup.sh
+COPY best_practice/embodied_ai/EmbodiedAI.GEAR-SONIC-NVlabs/setup_EmbodiedAI.GEAR-SONIC-NVlabs.sh ./setup_EmbodiedAI.GEAR-SONIC-NVlabs.sh
+RUN test -x /usr/local/PPU_SDK/CUDA_SDK/bin/nvcc
+
+# Full pinned checkouts; do not copy historical trees, caches or binaries.
+RUN python3 drivers/fetch_sources.py \
+    && git -C sources/PhysX apply ../../patches/EmbodiedAI.GEAR-SONIC-NVlabs.physx1073.patch \
+    && git -C sources/PhysX apply --reverse --check ../../patches/EmbodiedAI.GEAR-SONIC-NVlabs.physx1073.patch \
+    && git -C sources/warp apply ../../patches/EmbodiedAI.GEAR-SONIC-NVlabs.warp150.patch \
+    && git -C sources/warp apply --reverse --check ../../patches/EmbodiedAI.GEAR-SONIC-NVlabs.warp150.patch \
+    && git -C sources/gr00t_wbc apply ../../patches/EmbodiedAI.GEAR-SONIC-NVlabs.wbc.patch \
+    && git -C sources/gr00t_wbc apply --reverse --check ../../patches/EmbodiedAI.GEAR-SONIC-NVlabs.wbc.patch
+
+CMD ["sleep", "infinity"]
