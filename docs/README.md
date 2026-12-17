@@ -13,4 +13,7 @@
 
 ## Qwen4
 
-[35B setup](../best_practice/qwen4/README.md#environment) · [Launch](../best_practice/qwen4/README.md#launch) · [Two nodes](qwen4/35b.md#two-nodes) · [Configuration](qwen4/35b.md#configuration) · [Flash presets](../best_practice/qwen4/Qwen3.8-next-flash.md#presets)
+| Model | Guide |
+|---|---|
+| Qwen4-35B-A3B | [Quickstart](../best_practice/qwen4/README.md) · [Two nodes](qwen4/35b.md#two-nodes) · [4K results](qwen4/35b.md#4k-results) · [Configuration](qwen4/35b.md#configuration) |
+| Qwen3.8-Next-Flash | [Setup](../best_practice/qwen4/Qwen3.8-next-flash.md) · [Presets](../best_practice/qwen4/Qwen3.8-next-flash.md#presets) |
