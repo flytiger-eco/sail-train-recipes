@@ -17,10 +17,10 @@
 # each layout with prepare_weights.sh CONVERT_TP=<TP> (TP1 for 32k/256k, TP2 for 64k/128k).
 #
 # Usage (inside container):
-#   BAND=32k  bash tune_slime_golongrl.sh                 # 32k recommended config
-#   BAND=128k bash tune_slime_golongrl.sh                 # 128k block-recompute + expandable
-#   BAND=64k RECOMPUTE=on bash tune_slime_golongrl.sh     # override recompute
-#   EXP_TAG=ablation NUM_ROLLOUT=10 bash tune_slime_golongrl.sh
+#   BAND=32k  bash train.sh                 # 32k recommended config
+#   BAND=128k bash train.sh                 # 128k block-recompute + expandable
+#   BAND=64k RECOMPUTE=on bash train.sh     # override recompute
+#   EXP_TAG=ablation NUM_ROLLOUT=10 bash train.sh
 #
 # Main knobs (env): BAND / RECOMPUTE(off|on|selective|block) / OFFLOAD(on|off) /
 #   NUM_ROLLOUT / SAVE_INTERVAL / EXP_TAG / TP_OVERRIDE / CP_OVERRIDE / MTPG_OVERRIDE /

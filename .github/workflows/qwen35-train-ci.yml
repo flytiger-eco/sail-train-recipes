@@ -6,7 +6,7 @@ name: Qwen3.5 cluster training CI
 #
 # Three jobs: the fixed-length sweep, the smoke launcher and the varlen grid.
 #
-#  * qwen35-smoke runs best_practice/qwen3.5/internal/smoke.sh on one
+#  * qwen35-smoke runs best_practice/qwen3.5/benchmark/internal/smoke.sh on one
 #    8-GPU node: the proxy model (no checkpoint), multi-image mock data, THD
 #    packing, context parallelism and vision CP, two training iterations. A passing
 #    run starts the image, builds the HybridModel and trains. The image must be built from
@@ -419,7 +419,7 @@ jobs:
           nproc_per_node: "8"
           timeout_minutes: ${{ matrix.timeout }}
           source_dir: /workspace/source
-          command: cd best_practice/qwen3.5 && bash tune_${{ matrix.tune }}.sh
+          command: cd best_practice/qwen3.5/benchmark && bash tune_${{ matrix.tune }}.sh
           # Profiling stays off by default; the console's capture_asys/capture_native
           # requests inject their own switches. This mirrors the release default.
           extra_env: HF_MODEL=${{ vars.QWEN35_MODEL_ROOT }}/${{ matrix.hf_dir }}
@@ -446,7 +446,7 @@ jobs:
           nproc_per_node: "8"
           timeout_minutes: 45
           source_dir: /workspace/source
-          command: cd best_practice/qwen3.5 && bash internal/smoke.sh
+          command: cd best_practice/qwen3.5/benchmark && bash internal/smoke.sh
           extra_env: HF_MODEL=${{ vars.QWEN35_MODEL_ROOT }}/Qwen3.5-2B
           # The training log plus meta/run.env and meta/cmd.txt land under
           # smoke_out/<tag>/ relative to the source checkout.
@@ -458,11 +458,11 @@ jobs:
   # Megatron-LM-for-sail image, so it gets its own job and its own console image
   # var QWEN35_IMAGE_VARLEN (image route C).
   #
-  # The tune_varlen_*.sh scripts are the repository's standalone tuning entrypoints
+  # The sft/tune_*.sh scripts are the repository's standalone tuning entrypoints
   # (each sources no shared launcher). They read NPROC / RANK / LOG_DIR, while the
   # scheduler injects NPROC_PER_NODE / NODE_RANK. The command below bridges the two:
   #   NPROC=$NPROC_PER_NODE  RANK=$NODE_RANK  OUTPUT_DIR=LOG_DIR=./varlen_out
-  # so the per-rank log lands at best_practice/qwen3.5/varlen_out/<tag>/train_node<RANK>.log
+  # so the per-rank log lands at best_practice/qwen3.5/sft/varlen_out/<tag>/train_node<RANK>.log
   # (collected by the *.log glob) and multi-node ranks are correct.
   #
   # The entrypoint selects the model by --model-size (recipe HF id from the model-root
@@ -480,28 +480,28 @@ jobs:
       matrix:
         include:
           - cell: varlen-2b-8k-sft
-            tune: varlen_2b
+            tune: 2b
             hf_dir: Qwen3.5-2B
             ckpt_dir: Qwen3.5-2B-fsdp-dtensor
             seq_len: 8192
             nodes: 1
             timeout: 45
           - cell: varlen-4b-8k-sft
-            tune: varlen_4b
+            tune: 4b
             hf_dir: Qwen3.5-4B
             ckpt_dir: Qwen3.5-4B-fsdp-dtensor
             seq_len: 8192
             nodes: 1
             timeout: 45
           - cell: varlen-9b-8k-sft
-            tune: varlen_9b
+            tune: 9b
             hf_dir: Qwen3.5-9B
             ckpt_dir: Qwen3.5-9B-fsdp-dtensor
             seq_len: 8192
             nodes: 1
             timeout: 45
           - cell: varlen-27b-8k-sft
-            tune: varlen_27b
+            tune: 27b
             hf_dir: Qwen3.5-27B
             ckpt_dir: Qwen3.5-27B-fsdp-dtensor
             recompute: full
@@ -509,7 +509,7 @@ jobs:
             nodes: 2
             timeout: 90
           - cell: varlen-35b-8k-sft
-            tune: varlen_35b_a3b
+            tune: 35b_a3b
             hf_dir: Qwen3.5-35B-A3B
             ckpt_dir: Qwen3.5-35B-A3B-fsdp_dtensor_ep16
             mbs: 2
@@ -531,7 +531,7 @@ jobs:
           nproc_per_node: "8"
           timeout_minutes: ${{ matrix.timeout }}
           source_dir: /workspace/source
-          command: cd best_practice/qwen3.5 && NPROC=$NPROC_PER_NODE RANK=$NODE_RANK OUTPUT_DIR=./varlen_out LOG_DIR=./varlen_out bash tune_${{ matrix.tune }}.sh
+          command: cd best_practice/qwen3.5/sft && NPROC=$NPROC_PER_NODE RANK=$NODE_RANK OUTPUT_DIR=./varlen_out LOG_DIR=./varlen_out bash tune_${{ matrix.tune }}.sh
           host_volumes: "${{ vars.QWEN35_VARLEN_DATA }}:${{ vars.QWEN35_VARLEN_DATA }},${{ vars.QWEN35_VARLEN_CKPT_ROOT }}:${{ vars.QWEN35_VARLEN_CKPT_ROOT }}"
           extra_env: DATA_DIR=${{ vars.QWEN35_VARLEN_DATA }},PRETRAINED_CHECKPOINT=${{ vars.QWEN35_VARLEN_CKPT_ROOT }}/${{ matrix.ckpt_dir }}
           artifact_paths: "*.log,*.pickle,*.json,*.json.gz,*.asysrep,*.env"
