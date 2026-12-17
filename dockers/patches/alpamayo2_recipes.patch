@@ -8,9 +8,9 @@ index 874a089..12bce26 100644
      max_length: 6144
 -    pad_to_fixed_length: true
 +    pad_to_fixed_length: false  # dynamic padding (was true); max_length kept as the >6144 raise guard
- 
+
  callbacks: {}
- 
+
 diff --git a/recipes/alpamayo2_sft/liger_patch.py b/recipes/alpamayo2_sft/liger_patch.py
 new file mode 100644
 index 0000000..eddd10f
@@ -117,7 +117,7 @@ index 52e6afd..2f95e68 100644
 @@ -34,8 +34,16 @@ class Alpamayo2SuperSFTOutput(ModelOutput):
  class TrainableAlpamayo2Super(Alpamayo2Super):
      """Add VLM and expert SFT behavior to Alpamayo 2 Super."""
- 
+
 -    def __init__(self, config, training_stage: str = "vlm") -> None:
 +    def __init__(
 +        self,
@@ -130,12 +130,12 @@ index 52e6afd..2f95e68 100644
 +        # and default paths keep the full logits.
 +        self.stage1_supervised_logits = stage1_supervised_logits
          self.set_training_stage(training_stage)
- 
+
      @classmethod
 @@ -159,8 +167,20 @@ class TrainableAlpamayo2Super(Alpamayo2Super):
          if labels_mask is not None:
              labels = torch.where(labels_mask, labels, IGNORE_INDEX)
- 
+
 -        outputs = self.vlm(**tokenized_data, use_cache=False)
 +        compact_logits = self.training and getattr(self, "stage1_supervised_logits", False)
 +        vlm_kwargs = {}
@@ -172,7 +172,7 @@ index 52e6afd..2f95e68 100644
              future_traj_ce=future_traj_loss.detach(),
              others_ce=other_loss.detach(),
          )
- 
+
 +    @staticmethod
 +    def _compute_supervised_token_loss(
 +        logits: torch.Tensor, labels: torch.Tensor, labels_mask: torch.Tensor
@@ -1155,18 +1155,18 @@ index 0800d7e..eaf40e8 100644
 --- a/recipes/alpamayo2_sft/tests/test_trainable_alpamayo2_super.py
 +++ b/recipes/alpamayo2_sft/tests/test_trainable_alpamayo2_super.py
 @@ -3,6 +3,8 @@
- 
+
  """Behavior tests for the Alpamayo 2 Super training extension."""
- 
+
 +from copy import deepcopy
 +import os
  from pathlib import Path
  from types import SimpleNamespace
- 
+
 @@ -128,6 +130,120 @@ def test_vlm_training_forward_does_not_dispatch_through_release_forward(monkeypa
      assert output.others_ce is not None
- 
- 
+
+
 +class _ProjectionVLM(torch.nn.Module):
 +    """Tiny model with context dependence, real Linear layers, and HF position-selection semantics."""
 +
@@ -1290,7 +1290,7 @@ index 6504e23..02a09b8 100644
 +++ b/recipes/alpamayo2_sft/train_hf.py
 @@ -7,9 +7,8 @@ from copy import deepcopy
  from pathlib import Path
- 
+
  import hydra
 -from hydra.core.hydra_config import HydraConfig
  from hydra.utils import instantiate
