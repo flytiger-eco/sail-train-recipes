@@ -1,6 +1,6 @@
 # Single-card performance and optimization log
 
-[Recipe index](../README.md) · [Paired measurements](pairs.csv) · [F cache checks](cache.csv) · [D live trials](camera-live.csv) · [E cache checks](wbc-cache.csv) · [Plot source](plot.py)
+[Recipe index](../README.md) · [Paired measurements](pairs.csv) · [Training bottlenecks](compute.md) · [F cache checks](cache.csv) · [D live trials](camera-live.csv) · [E cache checks](wbc-cache.csv) · [Plot source](plot.py)
 
 ![M890 speed relative to baseline for each measured workload](overview.png)
 
@@ -21,6 +21,8 @@ Each row compares one task on one device per system. Rates use M890 divided by b
 
 ## Optimization decisions
 
+- **A, B, E and F — Keep training precision unchanged.** In [twelve matrix tests](compute.md), M890 took less time than baseline on every shape and mode tested. Training includes other costs. Prioritize collection for A, measure the full loop for B, time copies and reductions for E and profile policy replay for F.
+
 - **A — Keep the task-specific options separate.** Pool steps and collection plus learning time from the [short runs](../EmbodiedAI.Isaac-Velocity-Rough-G1/reports/short-check.csv). The standard run and reference each have one trial. Each optional configuration has two. The combined gain was 60.5% on M890. The buffer and collision checks apply to the tested terrain and rollout. The systems used different Torch and RSL-RL builds.
 - **A — Reuse compilation artifacts for startup.** In a separate pair of 16-update tests with an experimental solver and a populated Warp cache, reusing the M890 SDK cache reduced process time from 159.45 to 67.34 s. Throughput at updates 3–14 changed from 51,553 to 51,223 steps/s. Keep these trials separate from the standard configuration above.
 - **B — Keep capture experimental.** The [network replay](../EmbodiedAI.Humanoid-AMP-isaac-sim/README.md#network-forward-replay) reduced forward latency by 1.80% on M890. Collect a matching training run next. Preserve the official motion, seed 42, 4,096 environments, 80,000 sampling steps, drive checks, checkpoint validation and shutdown. Count both AMP and optimizer updates. The short capacity test cannot supply the missing full-training comparison.
@@ -33,6 +35,6 @@ Each row compares one task on one device per system. Rates use M890 divided by b
 
 ## Reading and reproducing the figures
 
-Run `python3 plot.py` in this directory with Matplotlib and Pillow installed. The script redraws the nine PNGs from [pairs.csv](pairs.csv), [wbc-cache.csv](wbc-cache.csv) and [wbc-ppo.csv](wbc-ppo.csv). It uses no device or network. Each case stores aggregate values. Sample counts refer to frames, updates or logged rows per run. For a duration, the count is one process per trial. The historical F rows average three seeds equally. The E phase rows average two seeds equally. D sensor means pool four groups of 100 updates. The earlier D replay series was collected independently.
+Run `python3 plot.py` in this directory with Matplotlib and Pillow installed. The script redraws the ten PNGs from [pairs.csv](pairs.csv), [wbc-cache.csv](wbc-cache.csv) and [wbc-ppo.csv](wbc-ppo.csv). It uses no device or network. Each case stores aggregate values. Sample counts refer to frames, updates or logged rows per run. For a duration, the count is one process per trial. GEMM rows use 280 calls per case. Each reported time is the median of seven group means. The historical F rows average three seeds equally. The E phase rows average two seeds equally. D sensor means pool four groups of 100 updates. The earlier D replay series was collected independently.
 
 When testing an optimization, change one option at a time. Use an idle card, a fresh container and the same task inputs. Record software versions, cold and reused cache state, timer boundaries and device synchronization. Check every required output before reporting a speed gain. For stochastic learning, repeat with paired seeds and compare task metrics against run-to-run variation. Keep a failed or missing quality check visible even when the measured run is faster.

@@ -37,7 +37,7 @@ def save(fig, name):
 
 
 def chart(code, title, note, panels):
-    fig = figure(title, note, 4.2)
+    fig = figure(title, note, 5.2 if code == "matrices" else 4.2)
     for i, (heading, scope, cases, decimals) in enumerate(panels):
         x = .04 + i * .48
         fig.text(x, .733, heading, size=11, weight="bold", color=INK)
@@ -157,6 +157,12 @@ if __name__ == "__main__":
     overview()
     wbc_cache()
     ppo_stages()
+    chart("matrices", "Matrix replay", "Milliseconds per operation   /   lower is faster   /   TF32 labels mean permitted   /   separate scales", [
+        ("A and B   ·   matrix product with bias", "GEMM A-B",
+         ["A • FP32", "A • TF32", "B • FP32", "B • TF32", "B • BF16"], 4),
+        ("E and F   ·   BF16 unless marked", "GEMM E-F",
+         ["E • Forward", "E • Input grad", "E • Wt grad", "E • K 1,645",
+          "F • World", "F • Policy", "F • TF32"], 3)])
     chart("amp-forward", "B   Humanoid AMP", "Three forward passes   /   ms per batch of 4,096   /   excludes physics and learning", [
         ("Eager   ·   lower is faster", "B eager", ["Trial 1", "Trial 2", "Trial 3"], 3),
         ("Captured   ·   lower is faster", "B graph", ["Trial 1", "Trial 2", "Trial 3"], 3)])
