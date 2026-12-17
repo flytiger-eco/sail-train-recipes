@@ -1,0 +1,912 @@
+diff --git a/src/megatron/bridge/data/builders/direct_hf_sft.py b/src/megatron/bridge/data/builders/direct_hf_sft.py
+index 9026edbb5..d43fd5f4f 100644
+--- a/src/megatron/bridge/data/builders/direct_hf_sft.py
++++ b/src/megatron/bridge/data/builders/direct_hf_sft.py
+@@ -89,6 +89,10 @@ class DirectHFSFTDatasetConfig(DataloaderConfig):
+     global_batch_packing_forward_kind: Literal["gpt", "vlm"] | None = None
+     global_batch_packing_pad_to_multiple_of: int = 1
+     fold_alignment_padding: bool = False
++    prepared_sample_cache_dir: str | None = None
++    """Optional node-local cache of immutable Qwen-VL processor outputs."""
++    packing_logical_micro_batch_size: int | None = None
++    """Balance CP1 packs within native single-sampler microbatches of this size."""
+     defer_in_batch_packing_to_step: bool = False
+     pad_to_max_length: bool = False
+     pad_to_multiple_of: int = 128
+@@ -118,6 +122,18 @@ class DirectHFSFTDatasetConfig(DataloaderConfig):
+                 raise ValueError("global packing与in-batch packing及step deferral互斥。")
+             if self.pad_to_max_length:
+                 raise ValueError("global packing要求未填充的单个样本，不能pad_to_max_length。")
++        if self.packing_logical_micro_batch_size is not None and (
++            self.packing_logical_micro_batch_size < 1
++            or self.dataloader_type != "single"
++            or not self.enable_global_batch_packing
++        ):
++            raise ValueError("Logical microbatch balancing requires global packing and a single sampler.")
++        if self.prepared_sample_cache_dir is not None and (
++            not self.prepared_sample_cache_dir
++            or not (self.enable_global_batch_packing or self.enable_in_batch_packing)
++            or self.defer_in_batch_packing_to_step
++        ):
++            raise ValueError("A prepared sample cache requires a directory and collate-time or global packing.")
+         if self.seq_length <= 0:
+             raise ValueError("seq_length must be greater than 0.")
+         validate_sft_preprocessing_config(self.preprocessing)
+@@ -376,7 +392,7 @@ def build_direct_hf_sft_split(
+             selected_collate = None
+     else:
+         selected_collate = select_direct_hf_sft_collate(examples, config.preprocessing, collate_impl)
+-    if config.enable_global_batch_packing:
++    if config.enable_global_batch_packing or config.prepared_sample_cache_dir is not None:
+         from megatron.bridge.data.collators.registry import resolve_model_packing_adapter
+ 
+         base_collate = selected_collate.func if isinstance(selected_collate, partial) else selected_collate
+@@ -389,10 +405,28 @@ def build_direct_hf_sft_split(
+         expected_kind = config.global_batch_packing_forward_kind
+         if expected_kind is not None and getattr(adapter, "batch_format", None) != expected_kind:
+             raise ValueError("数据packing adapter与模型forward合同不匹配；VLM必须显式实现融合后的运行时CP切分。")
+-        selected_collate = partial(
+-            collate_unpacked_global_batch,
+-            adapter_key=adapter_key,
+-            text_collate_impl=selected_collate if text_key is not None else None,
++        if config.enable_global_batch_packing:
++            selected_collate = partial(
++                collate_unpacked_global_batch,
++                adapter_key=adapter_key,
++                text_collate_impl=selected_collate if text_key is not None else None,
++            )
++    if config.prepared_sample_cache_dir is not None:
++        from megatron.bridge.models.qwen_vl.data.collate_fn import QwenVLGlobalPackingAdapter
++        from megatron.bridge.models.qwen_vl.data.prepared_cache import CachedQwenVLDataset
++
++        if collate_impl is not None or not isinstance(adapter, QwenVLGlobalPackingAdapter):
++            raise ValueError("The prepared Qwen-VL cache requires its native processor and collator.")
++        return CachedQwenVLDataset(
++            config.prepared_sample_cache_dir,
++            examples,
++            processor,
++            adapter,
++            target_length,
++            sequence_length=config.seq_length,
++            global_packing=config.enable_global_batch_packing,
++            pad_to_max_length=config.pad_to_max_length,
++            alignment=config.in_batch_packing_pad_to_multiple_of,
+         )
+     return DirectSFTDataset(
+         base_examples=examples,
+diff --git a/src/megatron/bridge/data/packing/global_batch.py b/src/megatron/bridge/data/packing/global_batch.py
+index 7e2f5f6ce..fb3c4046f 100644
+--- a/src/megatron/bridge/data/packing/global_batch.py
++++ b/src/megatron/bridge/data/packing/global_batch.py
+@@ -29,6 +29,7 @@ contract and the helper that builds one sample.
+ 
+ from __future__ import annotations
+ 
++import hashlib
+ import math
+ from collections.abc import Mapping, Sequence
+ from dataclasses import dataclass
+@@ -60,6 +61,33 @@ class PreparedPackingSample:
+             raise ValueError("prepared payload必须是数据而非训练图；可训练编码器需在模型forward中执行。")
+ 
+ 
++@dataclass(frozen=True)
++class CachedPackingSample(PreparedPackingSample):
++    """A mapped immutable sample with its precomputed routing descriptor."""
++
++    descriptor: dict[str, Any]
++
++
++def describe_sample(sample: PreparedPackingSample) -> dict[str, Any]:
++    """只把shape/dtype/摘要放入对象collective，绝不放入文本或视觉tensor。"""
++    if isinstance(sample, CachedPackingSample):
++        return sample.descriptor
++    fields = {}
++    digest = hashlib.sha256()
++    for key, value in sorted(sample.tensors.items()):
++        if value.layout != torch.strided:
++            raise ValueError("payload路由要求稠密tensor。")
++        fields[key] = (tuple(value.shape), str(value.dtype))
++        digest.update(key.encode())
++        digest.update(value.detach().cpu().contiguous().reshape(-1).view(torch.uint8).numpy().tobytes())
++    return {
++        "fields": fields,
++        "length": sample.sequence_length,
++        "adapter": sample.adapter_key,
++        "sha256": digest.hexdigest(),
++    }
++
++
+ class GlobalPackingAdapter(Protocol):
+     """模型负责processor与pack语义，调度和路由仅负责样本ID与tensor。"""
+ 
+diff --git a/src/megatron/bridge/models/qwen_vl/data/collate_fn.py b/src/megatron/bridge/models/qwen_vl/data/collate_fn.py
+index b82f032bc..b7375cd35 100644
+--- a/src/megatron/bridge/models/qwen_vl/data/collate_fn.py
++++ b/src/megatron/bridge/models/qwen_vl/data/collate_fn.py
+@@ -299,6 +299,8 @@ class QwenVLGlobalPackingAdapter:
+         *,
+         pad_to_multiple_of: int,
+         device: torch.device,
++        sequence_length: int | None = None,
++        pad_to_max_length: bool = False,
+     ) -> dict[str, Any]:
+         """组合完整样本，视觉融合之前不切分token；空pack不伪造图片。"""
+         sequences = []
+@@ -309,7 +311,7 @@ class QwenVLGlobalPackingAdapter:
+             visual = {key: value for key, value in sample.tensors.items() if key in QWEN_VISUAL_KEYS}
+             sequences.append(QwenVLPreparedSequence(row=row, visual_values=visual))
+         if not sequences:
+-            ids = torch.zeros(pad_to_multiple_of, dtype=torch.int64, device=device)
++            ids = torch.zeros(1 if pad_to_max_length else pad_to_multiple_of, dtype=torch.int64, device=device)
+             sequences.append(
+                 QwenVLPreparedSequence(
+                     row={
+@@ -322,12 +324,20 @@ class QwenVLGlobalPackingAdapter:
+                     visual_values={},
+                 )
+             )
+-        return build_qwen_vl_packed_batch(
++        batch = build_qwen_vl_packed_batch(
+             sequences,
+-            sequence_length=None,
++            sequence_length=sequence_length,
+             pad_to_multiple_of=pad_to_multiple_of,
+-            pad_to_max_length=False,
++            pad_to_max_length=pad_to_max_length,
+         )
++        for key, value in batch.items():
++            if isinstance(value, torch.Tensor):
++                batch[key] = value.to(device, non_blocking=True)
++            elif isinstance(value, GenericVisualInputs):
++                batch[key] = GenericVisualInputs(
++                    **{name: tensor.to(device, non_blocking=True) for name, tensor in value.as_model_kwargs().items()}
++                )
++        return batch
+ 
+ 
+ def qwen2_5_collate_fn(
+diff --git a/src/megatron/bridge/models/qwen_vl/data/prepared_cache.py b/src/megatron/bridge/models/qwen_vl/data/prepared_cache.py
+new file mode 100644
+index 000000000..3e4170496
+--- /dev/null
++++ b/src/megatron/bridge/models/qwen_vl/data/prepared_cache.py
+@@ -0,0 +1,174 @@
++# Copyright (c) 2026, NVIDIA CORPORATION.  All rights reserved.
++#
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#     http://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++
++"""Publish a node-local, content-addressed index of native Qwen-VL training tensors."""
++
++import fcntl
++import hashlib
++import inspect
++import json
++import logging
++import os
++import tempfile
++from importlib.metadata import version
++from pathlib import Path
++from typing import Any
++
++import torch
++from safetensors.torch import load_file, save_file
++
++from megatron.bridge.data.datasets.direct_sft import DirectSFTDataset
++from megatron.bridge.data.packing.global_batch import CachedPackingSample, describe_sample
++from megatron.bridge.models.qwen_vl.data import collate_fn
++
++
++logger = logging.getLogger(__name__)
++
++
++def _input_key(examples, processor):
++    # Saving the live processor includes its tokenizer vocabulary, chat template,
++    # special tokens and image/video preprocessing options.
++    def add(value):
++        digest.update(value)
++        digest.update(b"\0")
++
++    digest = hashlib.sha256()
++    with tempfile.TemporaryDirectory() as tmp:
++        processor.save_pretrained(tmp)
++        for path in sorted(Path(tmp).rglob("*")):
++            if path.is_file():
++                add(str(path.relative_to(tmp)).encode())
++                add(path.read_bytes())
++    for package in ("transformers", "tokenizers", "torch", "torchvision", "pillow"):
++        add(version(package).encode())
++    add(Path(inspect.getfile(collate_fn)).read_bytes())
++    media = set()
++    for example in examples:
++        add(json.dumps(example, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode())
++        for message in example.get("conversation", example.get("messages", [])):
++            content = message.get("content", [])
++            if isinstance(content, list):
++                for item in content:
++                    if isinstance(item, dict) and item.get("type") in (
++                        "image",
++                        "video",
++                        "audio",
++                    ):
++                        value = item.get(item["type"]) or item.get("path")
++                        if isinstance(value, str):
++                            media.add(value)
++    for filename in sorted(media):
++        stat = Path(filename).stat()
++        add(f"{filename} {stat.st_size} {stat.st_mtime_ns}".encode())
++    return digest.hexdigest()
++
++
++def _load_index(folder, examples, processor, adapter):
++    folder.mkdir(parents=True, exist_ok=True)
++    index_path = folder / ("varlen-" + _input_key(examples, processor) + ".json")
++    with index_path.with_suffix(".lock").open("a") as lock:
++        fcntl.flock(lock, fcntl.LOCK_EX)
++        entries = json.loads(index_path.read_bytes()) if index_path.exists() else []
++        if len(entries) != len(examples):
++            entries = [None] * len(examples)
++        changed = False
++        for i, entry in enumerate(entries):
++            if entry and (folder / (entry["sha256"] + ".safetensors")).is_file():
++                continue
++            sample = adapter.prepare(examples[i], processor)
++            entry = describe_sample(sample)
++            target = folder / (entry["sha256"] + ".safetensors")
++            if not target.is_file():
++                tensors = {key: value.detach().cpu().contiguous().clone() for key, value in sample.tensors.items()}
++                with tempfile.NamedTemporaryFile(dir=folder) as tmp:
++                    save_file(tensors, tmp.name)
++                    # Keep the temporary name until close; readers only see complete blobs.
++                    try:
++                        os.link(tmp.name, target)
++                    except FileExistsError:
++                        pass
++            entries[i] = entry
++            changed = True
++        if changed:
++            with tempfile.NamedTemporaryFile(dir=folder, mode="w", delete=False) as tmp:
++                json.dump(entries, tmp, separators=(",", ":"))
++            os.replace(tmp.name, index_path)
++            logger.info("Prepared %d Qwen-VL examples in %s", len(entries), index_path)
++    return entries
++
++
++def load_cached_sample(folder: Path, entry: dict) -> CachedPackingSample:
++    """Map one immutable CPU payload, checking its tensors against the agreed descriptor."""
++    digest = entry["sha256"]
++    if len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
++        raise ValueError("Invalid sample content digest.")
++    tensors = load_file(str(folder / (digest + ".safetensors")), device="cpu")
++    if set(tensors) != set(entry["fields"]) or any(
++        list(value.shape) != list(entry["fields"][key][0]) or str(value.dtype) != entry["fields"][key][1]
++        for key, value in tensors.items()
++    ):
++        raise ValueError("Cached tensor fields differ from the agreed descriptor.")
++    return CachedPackingSample(tensors, entry["length"], entry["adapter"], entry)
++
++
++class CachedQwenVLDataset(DirectSFTDataset):
++    """Repeat the same normalized examples using cached native processor outputs."""
++
++    def __init__(
++        self,
++        directory: str,
++        examples: list[dict],
++        processor: Any,
++        adapter: collate_fn.QwenVLGlobalPackingAdapter,
++        target_length: int,
++        *,
++        sequence_length: int,
++        global_packing: bool,
++        pad_to_max_length: bool,
++        alignment: int,
++    ):
++        super().__init__(
++            base_examples=examples,
++            target_length=target_length,
++            processor=processor,
++            sequence_length=sequence_length,
++            enable_in_batch_packing=not global_packing,
++        )
++        self.folder = Path(directory)
++        self.entries = _load_index(self.folder, examples, processor, adapter)
++        self.adapter = adapter
++        self.sequence_length = sequence_length
++        self.global_packing = global_packing
++        self.pad_to_max_length = pad_to_max_length
++        self.alignment = alignment
++        self.collate_fn = self._collate_cached
++
++    def __getitem__(self, index: int) -> int:
++        if self._length == 0:
++            raise IndexError("Empty dataset")
++        return index % len(self.entries)
++
++    def _collate_cached(self, indices):
++        samples = [load_cached_sample(self.folder, self.entries[index]) for index in indices]
++        if self.global_packing:
++            if any(sample.sequence_length > self.sequence_length for sample in samples):
++                raise ValueError("Prepared sample exceeds the configured sequence length.")
++            return samples
++        return self.adapter.pack(
++            samples,
++            pad_to_multiple_of=self.alignment,
++            device=torch.device("cpu"),
++            sequence_length=self.sequence_length,
++            pad_to_max_length=self.pad_to_max_length,
++        )
+diff --git a/src/megatron/bridge/models/qwen_vl/modelling_qwen3_vl/model.py b/src/megatron/bridge/models/qwen_vl/modelling_qwen3_vl/model.py
+index dbed67a5b..4bf0883fb 100644
+--- a/src/megatron/bridge/models/qwen_vl/modelling_qwen3_vl/model.py
++++ b/src/megatron/bridge/models/qwen_vl/modelling_qwen3_vl/model.py
+@@ -86,6 +86,9 @@ def _get_packed_seq_padding_mask(
+         return None
+ 
+     cu_seqlens, physical_cu_seqlens = get_packed_seq_q_cu_seqlens(packed_seq_params)
++    router_cu = getattr(packed_seq_params, "router_cu_seqlens", None)
++    if router_cu is not None:
++        cu_seqlens = router_cu
+     if (
+         not isinstance(cu_seqlens, torch.Tensor)
+         or not isinstance(physical_cu_seqlens, torch.Tensor)
+@@ -99,8 +102,9 @@ def _get_packed_seq_padding_mask(
+     physical_cu_seqlens = physical_cu_seqlens.to(device=device)
+     logical_lengths = cu_seqlens[1:] - cu_seqlens[:-1]
+     physical_lengths = physical_cu_seqlens[1:] - physical_cu_seqlens[:-1]
++    min_length = 0 if router_cu is not None else 1
+     if bool(
+-        torch.any(logical_lengths <= 0)
++        torch.any(logical_lengths < min_length)
+         or torch.any(physical_lengths < logical_lengths)
+         or cu_seqlens[0] != 0
+         or physical_cu_seqlens[0] != 0
+diff --git a/src/megatron/bridge/models/qwen_vl/qwen35_vl_provider.py b/src/megatron/bridge/models/qwen_vl/qwen35_vl_provider.py
+index 2943bad22..dc4e04a80 100644
+--- a/src/megatron/bridge/models/qwen_vl/qwen35_vl_provider.py
++++ b/src/megatron/bridge/models/qwen_vl/qwen35_vl_provider.py
+@@ -131,6 +131,8 @@ class Qwen35VLModelProvider(GPTModelProvider):
+     """
+ 
+     global_batch_packing_forward_kind: ClassVar[Literal["gpt", "vlm"]] = "vlm"
++    supports_tp2_packed_inputs: ClassVar[bool] = True
++    supports_packed_vision_zero3: ClassVar[bool] = True
+     modality_keys: ClassVar[dict[str, str]] = {_IMAGES_MODALITY_KEY: _QWEN_VISUAL_ENCODER_KEY}
+     MODEL_CLASS: ClassVar[type[Qwen3VLModel] | None] = None
+ 
+@@ -367,6 +369,9 @@ class Qwen35VLMoEModelProvider(GPTModelProvider):
+     standard Gated Attention layers). GDN layers have separate head counts.
+     """
+ 
++    global_batch_packing_forward_kind: ClassVar[Literal["gpt", "vlm"]] = "vlm"
++    supports_packed_expert_dispatch: ClassVar[bool] = True
++
+     modality_keys: ClassVar[dict[str, str]] = {_IMAGES_MODALITY_KEY: _QWEN_VISUAL_ENCODER_KEY}
+ 
+     # =========================================================================
+diff --git a/src/megatron/bridge/training/config.py b/src/megatron/bridge/training/config.py
+index 64f1072e2..ad2d99379 100644
+--- a/src/megatron/bridge/training/config.py
++++ b/src/megatron/bridge/training/config.py
+@@ -1326,6 +1326,8 @@ class ConfigContainer(Container):
+             raise ValueError(
+                 f"{feature} does not yet support Mamba hybrid models (packed boundaries are not propagated to SSM layers)."
+             )
++        tensor_sharded = False
++        expert_dispatch = False
+         if getattr(self.dataset, "uses_prepared_global_batch_packing", False):
+             owner = getattr(model, "provider", model)
+             kind = getattr(owner, "global_batch_packing_forward_kind", None)
+@@ -1334,28 +1336,71 @@ class ConfigContainer(Container):
+             self.dataset.global_batch_packing_forward_kind = kind
+             if kind == "gpt" and getattr(owner, "vision_config", None) is not None:
+                 raise ValueError(f"{feature}的视觉模型必须显式声明已实现融合后的运行时CP切分。")
+-            if model.tensor_model_parallel_size != 1 or model.pipeline_model_parallel_size != 1:
+-                raise ValueError(f"{feature}的prepared payload路径当前要求TP1/PP1。")
++            tensor_sharded = (
++                getattr(owner, "supports_tp2_packed_inputs", False)
++                and dynamic_cp
++                and model.tensor_model_parallel_size == 2
++                and model.context_parallel_size == 1
++                and not model.sequence_parallel
++                and not getattr(model, "num_moe_experts", None)
++            )
++            if model.pipeline_model_parallel_size != 1 or (
++                model.tensor_model_parallel_size != 1 and not tensor_sharded
++            ):
++                raise ValueError(
++                    f"{feature}: prepared inputs require PP1 and replicated tokens on supported TP shards."
++                )
++            expert_dispatch = (
++                getattr(owner, "supports_packed_expert_dispatch", False)
++                and dynamic_cp
++                and getattr(model, "num_moe_experts", None)
++                and model.tensor_model_parallel_size == model.context_parallel_size == 1
++                and model.expert_model_parallel_size > 1
++                and model.expert_tensor_parallel_size == 1
++                and model.moe_token_dispatcher_type == "alltoall"
++            )
++            if (
++                getattr(owner, "supports_packed_expert_dispatch", False)
++                and model.expert_model_parallel_size > 1
++                and not expert_dispatch
++            ):
++                raise ValueError(f"{feature}: packed Qwen MoE requires dynamic CP, TP1/PP1/ETP1 and all-to-all.")
+             if getattr(model, "use_dist_train", False):
+                 raise ValueError(f"{feature}的prepared payload路径不支持独立vision/text进程池。")
+         if getattr(self.ddp, "use_megatron_fsdp", False):
++            # ZeRO-3 gathers parameters during forward. Every pack must run the vision
++            # encoder on every replica, including every rank of a dynamic CP group.
++            vision_zero3 = (
++                self.ddp.data_parallel_sharding_strategy == "optim_grads_params"
++                and dynamic_cp
++                and getattr(self.dataset, "uses_prepared_global_batch_packing", False)
++                and getattr(getattr(model, "provider", model), "supports_packed_vision_zero3", False)
++                and model.tensor_model_parallel_size == model.context_parallel_size == 1
++                and not getattr(model, "vision_dp_when_cp", False)
++                and not getattr(model, "num_moe_experts", None)
++            )
+             if (
+                 getattr(self.ddp, "megatron_fsdp_version", 1) != 1
+-                or self.ddp.data_parallel_sharding_strategy != "optim_grads"
+-                or model.tensor_model_parallel_size != 1
++                or (self.ddp.data_parallel_sharding_strategy != "optim_grads" and not vision_zero3)
++                or (model.tensor_model_parallel_size != 1 and not tensor_sharded)
+                 or model.pipeline_model_parallel_size != 1
+                 or not self.ddp.overlap_grad_reduce
+             ):
+-                raise ValueError(f"{feature}与FSDP当前要求V1 ZeRO2 optim_grads、TP1/PP1及overlap_grad_reduce。")
++                raise ValueError(f"{feature} requires FSDP V1 ZeRO-2 or packed vision ZeRO-3, PP1, supported TP, and overlap_grad_reduce.")
+             if self.ddp.average_in_collective:
+                 raise ValueError(f"{feature}按有效token归一化，FSDP collective必须执行SUM而非AVG。")
+-            if getattr(model, "expert_model_parallel_size", 1) != 1:
+-                raise ValueError(f"{feature}的ZeRO2参数使用合同当前要求EP1。")
+-            if getattr(model, "num_moe_experts", None):
+-                raise ValueError(f"{feature}的ZeRO2首轮仅覆盖dense模型；MoE的padding及辅助loss合同尚未验收。")
++            if getattr(model, "expert_model_parallel_size", 1) != 1 and not expert_dispatch:
++                raise ValueError(f"{feature}: expert sharding requires a supported packed MoE dispatcher.")
++            if getattr(model, "num_moe_experts", None) and not expert_dispatch:
++                raise ValueError(f"{feature} requires an explicit packed MoE router-padding contract for ZeRO-2.")
+             if not hasattr(self.ddp, "megatron_fsdp_track_grad_usage"):
+                 raise ValueError(f"{feature}要求Core提供原生FSDP梯度使用跟踪，请加载对应Core分支。")
+-            self.ddp.megatron_fsdp_track_grad_usage = True
++            if vision_zero3 and (
++                self.ddp.megatron_fsdp_track_grad_usage
++                or getattr(self.ddp, "megatron_fsdp_ordered_grad_reduce", False)
++            ):
++                raise ValueError("Packed ZeRO-3 cannot use ZeRO-2 gradient usage tracking or ordered reduction.")
++            self.ddp.megatron_fsdp_track_grad_usage = not vision_zero3
+         if getattr(model, "max_seqlen_per_dp_cp_rank", None) is None:
+             raise ValueError(
+                 "model.max_seqlen_per_dp_cp_rank must be set explicitly for global-batch packing: it is the token "
+@@ -1566,9 +1611,15 @@ class ConfigContainer(Container):
+             self._validate_global_batch_packing()
+ 
+         if hasattr(self.dataset, "pad_to_max_length"):
+-            requires_fixed_seq_len = (
+-                getattr(self.model, "pipeline_model_parallel_size", 1) > 1
+-                or getattr(self.model, "expert_model_parallel_size", 1) > 1
++            requires_fixed_seq_len = getattr(self.model, "pipeline_model_parallel_size", 1) > 1 or (
++                getattr(self.model, "expert_model_parallel_size", 1) > 1
++                and not (
++                    enable_global_batch_packing
++                    and getattr(self.dataset, "uses_prepared_global_batch_packing", False)
++                    and getattr(self.model, "supports_packed_expert_dispatch", False)
++                    and getattr(self.model, "dynamic_context_parallel", False)
++                    and self.model.moe_token_dispatcher_type == "alltoall"
++                )
+             )
+             self.dataset.pad_to_max_length = self.dataset.pad_to_max_length or requires_fixed_seq_len
+ 
+diff --git a/src/megatron/bridge/training/global_batch_packing.py b/src/megatron/bridge/training/global_batch_packing.py
+index 681db7937..e97da7385 100644
+--- a/src/megatron/bridge/training/global_batch_packing.py
++++ b/src/megatron/bridge/training/global_batch_packing.py
+@@ -164,6 +164,9 @@ def wrap_data_iterator_for_global_batch_packing(
+     *,
+     prepared_samples: bool = False,
+     fold_alignment_padding: bool = False,
++    prepared_sample_cache_dir: str | None = None,
++    logical_micro_batch_size: int | None = None,
++    require_packed_vision: bool = False,
+ ) -> tuple[Any, int, float, float]:
+     """Pack this step's global batch into THD microbatches.
+ 
+@@ -186,6 +189,9 @@ def wrap_data_iterator_for_global_batch_packing(
+             num_microbatches,
+             pg_collection,
+             fold_alignment_padding=fold_alignment_padding,
++            prepared_sample_cache_dir=prepared_sample_cache_dir,
++            logical_micro_batch_size=logical_micro_batch_size,
++            require_packed_vision=require_packed_vision,
+         )
+     wrap_data_iterator, _ = _scheduler_api()
+     return wrap_data_iterator(
+diff --git a/src/megatron/bridge/training/payload_packing.py b/src/megatron/bridge/training/payload_packing.py
+index 1f8447665..c0f1afae4 100644
+--- a/src/megatron/bridge/training/payload_packing.py
++++ b/src/megatron/bridge/training/payload_packing.py
+@@ -22,6 +22,7 @@ import logging
+ import math
+ from bisect import bisect_right
+ from collections.abc import Sequence
++from pathlib import Path
+ from typing import Any
+ 
+ import torch
+@@ -32,31 +33,13 @@ from megatron.core.process_groups_config import ProcessGroupCollection
+ from megatron.core.rerun_state_machine import RerunDataIterator
+ 
+ from megatron.bridge.data.collators.registry import resolve_model_packing_adapter
+-from megatron.bridge.data.packing.global_batch import PreparedPackingSample
++from megatron.bridge.data.packing.global_batch import PreparedPackingSample, describe_sample
+ from megatron.bridge.training.global_batch_packing import finalize_packed_seq_params
+ 
+ 
+ logger = logging.getLogger(__name__)
+ 
+ 
+-def describe_sample(sample: PreparedPackingSample) -> dict[str, Any]:
+-    """只把shape/dtype/摘要放入对象collective，绝不放入文本或视觉tensor。"""
+-    fields = {}
+-    digest = hashlib.sha256()
+-    for key, value in sorted(sample.tensors.items()):
+-        if value.layout != torch.strided:
+-            raise ValueError("payload路由要求稠密tensor。")
+-        fields[key] = (tuple(value.shape), str(value.dtype))
+-        digest.update(key.encode())
+-        digest.update(value.detach().cpu().contiguous().reshape(-1).view(torch.uint8).numpy().tobytes())
+-    return {
+-        "fields": fields,
+-        "length": sample.sequence_length,
+-        "adapter": sample.adapter_key,
+-        "sha256": digest.hexdigest(),
+-    }
+-
+-
+ def route_samples(
+     samples: Sequence[PreparedPackingSample],
+     descriptors: Sequence[dict[str, Any]],
+@@ -120,6 +103,91 @@ def route_samples(
+     }
+ 
+ 
++def _check_packing_agreement(digest: str, pg: ProcessGroupCollection, what: str) -> None:
++    """Propagate input or plan disagreements to every rank in the fixed TP x DPxCP grid."""
++    shards = [digest]
++    if pg.tp.size() > 1:
++        shards = [None] * pg.tp.size()
++        dist.all_gather_object(shards, digest, group=pg.tp)
++    replicas = [None] * pg.dp_cp.size()
++    dist.all_gather_object(replicas, shards, group=pg.dp_cp)
++    if len({item for replica in replicas for item in replica}) != 1:
++        raise ValueError(f"Packed {what} disagree across model replicas.")
++
++
++def _pack_prepared_round(
++    adapter, samples, model_config, pg, *, cp_group, preserved, alignment, fold_alignment_padding, device
++):
++    """Construct a physical THD row and its attention and router boundaries."""
++    dynamic = bool(getattr(model_config, "dynamic_context_parallel", False))
++    expert_dispatch = getattr(model_config, "supports_packed_expert_dispatch", False) and (
++        getattr(model_config, "expert_model_parallel_size", 1) > 1 and dynamic
++    )
++    row_alignment = 1 if preserved else alignment
++    shape = {}
++    if expert_dispatch:
++        shape = {
++            "sequence_length": model_config.seq_length
++            if preserved
++            else model_config.max_seqlen_per_dp_cp_rank * cp_group.size(),
++            "pad_to_max_length": not preserved,
++        }
++    batch = adapter.pack(samples, pad_to_multiple_of=row_alignment, device=device, **shape)
++    physical_cu = batch.get("cu_seqlens_q_padded", batch["cu_seqlens_q"])
++    logical_cu = physical_cu if fold_alignment_padding else batch["cu_seqlens_q"]
++    maximum = int((logical_cu[1:] - logical_cu[:-1]).max())
++    params = PackedSeqParams(
++        qkv_format="thd",
++        cu_seqlens_q=logical_cu,
++        cu_seqlens_kv=logical_cu,
++        cu_seqlens_q_padded=physical_cu,
++        cu_seqlens_kv_padded=physical_cu,
++        max_seqlen_q=maximum,
++        max_seqlen_kv=maximum,
++        local_cp_size=cp_group.size() if dynamic else None,
++        cp_group=cp_group,
++    )
++    if expert_dispatch:
++        # Folded padding is valid for attention. Routers must see only real tokens,
++        # including zero valid tokens on empty physical rows.
++        raw_cu = batch["cu_seqlens_q"]
++        if int(raw_cu[-1]) != (sum(sample.sequence_length for sample in samples) if samples else 1):
++            raise ValueError("Expert routing boundaries disagree with the input token count.")
++        if not preserved and int(physical_cu[-1]) != model_config.max_seqlen_per_dp_cp_rank * cp_group.size():
++            raise ValueError("Expert dispatch requires the planned physical row width.")
++        params.router_cu_seqlens = raw_cu if samples else torch.zeros_like(raw_cu)
++    if int(physical_cu[-1]) > model_config.max_seqlen_per_dp_cp_rank * cp_group.size():
++        raise ValueError("pack长度超过运行时CP组容量。")
++    batch["packed_seq_params"] = finalize_packed_seq_params(params, pg)
++    if getattr(adapter, "batch_format", None) == "gpt":
++        batch["cu_seqlens"] = logical_cu
++        batch["cu_seqlens_padded"] = physical_cu
++        batch["max_seqlen"] = torch.tensor(maximum, dtype=torch.int32, device=device)
++        if dynamic:
++            batch["local_cp_size"] = cp_group.size()
++    return batch
++
++
++def _validate_packed_vision(plan, descriptors: Sequence[dict[str, Any]]) -> None:
++    """Reject divergent ZeRO-3 vision gathers using the already shared descriptors."""
++    if not hasattr(plan, "validate_pack_coverage"):
++        raise RuntimeError("Packed ZeRO-3 requires Megatron Core with SequencePackingPlan.validate_pack_coverage.")
++
++    def populated(fields, key):
++        shape = fields.get(key, ((),))[0]
++        return bool(shape) and all(dim > 0 for dim in shape)
++
++    visual_ids = set()
++    for gid, descriptor in enumerate(descriptors):
++        fields = descriptor["fields"]
++        if descriptor["adapter"] == "qwen_vl" and (
++            (populated(fields, "pixel_values") and populated(fields, "image_grid_thw"))
++            or (populated(fields, "pixel_values_videos") and populated(fields, "video_grid_thw"))
++        ):
++            visual_ids.add(gid)
++    plan.validate_pack_coverage(visual_ids, feature="ZeRO-3 vision (use ZeRO-2 for text-only or empty packs)")
++
++
+ def wrap_prepared_data_iterator(
+     data_iterator: Any,
+     model_config: Any,
+@@ -127,11 +195,24 @@ def wrap_prepared_data_iterator(
+     pg_collection: ProcessGroupCollection,
+     *,
+     fold_alignment_padding: bool = False,
++    prepared_sample_cache_dir: str | None = None,
++    logical_micro_batch_size: int | None = None,
++    require_packed_vision: bool = False,
+ ) -> tuple[RerunDataIterator, int, float, float]:
+     """按Core装箱计划处理模型自有payload，保持全局逻辑样本数不变。"""
+     pg = pg_collection
+-    if pg.tp.size() != 1 or pg.pp.size() != 1:
+-        raise ValueError("prepared payload的global packing当前要求TP1/PP1。")
++    if pg.pp.size() != 1 or (
++        pg.tp.size() != 1
++        and not (
++            pg.tp.size() == 2
++            and pg.cp.size() == 1
++            and pg.dp.size() == pg.dp_cp.size()
++            and getattr(model_config, "supports_tp2_packed_inputs", False)
++            and not model_config.sequence_parallel
++            and model_config.dynamic_context_parallel
++        )
++    ):
++        raise ValueError("Prepared inputs require a supported replicated-token TP topology and PP1.")
+     if pg.gtp_remat is not None and pg.gtp_remat.size() > 1:
+         raise ValueError("prepared payload尚不支持GTP rematerialization。")
+     samples = []
+@@ -148,15 +229,20 @@ def wrap_prepared_data_iterator(
+         error = f"{type(exc).__name__}: {exc}"
+     errors = [None] * pg.dp_cp.size()
+     dist.all_gather_object(errors, error, group=pg.dp_cp)
++    if pg.tp.size() > 1:
++        shard_errors = [None] * pg.tp.size()
++        dist.all_gather_object(shard_errors, errors, group=pg.tp)
++        errors = [item for shard in shard_errors for item in shard]
+     if any(item is not None for item in errors):
+         raise RuntimeError(f"global packing的数据准备失败：{errors}")
+     gathered = [None] * pg.dp.size()
+     dist.all_gather_object(gathered, local, group=pg.dp)
+-    digest = hashlib.sha256(json.dumps(gathered, sort_keys=True).encode()).hexdigest()
+-    digests = [None] * pg.dp_cp.size()
+-    dist.all_gather_object(digests, digest, group=pg.dp_cp)
+-    if len(set(digests)) != 1:
+-        raise ValueError("原静态CP副本的数据内容或payload形状不一致，拒绝路由。")
++    digest = hashlib.sha256(
++        json.dumps(
++            (gathered, bool(prepared_sample_cache_dir), logical_micro_batch_size, require_packed_vision), sort_keys=True
++        ).encode()
++    ).hexdigest()
++    _check_packing_agreement(digest, pg, "sample descriptors")
+     offsets = [0]
+     for items in gathered:
+         offsets.append(offsets[-1] + len(items))
+@@ -171,39 +257,48 @@ def wrap_prepared_data_iterator(
+     lengths = [
+         (gid, math.ceil(descriptor["length"] / alignment) * alignment) for gid, descriptor in enumerate(descriptors)
+     ]
+-    plan = build_sequence_packing_plan(lengths, model_config, pg_collection=pg)
++    # A tail with different numbers of candidates per replica has no rectangular sampler layout.
++    plan_kwargs = {}
++    if logical_micro_batch_size is not None and all(len(items) == len(gathered[0]) for items in gathered):
++        plan_kwargs["logical_micro_batch_size"] = logical_micro_batch_size
++    plan = build_sequence_packing_plan(lengths, model_config, pg_collection=pg, **plan_kwargs)
++    if pg.tp.size() > 1 or require_packed_vision:
++        _check_packing_agreement(hashlib.sha256(repr(plan.assignments).encode()).hexdigest(), pg, "assignments")
++    if require_packed_vision:
++        _validate_packed_vision(plan, descriptors)
+     device = torch.device("cuda", torch.cuda.current_device())
+-    received = route_samples(samples, descriptors, offsets, plan.assignments, pg_collection=pg, device=device)
++    if prepared_sample_cache_dir is None:
++        received = route_samples(samples, descriptors, offsets, plan.assignments, pg_collection=pg, device=device)
++    else:
++        from megatron.bridge.models.qwen_vl.data.prepared_cache import load_cached_sample
++
++        folder = Path(prepared_sample_cache_dir)
++        local_start = offsets[pg.dp.rank()]
++        local_end = local_start + len(samples)
++        needed = {gid for stage in plan.assignments for gid in stage[pg.dp_cp.rank()]}
++        received = {
++            gid: samples[gid - local_start]
++            if local_start <= gid < local_end
++            else load_cached_sample(folder, descriptors[gid])
++            for gid in needed
++        }
+     batches = []
+     cp_sizes = []
+     for round_index, stage in enumerate(plan.assignments):
+         cp_group = plan.cp_group(round_index, pg)
+         cp_sizes.append(cp_group.size())
+         sample_ids = stage[pg.dp_cp.rank()]
+-        batch = adapter.pack([received[gid] for gid in sample_ids], pad_to_multiple_of=alignment, device=device)
+-        physical_cu = batch.get("cu_seqlens_q_padded", batch["cu_seqlens_q"])
+-        logical_cu = physical_cu if fold_alignment_padding else batch["cu_seqlens_q"]
+-        maximum = int((logical_cu[1:] - logical_cu[:-1]).max())
+-        params = PackedSeqParams(
+-            qkv_format="thd",
+-            cu_seqlens_q=logical_cu,
+-            cu_seqlens_kv=logical_cu,
+-            cu_seqlens_q_padded=physical_cu,
+-            cu_seqlens_kv_padded=physical_cu,
+-            max_seqlen_q=maximum,
+-            max_seqlen_kv=maximum,
+-            local_cp_size=cp_group.size() if dynamic else None,
++        batch = _pack_prepared_round(
++            adapter,
++            [received[gid] for gid in sample_ids],
++            model_config,
++            pg,
+             cp_group=cp_group,
++            preserved=plan.preserves_microbatches,
++            alignment=alignment,
++            fold_alignment_padding=fold_alignment_padding,
++            device=device,
+         )
+-        if int(physical_cu[-1]) > model_config.max_seqlen_per_dp_cp_rank * cp_group.size():
+-            raise ValueError("pack长度超过运行时CP组容量。")
+-        batch["packed_seq_params"] = finalize_packed_seq_params(params, pg)
+-        if getattr(adapter, "batch_format", None) == "gpt":
+-            batch["cu_seqlens"] = logical_cu
+-            batch["cu_seqlens_padded"] = physical_cu
+-            batch["max_seqlen"] = torch.tensor(maximum, dtype=torch.int32, device=device)
+-            if dynamic:
+-                batch["local_cp_size"] = cp_group.size()
+         batch["_global_sample_ids"] = sample_ids
+         batches.append(batch)
+     if dist.get_rank() == 0:
+diff --git a/src/megatron/bridge/training/train.py b/src/megatron/bridge/training/train.py
+index 81f0e233c..c28d022ac 100644
+--- a/src/megatron/bridge/training/train.py
++++ b/src/megatron/bridge/training/train.py
+@@ -956,7 +956,15 @@ def train_step(
+                     get_num_microbatches(),
+                     pg_collection,
+                     prepared_samples=getattr(global_state.cfg.dataset, "uses_prepared_global_batch_packing", False),
++                    require_packed_vision=(
++                        getattr(global_state.cfg.ddp, "use_megatron_fsdp", False)
++                        and global_state.cfg.ddp.data_parallel_sharding_strategy == "optim_grads_params"
++                    ),
+                     fold_alignment_padding=getattr(global_state.cfg.dataset, "fold_alignment_padding", False),
++                    prepared_sample_cache_dir=getattr(global_state.cfg.dataset, "prepared_sample_cache_dir", None),
++                    logical_micro_batch_size=getattr(
++                        global_state.cfg.dataset, "packing_logical_micro_batch_size", None
++                    ),
+                 )
+                 has_wrapped_data_iterator = True
+                 rerun_data_iterator = packed_data_iterator
+diff --git a/tests/unit_tests/training/test_payload_packing.py b/tests/unit_tests/training/test_payload_packing.py
+index 1e1250ecc..1c0400f51 100644
+--- a/tests/unit_tests/training/test_payload_packing.py
++++ b/tests/unit_tests/training/test_payload_packing.py
+@@ -131,7 +131,8 @@ def test_model_forward_capabilities_are_explicit():
+     assert Qwen25VLModelProvider.global_batch_packing_forward_kind != "vlm"
+ 
+ 
+-def test_builder_rejects_model_adapter_contract_mismatch():
++@pytest.mark.parametrize("cache_enabled", [False, True])
++def test_builder_rejects_model_adapter_contract_mismatch(tmp_path, cache_enabled):
+     from megatron.bridge.data.builders.direct_hf_sft import DirectHFSFTDatasetConfig, build_direct_hf_sft_split
+     from megatron.bridge.data.sources.hf import HFDatasetSourceConfig
+ 
+@@ -155,5 +156,80 @@ def test_builder_rejects_model_adapter_contract_mismatch():
+             ]
+         }
+     ]
++    if cache_enabled:
++        config.prepared_sample_cache_dir = str(tmp_path)
+     with pytest.raises(ValueError, match="forward合同不匹配"):
+         build_direct_hf_sft_split(config, config.source, 1, processor, examples=examples)
++
++
++@pytest.mark.parametrize("width,empty,preserve", [(1, False, True), (2, False, False), (2, True, False)])
++def test_qwen_expert_round_retains_real_router_boundaries(monkeypatch, width, empty, preserve):
++    from megatron.bridge.models.qwen_vl.modelling_qwen3_vl.model import _get_packed_seq_padding_mask
++    from megatron.bridge.training import payload_packing
++
++    group = SimpleNamespace(size=lambda: width)
++    cfg = SimpleNamespace(
++        supports_packed_expert_dispatch=True,
++        expert_model_parallel_size=16,
++        dynamic_context_parallel=True,
++        max_seqlen_per_dp_cp_rank=32,
++        seq_length=64,
++    )
++    monkeypatch.setattr(payload_packing, "finalize_packed_seq_params", lambda params, pg: params)
++    rows = []
++    if not empty:
++        for length in (3, 5):
++            ids = torch.arange(length)
++            rows.append(
++                PreparedPackingSample(
++                    {
++                        "input_ids": ids,
++                        "labels": ids,
++                        "position_ids": ids,
++                        "attention_mask": torch.ones_like(ids),
++                        "loss_mask": torch.ones(length),
++                    },
++                    length,
++                    "qwen_vl",
++                )
++            )
++    batch = payload_packing._pack_prepared_round(
++        QwenVLGlobalPackingAdapter(),
++        rows,
++        cfg,
++        None,
++        cp_group=group,
++        preserved=preserve,
++        alignment=8,
++        fold_alignment_padding=True,
++        device=torch.device("cpu"),
++    )
++    params = batch["packed_seq_params"]
++    offsets = params.cu_seqlens_q_padded.tolist()
++    assert offsets[-1] == (8 if preserve else width * 32)
++    mask = _get_packed_seq_padding_mask(params, total_tokens=offsets[-1], device=torch.device("cpu"))
++    if preserve:
++        assert mask is None
++    else:
++        valid = torch.zeros(offsets[-1], dtype=torch.bool)
++        for start, sample in zip(offsets, rows):
++            valid[start : start + sample.sequence_length] = True
++        torch.testing.assert_close(~mask[0], valid)
++
++
++def test_zero3_vision_coverage_checks_all_packs_before_routing():
++    from megatron.core.datasets.data_schedule import SequencePackingPlan
++
++    from megatron.bridge.training.payload_packing import _validate_packed_vision
++
++    def descriptor(**fields):
++        return {"adapter": "qwen_vl", "fields": {k: (shape, "torch.float32") for k, shape in fields.items()}}
++
++    text = descriptor()
++    image = descriptor(pixel_values=(4, 8), image_grid_thw=(1, 3))
++    video = descriptor(pixel_values_videos=(8, 8), video_grid_thw=(1, 3))
++    plan = SequencePackingPlan((((0, 1), (0, 1), (2,)),), True)
++    _validate_packed_vision(plan, [text, image, video])
++    for invalid in (text, descriptor(image_grid_thw=(1, 3)), descriptor(pixel_values=(0, 8), image_grid_thw=(1, 3))):
++        with pytest.raises(ValueError, match="ZeRO-3 vision.*rank 2"):
++            _validate_packed_vision(plan, [text, image, invalid])
