@@ -27,7 +27,7 @@ Find the training log in `$OUTPUT_DIR/<tag>/train_node0.log` and the exact comma
 |---|---:|---|---|---|
 | Dense 2B / 4B / 9B | 1 | TP1 | [2B](tune_2b.sh) · [4B](tune_4b.sh) · [9B](tune_9b.sh) | [2B](../../../docs/qwen3.5/benchmarks.md#2b) · [4B](../../../docs/qwen3.5/benchmarks.md#4b) · [9B](../../../docs/qwen3.5/benchmarks.md#9b) |
 | Dense 27B | 2 | TP1 · FSDP | [27B](tune_27b.sh) | [27B](../../../docs/qwen3.5/benchmarks.md#27b) |
-| MoE 35B-A3B | 2 | EP8 for 8K text with overlap and 16K/32K text, otherwise EP16 | [35B-A3B](tune_35b_a3b.sh) | [35B](../../../docs/qwen3.5/benchmarks.md#35b-a3b) |
+| MoE 35B-A3B | 2 | EP16 | [35B-A3B](tune_35b_a3b.sh) | [35B](../../../docs/qwen3.5/benchmarks.md#35b-a3b) |
 | MoE 122B-A10B | 8 | EP16 · FSDP | [122B-A10B](tune_122b_a10b.sh) | [8K text and two images](../../../docs/qwen3.5/122b.md#results) |
 
 For multiple nodes, use the same `MASTER_ADDR` and `MASTER_PORT` on every host. Set `RANK` to the node index, starting at 0.

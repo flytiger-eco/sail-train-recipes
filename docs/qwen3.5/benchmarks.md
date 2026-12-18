@@ -36,7 +36,6 @@ export OUTPUT_DIR="./runs/node-$RANK"  # keep per-node metadata separate on shar
 
 To inspect a command without starting training, prefix it with `TUNE_DRY_RUN=1`.
 Each script writes the command, environment and per-node logs under `OUTPUT_DIR`.
-For the original 8K text layout, set `MBS=1 GA=8` on 2B or 4B, or `EP=16` on 35B-A3B.
 
 ### 2B
 
@@ -46,7 +45,7 @@ For the original 8K text layout, set `MBS=1 GA=8` on 2B or 4B, or `EP=16` on 35B
 export HF_MODEL=/models/Qwen3.5-2B
 SEQ_LEN=4096 NUM_IMAGES=0 bash tune_2b.sh
 SEQ_LEN=4096 NUM_IMAGES=2 bash tune_2b.sh
-SEQ_LEN=8192 NUM_IMAGES=0 bash tune_2b.sh
+SEQ_LEN=8192 NUM_IMAGES=0 MBS=4 GA=2 EXTRA_ARGS="--gdn-gated-output-norm-fusion" bash tune_2b.sh
 SEQ_LEN=8192 NUM_IMAGES=4 bash tune_2b.sh
 ```
 
@@ -58,7 +57,7 @@ SEQ_LEN=8192 NUM_IMAGES=4 bash tune_2b.sh
 export HF_MODEL=/models/Qwen3.5-4B
 SEQ_LEN=4096 NUM_IMAGES=0 bash tune_4b.sh
 SEQ_LEN=4096 NUM_IMAGES=2 bash tune_4b.sh
-SEQ_LEN=8192 NUM_IMAGES=0 bash tune_4b.sh
+SEQ_LEN=8192 NUM_IMAGES=0 MBS=2 GA=4 bash tune_4b.sh
 SEQ_LEN=8192 NUM_IMAGES=4 bash tune_4b.sh
 ```
 
@@ -94,7 +93,7 @@ SEQ_LEN=8192 NUM_IMAGES=4 bash tune_27b.sh
 export HF_MODEL=/models/Qwen3.5-35B-A3B
 SEQ_LEN=4096 NUM_IMAGES=0 ENABLE_EP_OVERLAP=1 bash tune_35b_a3b.sh
 SEQ_LEN=4096 NUM_IMAGES=2 bash tune_35b_a3b.sh
-SEQ_LEN=8192 NUM_IMAGES=0 ENABLE_EP_OVERLAP=1 bash tune_35b_a3b.sh
+SEQ_LEN=8192 NUM_IMAGES=0 EP=8 ENABLE_EP_OVERLAP=1 ENABLE_GDN_GATED_OUTPUT_NORM_FUSION=1 bash tune_35b_a3b.sh
 SEQ_LEN=8192 NUM_IMAGES=4 bash tune_35b_a3b.sh
 ```
 

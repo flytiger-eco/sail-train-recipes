@@ -48,48 +48,7 @@ sail_fixed_length_defaults() {
     fi
 }
 
-# Only tune the published mock text layouts, before parallel_validate computes GBS.
-sail_text_defaults() {
-    [[ "$DATASET_PROVIDER" == mock && -z "${BEST_LANG:-}" && "$LINEAR_CP_MODE" == chunkwise ]] || return 0
-    (( NUM_IMAGES == 0 && USE_PACKED_SEQUENCE == 0 && MTP_NUM_LAYERS == 0 &&
-       NPROC == 8 && PP == 1 && ETP == 1 )) || return 0
-    (( MBS == 1 && GA == 8 )) || return 0
-    case "$MODEL_VARIANT/$NNODES/$TP/$USE_FSDP" in
-        2b/1/1/0|4b/1/1/0|9b/1/1/0|27b/2/2/1) ;;
-        35b_a3b/2/1/0)
-            [[ -z "${EP_WAS_SET:-}" && "$DISPATCHER" == flex &&
-               "$MOE_DISPATCHER_BACKEND" == deepep ]] || return 0 ;;
-        *) return 0 ;;
-    esac
-    case "$SEQ_LEN/$CP" in
-        8192/1)
-            [[ -z "${BATCH_WAS_SET:-}" ]] || return 0
-            case "$MODEL_VARIANT" in
-                2b) MBS=4; GA=2 ;;
-                4b) MBS=2; GA=4; return 0 ;;
-                35b_a3b)
-                    [[ "$ENABLE_EP_OVERLAP" == 1 ]] || return 0
-                    EP=8 ;;
-                *) return 0 ;;
-            esac
-            ENABLE_GDN_GATED_OUTPUT_NORM_FUSION="${ENABLE_GDN_GATED_OUTPUT_NORM_FUSION:-1}" ;;
-        16384/2|32768/4)
-            [[ -z "$CUDA_GRAPH_MODULES" ]] || return 0
-            case "$MODEL_VARIANT/$CP" in
-                27b/2) return 0 ;;
-                27b/4) CP_COMM_TYPE="${CP_COMM_TYPE:-all_gather}"; return 0 ;;
-                4b/2|9b/4) CP_COMM_TYPE="${CP_COMM_TYPE:-a2a}" ;;
-                35b_a3b/*) EP=8 ;;
-            esac
-            if [[ "${EXTRA_ARGS:-}" != *--cross-entropy-* ]]; then
-                SAIL_CP_FLA=1
-            fi ;;
-    esac
-}
-
 sail_optimization_defaults() {
-    SAIL_CP_FLA=0
-    sail_text_defaults
     sail_fixed_length_defaults
     if (( NUM_EXPERTS == 0 )); then
         export MEGATRON_SWIGLU_USE_CUDAC="${MEGATRON_SWIGLU_USE_CUDAC:-1}"
@@ -157,12 +116,8 @@ sail_optimization_args() {
     local CROSS_ENTROPY_FUSION_IMPL="$ce_impl"
     [[ "$ce_impl" == fla ]] && CROSS_ENTROPY_FUSION_IMPL=none
     upstream_optimization_args || return $?
-    if (( CP == 1 || SAIL_CP_FLA )) && [[ "$ce_impl" == fla ]]; then
+    if (( CP == 1 )) && [[ "$ce_impl" == fla ]]; then
         OPTIMIZATION_ARGS+=( --cross-entropy-loss-fusion --cross-entropy-fusion-impl fla )
-    fi
-    if [[ "$MODEL_VARIANT" == 2b && "${ENABLE_GDN_GATED_OUTPUT_NORM_FUSION:-0}" == 1 &&
-          "${EXTRA_ARGS:-}" != *--gdn-gated-output-norm-fusion* ]]; then
-        OPTIMIZATION_ARGS+=( --gdn-gated-output-norm-fusion )
     fi
     OPTIMIZATION_ARGS+=( --qwen35-implementation "$QWEN35_IMPLEMENTATION" )
     if [[ "$MODEL_VARIANT" == 27b ]]; then
