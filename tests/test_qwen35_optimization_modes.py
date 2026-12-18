@@ -44,39 +44,35 @@ class OptimizationModeTests(unittest.TestCase):
         return shlex.split(next(line.split(':', 1)[1] for line in result.stdout.splitlines()
                                 if line.startswith('TUNE_DRY_RUN_CMD:')))
 
-    def test_tuned_text_presets(self):
-        with (ROOT / 'docs/qwen3.5/tuned-text.csv').open() as stream:
-            rows = list(csv.DictReader(stream))
-        expected = {(model, seq) for model in MODELS[:-1] for seq in ('8192', '16384', '32768')}
-        self.assertEqual(len(rows), len(expected))
-        for row in rows:
-            model = row['model'].lower().replace('-', '_')
-            seq = row['sequence']
-            with self.subTest(model=model, seq=seq):
-                expected.remove((model, seq))
-                cmd = self.command(self.launch('text', MODEL_VARIANT=model, SEQ_LEN=seq))
-                self.assertIn(f"--nnodes={int(row['cards']) // 8}", cmd)
-                for key, flag in [('sequence', 'seq-length'), ('tp', 'tensor-model-parallel-size'),
-                                  ('cp', 'context-parallel-size'), ('ep', 'expert-model-parallel-size'),
-                                  ('mbs', 'micro-batch-size'), ('gbs', 'global-batch-size')]:
-                    self.assertEqual(cmd[cmd.index('--' + flag) + 1], row[key])
-                self.assertEqual(int(row['gbs']) * int(row['tp']) * int(row['cp']),
-                                 int(row['cards']) * int(row['mbs']) * int(row['ga']))
-                gate = seq == '8192' and model != '4b'
-                self.assertEqual(cmd.count('--gdn-gated-output-norm-fusion'), int(gate))
-                self.assertEqual('--overlap-moe-expert-parallel-comm' in cmd,
-                                 model == '35b_a3b' and seq == '8192')
-                if seq != '8192':
-                    comm = {('4b', '16384'): 'a2a', ('9b', '32768'): 'a2a',
-                            ('27b', '32768'): 'all_gather'}.get((model, seq), 'p2p')
-                    self.assertEqual(cmd[cmd.index('--cp-comm-type') + 1], comm)
-                    self.assertEqual('--cross-entropy-loss-fusion' in cmd, comm != 'all_gather')
-                    if comm != 'all_gather':
-                        self.assertEqual(cmd[cmd.index('--cross-entropy-fusion-impl') + 1], 'fla')
+    def test_long_context_presets(self):
+        with (ROOT / 'docs/qwen3.5/long-context.csv').open() as stream:
+            for row in csv.DictReader(stream):
+                model = row['model'].lower().replace('-', '_')
+                cp = row['cp']
+                with self.subTest(model=model, cp=cp):
+                    cmd = self.command(self.launch(model, NUM_IMAGES='0', ENABLE_CUDA_GRAPH='0',
+                                                   SEQ_LEN=row['sequence'], CP=cp))
+                    for flag, key in [('--expert-model-parallel-size', 'ep'), ('--global-batch-size', 'gbs')]:
+                        self.assertEqual(cmd[cmd.index(flag) + 1], row[key])
+                    comm = {('4b', '2'): 'a2a', ('9b', '4'): 'a2a', ('27b', '4'): 'all_gather'}
+                    self.assertEqual(cmd[cmd.index('--cp-comm-type') + 1], comm.get((model, cp), 'p2p'))
+                    self.assertEqual('--cross-entropy-loss-fusion' in cmd, cp != '8' and model != '27b')
 
-    def test_tuned_text_rejects_unknown_shapes(self):
-        for model, seq in [('122b_a10b', '8192'), ('2b', '65536')]:
-            self.assertEqual(self.launch('text', MODEL_VARIANT=model, SEQ_LEN=seq).returncode, 2)
+    def test_text_overrides(self):
+        text = dict(SEQ_LEN='8192', NUM_IMAGES='0')
+        for setting in (dict(GA='8'), dict(MBS='1'), dict(GBS='64'), dict(NNODES='2')):
+            cmd = self.command(self.launch('2b', **text, **setting))
+            self.assertEqual(cmd[cmd.index('--micro-batch-size') + 1], '1')
+        cmd = self.command(self.launch('35b_a3b', EP='16', ENABLE_EP_OVERLAP='1', **text))
+        self.assertEqual(cmd[cmd.index('--expert-model-parallel-size') + 1], '16')
+        cmd = self.command(self.launch('4b', NUM_IMAGES='0', SEQ_LEN='16384', CP='2',
+                                       ENABLE_CUDA_GRAPH='0', CP_COMM_TYPE='p2p', CROSS_ENTROPY_FUSION_IMPL='none'))
+        self.assertEqual(cmd[cmd.index('--cp-comm-type') + 1], 'p2p')
+        self.assertNotIn('--cross-entropy-loss-fusion', cmd)
+        self.upstream()
+        cmd = self.command(self.launch('2b', **text))
+        self.assertEqual(cmd[cmd.index('--micro-batch-size') + 1], '1')
+        self.assertNotIn('--gdn-gated-output-norm-fusion', cmd)
 
     def benchmark_commands(self, docs):
         for line in (docs / 'benchmarks.md').read_text().splitlines():
@@ -132,6 +128,8 @@ class OptimizationModeTests(unittest.TestCase):
                 if row['recompute_layers'] != '0':
                     self.assertEqual(cmd[cmd.index('--recompute-method') + 1], 'block')
                 self.assertEqual('--overlap-moe-expert-parallel-comm' in cmd, row['ep_overlap'] == '1')
+                if model in ('2b', '35b_a3b'):
+                    self.assertEqual('--gdn-gated-output-norm-fusion' in cmd, key[1:] == ('8192', '0'))
                 if model == '122b_a10b':
                     self.assertIn('--enable-deepep-autotune', cmd)
                     self.assertNotIn('--overlap-grad-reduce', cmd)

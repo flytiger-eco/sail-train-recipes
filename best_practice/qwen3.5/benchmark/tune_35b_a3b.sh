@@ -26,6 +26,7 @@ HF_MODEL_DEFAULT="Qwen/Qwen3.5-35B-A3B"
 
 MODEL_VARIANT="${MODEL_VARIANT:-35b_a3b}"
 TP="${TP:-1}"
+EP_WAS_SET=${EP:+x}
 EP="${EP:-16}"
 PP="${PP:-1}"
 CP="${CP:-1}"

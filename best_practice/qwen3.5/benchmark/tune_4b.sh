@@ -21,6 +21,7 @@ TP="${TP:-1}"
 EP="${EP:-1}"
 PP="${PP:-1}"
 CP="${CP:-1}"
+BATCH_WAS_SET=${MBS:-${GA:-${GBS:-}}}
 MBS="${MBS:-1}"
 GA="${GA:-8}"
 NUM_IMAGES="${NUM_IMAGES:-2}"
