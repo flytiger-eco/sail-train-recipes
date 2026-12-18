@@ -2,6 +2,8 @@
 
 # Qwen3.5 benchmarks
 
+See [tuned text results](tuned-text.md) for alternative microbatches and EP8 at 8K–32K.
+
 ## Performance results
 
 Median TFLOP/s per card over steps 12–20 of a 20-step run. All rows use TP1, PP1, CP1 and MBS1.

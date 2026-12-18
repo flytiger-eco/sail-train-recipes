@@ -2,6 +2,8 @@
 
 # Long-context benchmarks
 
+See [tuned text results](tuned-text.md) for 16K and 32K experiments with fused cross entropy, CP communication and EP8.
+
 Median TFLOP/s per card over steps 12–20 of a 20-step run. All rows use BF16 synthetic text on M890P (144 GiB), with profiling and checkpoint writes disabled.
 
 | Model | Cards | TP | 16K · CP2 | 32K · CP4 | 64K · CP8 |

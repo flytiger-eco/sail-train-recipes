@@ -44,6 +44,40 @@ class OptimizationModeTests(unittest.TestCase):
         return shlex.split(next(line.split(':', 1)[1] for line in result.stdout.splitlines()
                                 if line.startswith('TUNE_DRY_RUN_CMD:')))
 
+    def test_tuned_text_presets(self):
+        with (ROOT / 'docs/qwen3.5/tuned-text.csv').open() as stream:
+            rows = list(csv.DictReader(stream))
+        expected = {(model, seq) for model in MODELS[:-1] for seq in ('8192', '16384', '32768')}
+        self.assertEqual(len(rows), len(expected))
+        for row in rows:
+            model = row['model'].lower().replace('-', '_')
+            seq = row['sequence']
+            with self.subTest(model=model, seq=seq):
+                expected.remove((model, seq))
+                cmd = self.command(self.launch('text', MODEL_VARIANT=model, SEQ_LEN=seq))
+                self.assertIn(f"--nnodes={int(row['cards']) // 8}", cmd)
+                for key, flag in [('sequence', 'seq-length'), ('tp', 'tensor-model-parallel-size'),
+                                  ('cp', 'context-parallel-size'), ('ep', 'expert-model-parallel-size'),
+                                  ('mbs', 'micro-batch-size'), ('gbs', 'global-batch-size')]:
+                    self.assertEqual(cmd[cmd.index('--' + flag) + 1], row[key])
+                self.assertEqual(int(row['gbs']) * int(row['tp']) * int(row['cp']),
+                                 int(row['cards']) * int(row['mbs']) * int(row['ga']))
+                gate = seq == '8192' and model != '4b'
+                self.assertEqual(cmd.count('--gdn-gated-output-norm-fusion'), int(gate))
+                self.assertEqual('--overlap-moe-expert-parallel-comm' in cmd,
+                                 model == '35b_a3b' and seq == '8192')
+                if seq != '8192':
+                    comm = {('4b', '16384'): 'a2a', ('9b', '32768'): 'a2a',
+                            ('27b', '32768'): 'all_gather'}.get((model, seq), 'p2p')
+                    self.assertEqual(cmd[cmd.index('--cp-comm-type') + 1], comm)
+                    self.assertEqual('--cross-entropy-loss-fusion' in cmd, comm != 'all_gather')
+                    if comm != 'all_gather':
+                        self.assertEqual(cmd[cmd.index('--cross-entropy-fusion-impl') + 1], 'fla')
+
+    def test_tuned_text_rejects_unknown_shapes(self):
+        for model, seq in [('122b_a10b', '8192'), ('2b', '65536')]:
+            self.assertEqual(self.launch('text', MODEL_VARIANT=model, SEQ_LEN=seq).returncode, 2)
+
     def benchmark_commands(self, docs):
         for line in (docs / 'benchmarks.md').read_text().splitlines():
             if line.startswith('SEQ_LEN='):
