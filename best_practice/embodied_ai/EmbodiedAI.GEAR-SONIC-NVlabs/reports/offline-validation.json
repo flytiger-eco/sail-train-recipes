@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "recipe": "EmbodiedAI.GEAR-SONIC-NVlabs",
+  "scope": "Integrated candidate offline delivery checks",
+  "tests_run": 31,
+  "failures": 0,
+  "errors": 0,
+  "skipped": 0,
+  "offline_checks_passed": true,
+  "full_patch_set_verified": true,
+  "fresh_docker_build_verified": false,
+  "integrated_setup_verified": false,
+  "training_verified": false,
+  "normal_shutdown_verified": false
+}

@@ -1,0 +1,85 @@
+workload,case,samples_per_run,unit,baseline,M890
+A,Standard,12,steps/s,165194.3,27782.28
+A,Compact,12,steps/s,165194.3,30486.38
+A,Sparse LDL,12,steps/s,165194.3,38390.9
+A,Mesh schedule,12,steps/s,165194.3,44591.11
+C quality,Front,1,s,5.390461,18.56569
+C quality,Left,1,s,5.449765,18.88625
+C quality,Right,1,s,5.566961,19.73977
+C quality,High,1,s,6.308414,23.58565
+C quality,Glass,1,s,5.803299,20.49735
+C render,Variant 0,100,FPS,18.14548,15.66365
+C render,Variant 1,100,FPS,22.88069,19.83892
+C render,Variant 3,100,FPS,24.56364,21.6068
+C render,Variant 5,100,FPS,23.29586,20.40973
+C render,Variant 6,100,FPS,24.07393,20.95012
+C render,RTPT vs V1,100,FPS,66.473,19.83892
+D replay,Step 5,100,ms,0.08927092,1.127917
+D replay,Step 20,100,ms,0.09233236,1.215865
+D replay,Step 50,100,ms,0.1078391,1.170727
+D replay,Step 100,100,ms,0.1072447,1.157607
+D direct,Step 5,100,ms,0.1085715,1.129055
+D graph,Step 5,100,ms,0.05068417,1.072395
+D direct,Step 20,100,ms,0.1113095,1.218591
+D graph,Step 20,100,ms,0.0538822,1.161639
+D direct,Step 50,100,ms,0.1099994,1.173285
+D graph,Step 50,100,ms,0.05275408,1.116507
+D direct,Step 100,100,ms,0.1110836,1.160221
+D graph,Step 100,100,ms,0.05232449,1.102628
+D sensor,Direct,400,ms,0.110241,1.170288
+D sensor,Graph,400,ms,0.05241123,1.113292
+D live,Full step,90,ms,13.91894,6.642298
+E,Seed 1337,2000,steps/s,35496.54,24025.83
+E,Seed 2026,2000,steps/s,35110.93,24226.93
+E phases,Collection,2000,s,1.777047,2.370149
+E phases,Learning,2000,s,1.013661,1.706353
+F training,Throughput,15,steps/s,9354.978,5544.022
+F training,Duration,1,s,178.7667,130
+F training,Collection,15,s,0.4632241,0.5154411
+F training,World model,15,s,0.141662,0.2279707
+F training,Policy,15,s,0.4935542,1.103493
+F cache,Empty,1,s,308.932,531.88
+F cache,Reused,1,s,145.403,120.001
+B forward,Eager,300,ms,0.4382712,0.3705238
+B p95,Eager,300,ms,0.4412866,0.3727164
+B eager,Trial 1,100,ms,0.437955,0.3703214
+B eager,Trial 2,100,ms,0.4384847,0.3706501
+B eager,Trial 3,100,ms,0.4383738,0.3705998
+B forward,Graph,300,ms,0.4021541,0.363836
+B p95,Graph,300,ms,0.4050482,0.365715
+B graph,Trial 1,100,ms,0.4016415,0.3636234
+B graph,Trial 2,100,ms,0.4026456,0.3639856
+B graph,Trial 3,100,ms,0.4021751,0.3638991
+D blocks 1,32,400,ms,0.05293389,2.056641
+D blocks 1,64,400,ms,0.05227532,1.113616
+D blocks 1,128,400,ms,0.05205495,0.6380119
+D blocks 1,256,400,ms,0.05677301,0.3956878
+D blocks 2,64,400,ms,0.05291918,1.113492
+D blocks 2,256,400,ms,0.05783551,0.3954664
+D blocks 2,384,400,ms,0.06763968,0.3580831
+D blocks 2,512,400,ms,0.06512904,0.3996318
+GEMM A-B,A • FP32,280,ms,0.168153,0.0952465
+GEMM A-B,A • TF32,280,ms,0.10327,0.0702958
+GEMM A-B,B • FP32,280,ms,0.0890616,0.059513
+GEMM A-B,B • TF32,280,ms,0.0517032,0.0369343
+GEMM A-B,B • BF16,280,ms,0.0290936,0.0247795
+GEMM E-F,E • Forward,280,ms,0.952728,0.671913
+GEMM E-F,E • Input grad,280,ms,0.940591,0.679778
+GEMM E-F,E • Wt grad,280,ms,0.928105,0.672323
+GEMM E-F,"E • K 1,645",280,ms,1.63441,0.59457
+GEMM E-F,F • World,280,ms,0.086416,0.0697998
+GEMM E-F,F • Policy,280,ms,0.172909,0.13637
+GEMM E-F,F • TF32,280,ms,0.182834,0.134585
+F policy graph,Backward,9,ms,250.748,560.163
+F policy graph,Reward,9,ms,83.2992,195.318
+F policy graph,Ref + sensor,9,ms,81.5601,187.034
+F policy graph,Actor,9,ms,23.2308,48.9924
+F policy graph,Critic,9,ms,25.7666,49.2094
+F policy graph,Dynamics,9,ms,23.3321,42.4309
+F policy graph,Other,9,ms,5.57437,11.4121
+F replay cycle,Cycle / direct,9,s,3.94822,7.32233
+F replay cycle,Cycle / cache,9,s,2.13844,5.39767
+F replay cycle,Collect / direct,9,s,3.31511,6.00189
+F replay cycle,Collect / cache,9,s,1.58444,4.25689
+F replay cycle,Policy / direct,9,s,0.493,1.09711
+F replay cycle,Policy / cache,9,s,0.413889,0.917556
