@@ -1,0 +1,48 @@
+#!/bin/bash
+# nvidia-smi shim (PPU): the PPU nvidia-smi rejects multi-value --id lists and
+# ranges with "No devices were found" (exit 6); only single ids work. cosmos
+# launch_all.get_available_gpus passes CUDA_VISIBLE_DEVICES verbatim as
+# `--id=4,5,6,7,0`, which kills disaggregated launches. This shim expands a
+# multi-value/range --id into per-id invocations of the real binary and
+# concatenates the output in the requested order. Everything else passes
+# through untouched.
+REAL=/usr/local/PPU_SDK/CUDA_SDK/bin/nvidia-smi
+
+args=("$@")
+for i in "${!args[@]}"; do
+  if [[ "${args[$i]}" == --id=* ]]; then
+    id_idx=$i
+    id_val="${args[$i]#--id=}"
+  fi
+done
+
+if [ -z "$id_val" ] || { [[ "$id_val" != *","* && "$id_val" != *"-"* ]]; }; then
+  exec "$REAL" "$@"
+fi
+
+# expand the id list (supports "a,b" and "a-b" segments)
+ids=()
+IFS=',' read -ra parts <<<"$id_val"
+for p in "${parts[@]}"; do
+  if [[ "$p" == *-* && "$p" =~ ^[0-9]+-[0-9]+$ ]]; then
+    a=${p%-*}; b=${p#*-}
+    for ((k = a; k <= b; k++)); do ids+=("$k"); done
+  else
+    ids+=("$p")
+  fi
+done
+
+out=""
+rc=0
+for id in "${ids[@]}"; do
+  newargs=()
+  for a in "${args[@]}"; do
+    if [[ "$a" == --id=* ]]; then newargs+=("--id=$id"); else newargs+=("$a"); fi
+  done
+  tmp=$("$REAL" "${newargs[@]}" 2>/dev/null)
+  r=$?
+  [ $r -ne 0 ] && rc=$r
+  [ -n "$tmp" ] && out+="$tmp"$'\n'
+done
+printf '%s' "$out"
+exit $rc

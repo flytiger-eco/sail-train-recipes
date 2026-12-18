@@ -1,0 +1,20 @@
+diff --git a/include/tiny-cuda-nn/cutlass_matmul.h b/include/tiny-cuda-nn/cutlass_matmul.h
+index 0cdde84..047516c 100644
+--- a/include/tiny-cuda-nn/cutlass_matmul.h
++++ b/include/tiny-cuda-nn/cutlass_matmul.h
+@@ -58,11 +58,8 @@ namespace tcnn {
+
+-using SmArch = std::conditional_t<MIN_GPU_ARCH >= 80,
+-	std::conditional_t<std::is_same<network_precision_t, float>::value, cutlass::arch::Sm75, cutlass::arch::Sm80>,
+-	std::conditional_t<MIN_GPU_ARCH >= 75,
+-		cutlass::arch::Sm75,
+-		cutlass::arch::Sm70
+-	>
+->;
++// Split nested aliases for HGGC host compilation.
++using SmArch80 = std::conditional_t<std::is_same<network_precision_t, float>::value, cutlass::arch::Sm75, cutlass::arch::Sm80>;
++using SmArchLegacy = std::conditional_t<(MIN_GPU_ARCH >= 75), cutlass::arch::Sm75, cutlass::arch::Sm70>;
++using SmArch = std::conditional_t<(MIN_GPU_ARCH >= 80), SmArch80, SmArchLegacy>;
+
+ using TypeAccumulator = std::conditional_t<std::is_same<network_precision_t, float>::value, float, cutlass::half_t>;
+ using TypeCompute = std::conditional_t<std::is_same<network_precision_t, float>::value, float, cutlass::half_t>;

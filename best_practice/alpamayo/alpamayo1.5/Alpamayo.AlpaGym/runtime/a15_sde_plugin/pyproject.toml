@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "alpagym-a15-sde"
+version = "0.1.0"
+description = "Alpamayo-1.5 SDE diffusion-expert closed-loop GRPO policy bundle for alpagym"
+requires-python = ">=3.12"
+dependencies = []
+
+[project.entry-points."alpagym.policy_bundles"]
+alpamayo1_5_sde = "alpagym_a15_sde.bundle:get_bundle"
+
+[tool.setuptools.packages.find]
+where = ["src"]

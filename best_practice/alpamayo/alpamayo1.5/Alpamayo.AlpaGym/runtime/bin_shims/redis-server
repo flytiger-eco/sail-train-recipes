@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Cosmos writes tls-port 0 even when redislite was built without TLS.
+set -euo pipefail
+args=()
+for arg in "$@"; do
+  if [[ "$arg" == *.conf && -f "$arg" ]]; then
+    config=$(mktemp /tmp/redis.XXXXXX.conf)
+    sed '/^[[:space:]]*tls-port[[:space:]]\+0[[:space:]]*$/d' "$arg" > "$config"
+    args+=("$config")
+  else
+    args+=("$arg")
+  fi
+done
+exec /opt/alpagym/rl/bin/redis-server "${args[@]}"

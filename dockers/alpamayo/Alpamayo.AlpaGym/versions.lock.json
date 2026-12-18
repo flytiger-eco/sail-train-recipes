@@ -1,0 +1,42 @@
+{
+  "schema": 2,
+  "source_mode": "upstream-only",
+  "base_image": "pkg.flytiger-eco.com/docker_release/llm:sdk2.2.0-pytorch2.10.0-ubuntu24.04-cuda13.0-py312-20261008",
+  "base_image_id": "sha256:abfb8008b7d0c6769bacfe4d77e9bd86acfd82d5ab27b30651ff6fa55bcdb4eb",
+  "repos": {
+    "nurec": {
+      "url": "https://github.com/NVIDIA/NuRec.git",
+      "commit": "ffce3667841691c7fe2ca763c5c10e2949c8ca0e"
+    }
+  },
+  "source_registry": {
+    "repository": "nvidia/nurec/nurec_dev_deps",
+    "manifest_sha256": "c5f9bf6f5a4c36e99bc8303084b2f8aaaec0f26f6edb5f95289367de3b3384d9",
+    "layers": {
+      "source_archives": {
+        "sha256": "c710bf4b0ba1730bc45b282143b124032dbe3c03b6ab14dbae91a075cb100538",
+        "bytes": 37447680
+      },
+      "third_party_sources": {
+        "sha256": "6b32bad1709f669f31ba3ad271701654a8a43117523afa7ae5791d9b46bd9008",
+        "bytes": 705454080
+      }
+    },
+    "archives": {
+      "gsplat": {
+        "layer": "source_archives",
+        "member": "opt/nvidia/nurec-build-deps/archives/gsplat/archive.tar.gz",
+        "sha256": "33c7030b63ac07486baba62c46b234027dfe330608e9f261eed49eed16581c9f",
+        "bytes": 5084114
+      }
+    }
+  },
+  "native_source_requirements": {
+    "gsplat": "b0cedf8dc9d17fa3386e866dd72bfd308a919327",
+    "tiny-cuda-nn": "9555f524ce4915b240392f5544cec39cf0e16cd2",
+    "slang": "v2026.4 with deps/slang/pr11040-emit-bfloat16.patch and deps/slang/prelude-bfloat16.patch from the locked NuRec source"
+  },
+  "build_blockers": [
+    "The official NuRec tiny-cuda-nn source revision is unavailable in the public repository. Use the separate M890 compatibility build in build_m890.py."
+  ]
+}

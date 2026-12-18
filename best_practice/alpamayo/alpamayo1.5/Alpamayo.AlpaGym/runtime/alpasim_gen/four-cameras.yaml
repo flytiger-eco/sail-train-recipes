@@ -1,0 +1,109 @@
+# Official-compatible 4cam runtime for closed-loop GRPO (t4d-4a-runtime).
+# Additive :50053 instance sharing the same five backends as :50051/:50052.
+# Key deltas vs generated-user-config-4cam.yaml (the t4b SDE-episode runtime):
+#   skip_driver_during_force_gt: false -> true  (official AlpamayoPolicy needs the
+#     force-GT warmup to accumulate num_context_frames before the first drive)
+#   n_sim_steps 100->25, force_gt_duration_us 3e6->1.7e6, control_timestep_us
+#     2e5->1e5  => warmup 17 + closed_loop 8 == expected_valid_steps 8
+#   prometheus worker_ports 6010->6011 (avoid clash with the :50052 instance)
+max_rollout_retries: 2
+scene_provider:
+  kind: usdz
+  usdz:
+    artifact_cache_size: 10
+    data_dir: /assets/scenes
+  trajdata:
+    cache_location: trajdata_cache
+    desired_dt: 0.1
+    load_vector_map: true
+    rebuild_cache: false
+    rebuild_maps: false
+    num_workers: 4
+    dataset:
+      extra_params:
+        num_timesteps_before: 30
+        num_timesteps_after: 80
+smooth_trajectories: true
+endpoints:
+  sensorsim_cache_size: '5'
+  renderer:
+    n_concurrent_rollouts: 4
+    skip: false
+  controller:
+    skip: false
+    n_concurrent_rollouts: 4
+  driver:
+    n_concurrent_rollouts: 4
+  physics:
+    n_concurrent_rollouts: 4
+    skip: false
+  trafficsim:
+    n_concurrent_rollouts: 4
+    skip: true
+renderer:
+  kind: sensorsim
+enable_autoresume: false
+nr_workers: 1
+simulation_config:
+  n_sim_steps: 25
+  n_rollouts: 1
+  force_gt_duration_us: 1700000
+  skip_driver_during_force_gt: true
+  force_gt_frame_cache:
+    enabled: false
+    cache_dir: /opt/alpagym/sources/runtime/alpasim_gen/force_gt_frame_cache
+  send_recording_ground_truth: true
+  render_bundling: NONE
+  control_timestep_us: 100000
+  pose_reporting_interval_us: 0
+  ego_mask_rig_config_id: hyperion_8_1
+  planner_delay_us: 0
+  min_traffic_duration_us: 3000000
+  assert_zero_decision_delay: true
+  physics_update_mode: EGO_ONLY
+  image_format: png
+  route_generator_type: RECORDED
+  route_start_offset_m: 0.0
+  # official 4cam preset logical ids at native 480x854; rig hyperion_8_1 resolves poses
+  cameras:
+    - height: 480
+      width: 854
+      logical_id: camera_front_wide_120fov
+      frame_interval_us: 100000
+      shutter_duration_us: 30000
+    - height: 480
+      width: 854
+      logical_id: camera_front_tele_30fov
+      frame_interval_us: 100000
+      shutter_duration_us: 30000
+    - height: 480
+      width: 854
+      logical_id: camera_cross_left_120fov
+      frame_interval_us: 100000
+      shutter_duration_us: 30000
+    - height: 480
+      width: 854
+      logical_id: camera_cross_right_120fov
+      frame_interval_us: 100000
+      shutter_duration_us: 30000
+prometheus:
+  worker_ports:
+    - 6011
+  url: http://localhost:6001
+scenes:
+  - scene_id: pai_00040136-e651-4abd-991d-0655ccda9430
+  - scene_id: pai_000525f6-3999-4812-9924-8adff40ca514
+  - scene_id: pai_0d358fc5-7b9b-45a5-9126-c9b1a61a83d4
+  - scene_id: pai_1bfad87c-4f52-4353-9f42-763a6ab8fbf5
+  - scene_id: pai_2bde3a6a-beca-4471-8d22-d660676981a1
+  - scene_id: pai_3b9d9d7a-5c8c-4404-ba4b-34264b476925
+  - scene_id: pai_4b5a7c8b-40d7-4fd4-bc6e-b22b5f7ace44
+  - scene_id: pai_5f064b02-2066-4dc4-a04b-b4386ff80c84
+  - scene_id: pai_7171354f-dced-498b-a50a-545c053c7b0e
+  - scene_id: pai_844c717f-dea4-4f72-86cf-92752eceebe5
+  - scene_id: pai_974e9bae-07f6-4f9c-aef8-66098cc50619
+  - scene_id: pai_a730d6db-25bc-45f5-b013-20cc8605323d
+  - scene_id: pai_b8850f3f-086c-4310-9eff-cc13ce6d940b
+  - scene_id: pai_ccd14274-9097-4651-b5b7-d89359531faf
+  - scene_id: pai_ddd6bec8-0df3-43c8-be1f-447de0d808ee
+  - scene_id: pai_f0674f19-6030-4e5c-9031-cd2528c35e06
