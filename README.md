@@ -17,6 +17,12 @@ Browse [benchmarks](benchmark/) by framework or [best practices](best_practice/)
 | Qwen3.5-35B-A3B | [GoLongRL](docs/qwen3.5/README.md) | 8 M890 | [slime](best_practice/rl/qwen3.5_golongrl_slime/README.md) · [verl](best_practice/rl/qwen3.5_golongrl_verl/README.md) |
 | [Wan 2.2](docs/wan2.2/README.md) | Text and image to video, 5B | 8 M890 | [Setup](benchmark/videox_fun/wan2.2/README.md#build-the-image) · [Results](benchmark/videox_fun/wan2.2/README.md#measured-results) |
 
+## Skills
+
+| Skill | What it helps you do |
+|---|---|
+| [ppu-model-onboarding](skills/ppu-model-onboarding/SKILL.md) | Find a compatible PPU software stack, adapt a model and verify training. |
+
 ## Contribute
 
 [Report an issue](https://github.com/flytiger-eco/sail-train-recipes/issues) · [Submit a recipe](CONTRIBUTING.md#submitting-pull-requests) · [Agent skills](skills/README.md) · [MIT license](LICENSE)
