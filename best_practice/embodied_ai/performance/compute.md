@@ -7,7 +7,7 @@
 | Workload | Evidence from training | Next experiment |
 | --- | --- | --- |
 | [A · G1](../EmbodiedAI.Isaac-Velocity-Rough-G1/README.md) | With all three options, collection averaged 2.120 s and learning 0.084 s per update. Learning occupied 3.8% of those two stages. | Time the physics solver and contact generation on identical trajectories. Retain overflow and reward checks. |
-| [B · AMP](../EmbodiedAI.Humanoid-AMP-isaac-sim/README.md) | Single-device throughput reached 66.5% of baseline from update 2 and 80.7% from update 17. | Profile slow rollout and learner intervals separately. Keep the same initial weights and motion starts for accuracy checks. |
+| [B · AMP](../EmbodiedAI.Humanoid-AMP-isaac-sim/README.md) | Single-device throughput reached 68.8% of baseline from update 2 and 85.7% from update 17. | Profile slow rollout and learner intervals separately. Keep the same initial weights and motion starts for accuracy checks. |
 | [E · WBC](../EmbodiedAI.GEAR-SONIC-NVlabs/README.md) | In historical runs, learning accounted for 0.693 s of the 1.286 s gap across collection and learning. | Separate reductions, copies and gradient checks from matrix time. Compare final tensors and motion tracking. |
 | [F · SuperMimic](../EmbodiedAI.SuperMimic-HybridRobotics/README.md) | In the historical 1,024-environment late window, policy time was 1.1035 s on M890 versus 0.4936 s on baseline. Policy explains 81.5% of the summed time difference across the three logged phases. | Time steady graph replay in the policy learner, including the differentiable rollout. Check tracking, rewards and terminations across paired seeds. |
 

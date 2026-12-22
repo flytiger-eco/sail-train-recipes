@@ -2,7 +2,7 @@
 
 A 28-joint humanoid learns to imitate a walk from a recorded motion. The policy receives joint and body state, PhysX advances the robot, and the AMP discriminator rewards motion that resembles the demonstration. The task does not require a camera or RTX rendering.
 
-**Validated in a prepared single-device environment.** Both platforms completed 2 independent training runs with shared starting weights. All 96 evaluation episodes per platform finished without a fall. M890 reached **66.5% of baseline throughput** after excluding the first update.
+**Validated in a prepared single-device environment.** Both platforms completed 3 independent training runs with shared starting weights. All 144 evaluation episodes per platform finished without a fall. M890 reached **68.8% of baseline throughput** after excluding the first update.
 
 **Deployment scope.** Use the version matrix below for this result. The checked-in build and setup scripts do not provision the entire measured stack. Reproduction requires the staged runtime and matched initialization described here. A clean installation and the full 80,000-step training budget remain unverified for this configuration.
 
@@ -17,12 +17,20 @@ A 28-joint humanoid learns to imitate a walk from a recorded motion. The policy 
 | Torchvision distribution | `0.26.0+cu130` | `0.26.0+v0.1.0.ppu2.2.0` |
 | Runtime | CUDA 13.0 | SAIL SDK 2.2.0 with CUDA 13.0 compatibility |
 | Isaac Lab | [v3.1.0](https://github.com/isaac-sim/IsaacLab/releases/tag/v3.1.0) | Same release and commit |
-| FP32 matrix multiplication during training | `high` | `highest` |
+| FP32 matrix multiplication in training and evaluation | `high` | `high` |
 | Trainer | skrl 2.1.2, AMP | Same |
 | Physics | PhysX in Isaac Sim 6.2 | Prepared Kit and PPU PhysX runtime |
 | Supporting packages | Warp 1.20.1, warp-nn 0.5.0, Newton 1.9.0, ovstorage 0.3.0 | Same versions with a PPU build of the Warp runtime |
 
 Both runs use the PhysX solver. Isaac Lab imports Warp and Newton on this path. Installing Newton does not switch the physics engine. The Torch builds use device-specific kernels. The matrix settings were read directly in the training workers. PyTorch [documents these modes](https://docs.pytorch.org/docs/2.11/generated/torch.set_float32_matmul_precision.html) as controls on internal computation for FP32 matrix products. AMP here means adversarial motion priors. Mixed-precision training was disabled.
+
+In each M890 training and evaluation process, match the baseline setting after runtime initialization and before creating the skrl runner. The validation harness applied this setting inside the worker. A separate Python preflight process cannot set it for the launcher.
+
+```python
+import torch
+torch.set_float32_matmul_precision("high")
+assert torch.get_float32_matmul_precision() == "high"
+```
 
 ### Prepare a separate environment
 
@@ -83,14 +91,14 @@ Use one idle device per container, one process per training run and a separate o
 | Setting | Value |
 | --- | --- |
 | Task | `IsaacContrib-Humanoid-AMP-Walk-Direct` with the [skrl walk configuration](https://github.com/isaac-sim/IsaacLab/blob/ea68a5be7af4e4bc6d8f9d8d24f51c2a189af278/source/isaaclab_tasks/isaaclab_tasks/contrib/humanoid_amp/agents/skrl_walk_amp_cfg.yaml) |
-| Training seeds | 43, 44 |
+| Training seeds | 43, 44, 45 |
 | Parallel environments | 4,096 per device |
 | Per-run budget | 16,384 vector steps, 16 steps per rollout, 1,024 updates, 12,288 optimizer steps |
 | Total environment transitions | 67,108,864 per policy |
 | Evaluation | Seeds 1001, 1002 and 1003, 16 identical motion start times per seed across devices |
 | Episode | First episode only, deterministic mean actions, up to 300 steps at 30 Hz |
 
-The host launcher settings corresponding to the measured budget are `NUM_ENVS=4096`, `TRAIN_STEPS=16384`, `EVAL_NUM_ENVS=16` and `EVAL_STEPS=300`. Select each training seed with `SEED`. The validation harness additionally loaded the same initial policy, value and discriminator parameters on both devices and reused unchanged report sections. Matching only the seed cannot guarantee identical weights. The [run records](reports/walk/timing.csv) identify the starting checkpoint and each trained checkpoint. The weights and staged runtime are external inputs.
+The host launcher settings corresponding to the measured budget are `NUM_ENVS=4096`, `TRAIN_STEPS=16384`, `EVAL_NUM_ENVS=16` and `EVAL_STEPS=300`. Select each training seed with `SEED`. The validation harness loaded the same initial policy, value and discriminator parameters on both devices. Matching only the seed cannot guarantee identical weights. The [run records](reports/walk/timing.csv) identify the starting checkpoint and each trained checkpoint. The weights and staged runtime are external inputs.
 
 Before comparing policies, verify the 15 rigid bodies, 18 colliders, 56 drive checks and 4,096 upright resets. Each run passed these checks, updated all three networks with finite gradients, reloaded its checkpoint exactly and exited normally. The M890 harness released the remaining PhysX subscriptions and handles during Kit shutdown.
 
@@ -109,7 +117,7 @@ NAME=EmbodiedAI.Humanoid-AMP-isaac-sim
 : "${OMNI_KIT_ACCEPT_EULA:?Confirm the Kit license before running}"
 export WORKROOT CONTAINER PPU OMNI_KIT_ACCEPT_EULA
 export CONTAINER_PPU="${CONTAINER_PPU:-0}"
-for seed in 43 44; do
+for seed in 43 44 45; do
     MODE=effect NUM_ENVS=4096 TRAIN_STEPS=16384 SEED="$seed" \
         EVAL_NUM_ENVS=16 EVAL_STEPS=300 RUN_NAME="walk_${seed}_$(date +%s)" \
         bash "best_practice/embodied_ai/$NAME/train_$NAME.sh"
@@ -122,11 +130,11 @@ The table averages the 48 starts per trained policy and weights the training see
 
 | Metric | baseline | M890 | M890 vs baseline |
 | --- | ---: | ---: | ---: |
-| Joint RMSE (rad) | 0.06428 | 0.06500 | +1.12% |
-| Hand and foot RMSE (mm) | 30.16 | 31.98 | +6.03% |
-| 3D torso velocity error (m/s) | 0.20302 | 0.20817 | +2.54% |
-| Mean forward speed (m/s) | 1.52229 | 1.51789 | -0.29% |
-| Falls | 0 / 96 | 0 / 96 | 0 |
+| Joint RMSE (rad) | 0.06460 | 0.06416 | -0.68% |
+| Hand and foot RMSE (mm) | 30.71 | 30.21 | -1.64% |
+| 3D torso velocity error (m/s) | 0.20513 | 0.20963 | +2.20% |
+| Mean forward speed (m/s) | 1.52474 | 1.52112 | -0.24% |
+| Falls | 0 / 144 | 0 / 144 | 0 |
 
 ![Walking errors and forward speed by paired training seed](reports/walk/accuracy.png)
 
@@ -134,10 +142,13 @@ For each pose, the closest recorded joint pose selects one reference frame for t
 
 | Training seed | Joint RMSE gap | Hand and foot RMSE gap | Velocity error gap |
 | --- | ---: | ---: | ---: |
-| 43 | +3.35% | +4.54% | +6.51% |
-| 44 | -1.13% | +7.52% | -1.52% |
+| 43 | -1.18% | -3.82% | +1.69% |
+| 44 | +1.07% | -1.05% | +6.31% |
+| 45 | -1.89% | -0.14% | -1.25% |
 
-Positive gaps mean higher error on M890. The direction of the velocity gap changes across seeds. These starts cover one walk clip and share the same starting model. The sample supports a task-specific comparison. It cannot establish equivalence across new motions or arbitrary training seeds. [Per-policy measurements](reports/walk/accuracy.csv)
+Positive gaps mean higher error on M890. The policies share one starting model and the starts cover one walking clip. These measurements cannot establish equivalence across new motions or arbitrary training seeds. [Per-policy measurements](reports/walk/accuracy.csv)
+
+**Same policy on both devices.** We also replayed the baseline seed 43 checkpoint from the same 48 motion starts on both devices. Relative to baseline, the M890 joint RMSE changed by -0.08% and the 3D velocity error by +0.16%. Neither device recorded a fall. This [separate replay](reports/walk/replay.csv) removes retraining as a source of variation.
 
 ## Single-device performance
 
@@ -145,9 +156,11 @@ The table reports the median of the per-run measurements. Each update collected 
 
 | Training measurement | baseline | M890 | M890 / baseline |
 | --- | ---: | ---: | ---: |
-| Updates 2–1,024 (env steps/s) | 162,858 | 108,272 | 66.48% |
-| Updates 17–1,024 (env steps/s) | 163,026 | 131,531 | 80.68% |
-| First update (s) | 0.75 | 122.60 | 163.94× |
-| Training process (min) | 11.40 | 14.89 | 1.31× |
+| Updates 2–1,024 (env steps/s) | 162,318 | 111,741 | 68.84% |
+| Updates 17–1,024 (env steps/s) | 162,434 | 139,146 | 85.66% |
+| First update (s) | 0.66 | 127.74 | 194.19× |
+| Training process (min) | 11.28 | 14.58 | 1.29× |
+
+Updates 2–16 took a median of 6.35 s on baseline and 122.23 s on M890. The first throughput row includes this interval. The second shows the remaining training window.
 
 Higher rates and shorter times are better. Process time includes initialization, checks, optimization and shutdown. It excludes the evaluation workers. Runs used shared hosts and may include concurrent workloads on other devices. [Per-run timing and checkpoint hashes](reports/walk/timing.csv)
