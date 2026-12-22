@@ -2,7 +2,7 @@
 import csv
 import io
 from pathlib import Path
-from statistics import mean
+from statistics import mean, median
 
 import matplotlib.pyplot as plt
 from PIL import Image
@@ -58,6 +58,14 @@ def chart(code, title, note, panels):
     save(fig, code)
 
 
+def amp_rates():
+    path = ROOT.parent / "EmbodiedAI.Humanoid-AMP-isaac-sim" / "reports" / "walk" / "timing.csv"
+    with path.open(encoding="utf-8") as src:
+        runs = list(csv.DictReader(src))
+    return tuple(median(float(r["after_first"]) for r in runs if r["device"] == d)
+                 for d in ("baseline", "M890"))
+
+
 def overview():
     fig = figure("Single-card performance", "Relative speed for each workload   /   baseline = 100%   /   higher is faster", 6.4)
     ax = fig.add_axes([.04, .09, .92, .70])
@@ -66,8 +74,7 @@ def overview():
     rows = [
         ("A   G1 • standard", "A", "Standard", False),
         ("A   G1 • three options", "A", "Mesh schedule", False),
-        ("B   AMP • training", None, None, False),
-        ("B   AMP • forward only", "B forward", "Eager", True),
+        ("B   AMP • updates 2–1,024", "B training", None, False),
         ("C   Splats • RTPT vs refit", "C render", "RTPT vs V1", False),
         ("C   Splats • refit BVH", "C render", "Variant 1", False),
         ("C   Splats • five views", "C quality", None, True),
@@ -78,10 +85,7 @@ def overview():
     ax.set_ylim(len(rows)-.5, -.5)
     for i, (name, scope, case, latency) in enumerate(rows):
         ax.text(0, i, name, va="center", fontsize=10.5, color=INK)
-        if not scope:
-            ax.text(.32, i, "Matched baseline timing pending", va="center", color=MUTED, style="italic")
-            continue
-        b, m = pair(scope, case)
+        b, m = amp_rates() if scope == "B training" else pair(scope, case)
         ratio = b/m if latency else m/b
         ax.barh(i-.155, .46, left=.32, height=.25, color=GOLD)
         ax.barh(i+.155, ratio*.46, left=.32, height=.25, color=BLUE)

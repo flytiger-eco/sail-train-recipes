@@ -1,278 +1,153 @@
-# EmbodiedAI.Humanoid-AMP-isaac-sim M890 Training Recipe
+# B · Humanoid AMP Walk on M890
 
-IsaacLab's official Humanoid AMP-Walk task on a single Zhenwu M890: a 28-joint humanoid learns walking from a reference motion. The physics backend remains `PhysxCfg`, not Newton. This is a state-only task; cameras and RTX rendering are not required. Follow the SAIL workflow: Dockerfile → docker run → docker exec setup → host-side train.
+A 28-joint humanoid learns to imitate a walk from a recorded motion. The policy receives joint and body state, PhysX advances the robot, and the AMP discriminator rewards motion that resembles the demonstration. The task does not require a camera or RTX rendering.
 
-This recipe has been copied into the SAIL directory structure. The results in Section 5 are historical measurements, not a new end-to-end acceptance run of the migrated files. The full-budget historical run completed, but its composite walking-effect gate did not pass.
+**Validated in a prepared single-device environment.** Both platforms completed 2 independent training runs with shared starting weights. All 96 evaluation episodes per platform finished without a fall. M890 reached **66.5% of baseline throughput** after excluding the first update.
 
-## Components and Changes
+**Deployment scope.** Use the version matrix below for this result. The checked-in build and setup scripts do not provision the entire measured stack. Reproduction requires the staged runtime and matched initialization described here. A clean installation and the full 80,000-step training budget remain unverified for this configuration.
 
-| Component | Pinned version / change and purpose |
+[Software](#software-and-installation) · [Run settings](#run-settings) · [Accuracy](#walking-accuracy) · [Performance](#single-device-performance)
+
+## Software and installation
+
+| Component | baseline | M890 |
+| --- | --- | --- |
+| Python | 3.12 | 3.12 |
+| PyTorch distribution | `2.11.0+cu130` | `2.11.0+v0.2.0.ppu2.2.0` |
+| Torchvision distribution | `0.26.0+cu130` | `0.26.0+v0.1.0.ppu2.2.0` |
+| Runtime | CUDA 13.0 | SAIL SDK 2.2.0 with CUDA 13.0 compatibility |
+| Isaac Lab | [v3.1.0](https://github.com/isaac-sim/IsaacLab/releases/tag/v3.1.0) | Same release and commit |
+| FP32 matrix multiplication during training | `high` | `highest` |
+| Trainer | skrl 2.1.2, AMP | Same |
+| Physics | PhysX in Isaac Sim 6.2 | Prepared Kit and PPU PhysX runtime |
+| Supporting packages | Warp 1.20.1, warp-nn 0.5.0, Newton 1.9.0, ovstorage 0.3.0 | Same versions with a PPU build of the Warp runtime |
+
+Both runs use the PhysX solver. Isaac Lab imports Warp and Newton on this path. Installing Newton does not switch the physics engine. The Torch builds use device-specific kernels. The matrix settings were read directly in the training workers. PyTorch [documents these modes](https://docs.pytorch.org/docs/2.11/generated/torch.set_float32_matmul_precision.html) as controls on internal computation for FP32 matrix products. AMP here means adversarial motion priors. Mixed-precision training was disabled.
+
+### Prepare a separate environment
+
+1. **M890.** Start with a compatible SAIL SDK image in an isolated build. The validation image inherited the prepared application dependencies. It installed the PPU Torch wheel from the matching FlyTiger SDK image, replaced both the Torchvision package and its distribution metadata from that same image, and pinned `setuptools==80.9.0`. Use the device-specific packages in the table. The public [SAIL Torch repository](https://github.com/flytiger-eco/pytorch-for-sail) and a generic `pip install torch` do not identify this tested build.
+2. **baseline.** Keep the existing CUDA environment if the versions match. In a separate CUDA 13.0 environment, the [official CUDA wheels](https://pytorch.org/get-started/previous-versions/) can be selected with `python -m pip install torch==2.11.0 torchvision==0.26.0 --index-url https://download.pytorch.org/whl/cu130`. This command is for baseline only.
+3. **Both.** Select the [Isaac Lab source](https://github.com/isaac-sim/IsaacLab/tree/ea68a5be7af4e4bc6d8f9d8d24f51c2a189af278) shown below. The tests mounted the source read-only and placed its `source/isaaclab*` packages ahead of older installs in each worker. Verify the imported modules come from that checkout. Leave external quaternion conversion disabled. The [v3.1.0 loader](https://github.com/isaac-sim/IsaacLab/blob/ea68a5be7af4e4bc6d8f9d8d24f51c2a189af278/source/isaaclab_tasks/isaaclab_tasks/contrib/humanoid_amp/motions/motion_loader.py#L41-L44) already converts WXYZ to XYZW.
+4. **Runtime dependencies.** Keep the compatible Kit, PhysX plugins, robot USD, referenced meshes and ground assets available to the worker. M890 used a PPU-built `warp.so` linked to the SDK runtime with the matching Warp Python package. The tests reused staged components. A fresh end-to-end Docker build with these new pins is still unverified.
+
+```bash
+git clone --branch v3.1.0 --depth 1 https://github.com/isaac-sim/IsaacLab.git IsaacLab-v3.1.0
+export ISAACLAB_ROOT="$PWD/IsaacLab-v3.1.0"
+test "$(git -C "$ISAACLAB_ROOT" rev-parse HEAD)" = ea68a5be7af4e4bc6d8f9d8d24f51c2a189af278
+```
+
+The M890 wheel was `torch-2.11.0+v0.2.0.ppu2.2.0-py3-none-any.whl` with SHA-256 `05fbb466b3d1be597539af5bf7a3ac09b08d895feded9d4b8999ece74bc10b6d`. The wheel reports Torch source revision `37555a6295910ae9bf31ac4fe77da1254df3db77`. The corresponding CUDA build reports `70d99e998b4955e0049d13a98d77ae1b14db1f45`. The PPU image retained 17 pre-existing package conflicts from the application image. The run validates this task only.
+
+<details>
+<summary>Check the active interpreter, package builds and mounted task files</summary>
+
+Run in the application container with its Python environment active. Set `TARGET` to `M890` or `baseline` and `ISAACLAB_ROOT` to the source directory inside the container. These checks cover package metadata and source files. A device smoke test and the drive checks remain necessary.
+
+```bash
+python - "$TARGET" "$ISAACLAB_ROOT" <<'PY'
+from hashlib import sha256
+from importlib.metadata import version
+from pathlib import Path
+import sys
+
+if not __debug__:
+    raise RuntimeError("Run this check without Python optimization")
+target, path = sys.argv[1:]
+expected = {
+    "M890": ("2.11.0+v0.2.0.ppu2.2.0", "0.26.0+v0.1.0.ppu2.2.0"),
+    "baseline": ("2.11.0+cu130", "0.26.0+cu130"),
+}[target]
+actual = (version("torch"), version("torchvision"))
+lab = Path(path)
+task = lab / "source/isaaclab_tasks/isaaclab_tasks/contrib/humanoid_amp"
+loader = task / "motions/motion_loader.py"
+config = task / "agents/skrl_walk_amp_cfg.yaml"
+assert sys.version_info[:2] == (3, 12)
+assert actual == expected, (actual, expected)
+assert (lab / "VERSION").read_text().strip() == "3.1.0"
+assert sha256(loader.read_bytes()).hexdigest() == "058b4c55b57289c530b0733edc15a3c215b2e5b6d31b6562db76c82c84b05144"
+assert sha256(config.read_bytes()).hexdigest() == "2c7ae0c263d569a674a9360d5a2e476701cc04901d07a38917c736268743c140"
+if target == "M890":
+    assert version("setuptools") == "80.9.0"
+print(target, actual, "Isaac Lab 3.1.0 source checks passed")
+PY
+```
+
+</details>
+
+## Run settings
+
+Use one idle device per container, one process per training run and a separate output directory per seed. Accept the Kit EULA before enabling `OMNI_KIT_ACCEPT_EULA=yes`. Keep the reference motion, policy architecture, optimizer, action scaling and physics settings fixed.
+
+| Setting | Value |
 | --- | --- |
-| Base image | SAIL SDK 2.2.0, Torch 2.10.0, Python 3.12, CUDA 13; inherit Torch and the PPU SDK without reinstalling them |
-| IsaacLab | `e3f7d9ff1f5d7f8280de3ece9000b7117f66bcf4`; clean upstream source and official AMP configuration |
-| PhysX | `4f5f47733d72bc0966af6b1e469eb76acbae7d69`, PhysX 5.9.1 / Kit 110.3; rebuild the GPU solver, Kit plugins, and corresponding bindings with the PPU toolchain |
-| Warp | `f4c57f26f1e3936a89afd283e39fcabf6d548dc7`, Warp 1.17; `sm_89`, dynamic cudart/NVRTC, MathDx disabled |
-| Training | skrl 2.1.2 AMP; policy, value, and discriminator networks; full budget: 4096 environments × 80000 sampling steps |
-| PhysX patch | CCCL header paths, CUDA 13 context API, and shutdown-time static Python object lifetime; English comments with unchanged patch logic |
-| Drive compatibility | Copy both knees' and elbows' `X` drive parameters to `angular` in a session layer; require all 56 positive/negative joint responses before training |
-| Kit host | Isolated Kit 110.3 with a network-resolved extension closure; do not mix in a different pip Isaac Sim runtime |
-| Shutdown | Release telemetry hooks before native Kit shutdown; no skipped shutdown or acceptance of 139 / -11 |
-| Downloads | Verify complete pinned Git trees; PyPI mirror fallback with SHA checks; exact Packman Range, ETag/object identity, and official installer checks |
+| Task | `IsaacContrib-Humanoid-AMP-Walk-Direct` with the [skrl walk configuration](https://github.com/isaac-sim/IsaacLab/blob/ea68a5be7af4e4bc6d8f9d8d24f51c2a189af278/source/isaaclab_tasks/isaaclab_tasks/contrib/humanoid_amp/agents/skrl_walk_amp_cfg.yaml) |
+| Training seeds | 43, 44 |
+| Parallel environments | 4,096 per device |
+| Per-run budget | 16,384 vector steps, 16 steps per rollout, 1,024 updates, 12,288 optimizer steps |
+| Total environment transitions | 67,108,864 per policy |
+| Evaluation | Seeds 1001, 1002 and 1003, 16 identical motion start times per seed across devices |
+| Episode | First episode only, deterministic mean actions, up to 300 steps at 30 Hz |
 
-Repository files:
-- [Dockerfile](../../../dockers/Dockerfile.EmbodiedAI.Humanoid-AMP-isaac-sim)
-- [PhysX patch](../../../dockers/patches/embodied_ai/EmbodiedAI.Humanoid-AMP-isaac-sim.physx591.patch) and [Warp patch](../../../dockers/patches/embodied_ai/EmbodiedAI.Humanoid-AMP-isaac-sim.warp117.patch)
-- [Pinned runtime requirements](../../../dockers/requirements/embodied_ai/EmbodiedAI.Humanoid-AMP-isaac-sim.runtime.txt)
-- [Build, download, and runtime helpers](../../../dockers/embodied_ai/EmbodiedAI.Humanoid-AMP-isaac-sim/)
-- [Setup entry](./setup_EmbodiedAI.Humanoid-AMP-isaac-sim.sh) and [host training entry](./train_EmbodiedAI.Humanoid-AMP-isaac-sim.sh)
+The host launcher settings corresponding to the measured budget are `NUM_ENVS=4096`, `TRAIN_STEPS=16384`, `EVAL_NUM_ENVS=16` and `EVAL_STEPS=300`. Select each training seed with `SEED`. The validation harness additionally loaded the same initial policy, value and discriminator parameters on both devices and reused unchanged report sections. Matching only the seed cannot guarantee identical weights. The [run records](reports/walk/timing.csv) identify the starting checkpoint and each trained checkpoint. The weights and staged runtime are external inputs.
 
-The payload contains no historical source checkout, venv, Packman/Kit cache, compiled PhysX solver, or checkpoint. The official `humanoid_walk.npz` is acquired with the pinned IsaacLab source; no external dataset or pretrained model is needed. The SHA-pinned `probe_kit_gpu.py` supplies the humanoid physics, drive, and short-update runtime. All delivered files, including patches and nested drivers, are English. Model paths use this run's `MODEL_ROOT`, not an author's directory. The driver manifest and runtime probe lock identify the delivered copies.
+Before comparing policies, verify the 15 rigid bodies, 18 colliders, 56 drive checks and 4,096 upright resets. Each run passed these checks, updated all three networks with finite gradients, reloaded its checkpoint exactly and exited normally. The M890 harness released the remaining PhysX subscriptions and handles during Kit shutdown.
 
-### PhysX Build and Dependency Boundaries
+### Host launcher on a prepared M890 system
 
-- Docker build fetches and patches pinned upstream sources. Fresh-workspace setup runs `configure → build --target all → stage` with `/usr/local/PPU_SDK/CUDA_SDK/bin/nvcc` to build the PhysX solver and Kit plugins. It does not copy a previously compiled solver from the author's workspace.
-- Torch, the PPU SDK/compiler, and system runtime libraries come from the base image. This is not a source build of every platform component.
-- Packman downloads Kit 110.3, Carbonite, USD, and `usd_ext_physics` dependencies from official sources. These include prebuilt host libraries and schema libraries/bindings. GL development headers/sysroot are supplied in the payload. `warp-clang.so` comes from the installed wheel; `warp.so` is rebuilt during setup.
-- A fresh `ROOT` does not borrow a prior workspace's solver, venv, or download cache. Serial retries may reuse this same workspace's completed steps; ordinary Docker layer caching is also allowed. `--no-cache` reruns recipe layers, not a source rebuild of the base image.
+Use the [training entry point](train_EmbodiedAI.Humanoid-AMP-isaac-sim.sh) from the repository root. The container needs the task scripts under `/opt/EmbodiedAI.Humanoid-AMP-isaac-sim`, a writable model directory and the same absolute workspace mount as the host. Set `WORKROOT`, `CONTAINER` and the idle host card index `PPU`. Set `CONTAINER_PPU` to the matching device index in the container. The launcher compares their UUIDs.
 
-## Prerequisites
-
-The host needs Docker, the M890 driver and `/dev/alixpu*` devices, and access to the base-image registry, GitHub, PyPI metadata/mirrors, NVIDIA Packman, and Omniverse extension registries. Supply `BASE_IMAGE` explicitly: an accessible SAIL SDK 2.2.0 image with Torch 2.10.0, Ubuntu 24.04, CUDA 13, and Python 3.12. No registry address or replacement image is assumed; equivalence to the historical environment requires fresh acceptance. Allow sufficient shared-disk space; 100 GiB of free headroom is a recommendation, not a measured peak.
-
-Use only an explicitly selected idle host card. There is no default host index and no fixed excluded card. The container exposes only the selected card; the host entry verifies its UUID and runtime helpers reject busy cards before each child process. Do not stop other workloads or change drivers, proxies, or system libraries. The user must explicitly accept the Kit EULA for runtime execution; image build does not accept it.
-
-## 1. Build the Image
-
-Set `REPO_ROOT` to your SAIL checkout, `WORK_BASE` to an existing writable directory outside that checkout, and `BASE_IMAGE` to the compatible SDK image you can access. These values are intentionally blank below. Use absolute paths without whitespace; keep the training workspace outside the Docker build context. Docker build fetches the explicitly supplied base image.
+The example passes the measurement budget to the host launcher. It assumes the engine and staged Kit environment are ready. The preflight checks above do not install the required components or inject the shared starting weights.
 
 ```bash
-export REPO_ROOT=  # Fill in your SAIL repository checkout
-export WORK_BASE=  # Fill in an existing writable workspace parent outside the checkout
-export BASE_IMAGE=  # Fill in an accessible compatible SAIL SDK image reference
-: "${REPO_ROOT:?Set REPO_ROOT first}"
-: "${WORK_BASE:?Set WORK_BASE first}"
-: "${BASE_IMAGE:?Set a compatible SAIL SDK 2.2.0 base image first}"
-cd "$REPO_ROOT" || exit 1
-export NAME=EmbodiedAI.Humanoid-AMP-isaac-sim
-export IMAGE=embodiedai-humanoid-amp-isaac-sim:M890-fresh
-DOCKER_BUILDKIT=0 docker build --network=host --build-arg BASE_IMAGE="$BASE_IMAGE" \
-  -f "dockers/Dockerfile.$NAME" -t "$IMAGE" .
+set -eu
+NAME=EmbodiedAI.Humanoid-AMP-isaac-sim
+: "${WORKROOT:?Set the absolute staged workspace path}"
+: "${CONTAINER:?Select the running application container}"
+: "${PPU:?Select the idle host card}"
+: "${OMNI_KIT_ACCEPT_EULA:?Confirm the Kit license before running}"
+export WORKROOT CONTAINER PPU OMNI_KIT_ACCEPT_EULA
+export CONTAINER_PPU="${CONTAINER_PPU:-0}"
+for seed in 43 44; do
+    MODE=effect NUM_ENVS=4096 TRAIN_STEPS=16384 SEED="$seed" \
+        EVAL_NUM_ENVS=16 EVAL_STEPS=300 RUN_NAME="walk_${seed}_$(date +%s)" \
+        bash "best_practice/embodied_ai/$NAME/train_$NAME.sh"
+done
 ```
 
-For an optional trusted Git mirror, add `--build-arg GIT_MIRROR_BASE="$GIT_MIRROR_BASE"` to the build command. The base URL must serve `PhysX.git`, `IsaacLab.git`, and `warp.git` and support shallow fetches by commit. Use a URL without credentials because the image retains it. The helper checks the pinned commit, Git objects, index tree and clean checkout. Leave the argument unset for the default download path.
+## Walking accuracy
 
-Initial complete-source acquisition may take time. Normal layer caching is allowed; add `--no-cache` only to rerun recipe layers. Dockerfile/COPY input changes require a new build and a new container. The image prepares sources and helpers; Warp/PhysX compilation happens in setup.
+The table averages the 48 starts per trained policy and weights the training seeds equally. The last column compares the two device means. Lower values in the first three rows indicate closer imitation.
 
-## 2. Create the Container and an Empty Workspace
+| Metric | baseline | M890 | M890 vs baseline |
+| --- | ---: | ---: | ---: |
+| Joint RMSE (rad) | 0.06428 | 0.06500 | +1.12% |
+| Hand and foot RMSE (mm) | 30.16 | 31.98 | +6.03% |
+| 3D torso velocity error (m/s) | 0.20302 | 0.20817 | +2.54% |
+| Mean forward speed (m/s) | 1.52229 | 1.51789 | -0.29% |
+| Falls | 0 / 96 | 0 / 96 | 0 |
 
-Run all commands in the same host terminal. Set `WORK_BASE` as above, then fill in `PPU` with a currently idle host index. It has no default or fixed exclusion. The platform storage roots `/cpfs/models` and `/cpfs/datasets` must exist; these are shared platform mounts, not personal directories. Use a new workspace; do not move an active one.
+![Walking errors and forward speed by paired training seed](reports/walk/accuracy.png)
 
-```bash
-export NAME=EmbodiedAI.Humanoid-AMP-isaac-sim
-export IMAGE=embodiedai-humanoid-amp-isaac-sim:M890-fresh
-export PPU=  # Fill in an idle host card index; no default or fixed exclusion
-STAMP=$(date +%Y%m%dT%H%M%S)
-export CONTAINER=humanoid-amp-user-$STAMP
-: "${WORK_BASE:?Set an existing workspace parent outside the checkout}"
-export WORKROOT="$WORK_BASE/humanoid_amp_$STAMP"
+For each pose, the closest recorded joint pose selects one reference frame for the joint, hand and foot, and velocity measurements. The hand and foot metric covers 12 position components relative to the torso. Velocity error measures the distance between two 3D vectors. Forward speed measures only motion along the X axis.
 
-(
-  set -euo pipefail
-  : "${PPU:?Fill in the host index after export PPU= first}"
-  [[ "$PPU" =~ ^(0|[1-9][0-9]*)$ ]] || { echo 'FAIL: Card index must be a non-negative integer'; exit 1; }
-  [[ "$WORK_BASE" = /* && "$WORK_BASE" != / && "$WORK_BASE" != *[[:space:]]* && -d "$WORK_BASE" ]] || { echo 'FAIL: WORK_BASE must be an existing absolute directory without whitespace'; exit 1; }
-  [[ -d /cpfs/models && -d /cpfs/datasets ]] || { echo 'FAIL: Platform model and dataset roots must exist'; exit 1; }
-  ppu-smi -i "$PPU" --query-ppu=uuid,memory.used,utilization.ppu --format=csv,noheader,nounits
-  APPS=$(ppu-smi -i "$PPU" --query-compute-apps=pid --format=csv,noheader,nounits)
-  UTIL=$(ppu-smi -i "$PPU" --query-ppu=utilization.ppu --format=csv,noheader,nounits)
-  [[ -z "$APPS" && "$UTIL" =~ ^[[:space:]]*0[[:space:]]*$ ]] || { echo 'FAIL: Target card is busy; refusing to preempt it'; exit 1; }
-  mkdir "$WORKROOT"
-  docker run -d --name "$CONTAINER" --network=host \
-    --device /dev/alixpu --device /dev/alixpu_ctl --device "/dev/alixpu_ppu$PPU" \
-    -e ROOT="$WORKROOT" -e HOME="$WORKROOT/home" \
-    -v "$WORKROOT:$WORKROOT" -v /cpfs/models:/cpfs/models -v /cpfs/datasets:/cpfs/datasets \
-    "$IMAGE" sleep infinity
-)
-```
+| Training seed | Joint RMSE gap | Hand and foot RMSE gap | Velocity error gap |
+| --- | ---: | ---: | ---: |
+| 43 | +3.35% | +4.54% | +6.51% |
+| 44 | -1.13% | +7.52% | -1.52% |
 
-`Up` / `sleep infinity` means only that the container is alive. `PPU` is the selected host index; a single-card container normally renumbers it to 0. `CONTAINER_PPU` defaults to 0 only as a container-local index and can be overridden. Neither it nor the process-local `cuda:0` fixes the host selection to card 0. UUID checks establish the actual correspondence.
+Positive gaps mean higher error on M890. The direction of the velocity gap changes across seeds. These starts cover one walk clip and share the same starting model. The sample supports a task-specific comparison. It cannot establish equivalence across new motions or arbitrary training seeds. [Per-policy measurements](reports/walk/accuracy.csv)
 
-The host entry does not query a fixed reserved card or pass a reserved UUID. Python helpers retain an optional `--reserved-ppu-uuid` compatibility argument; when omitted, it excludes no card. Public management queries use `ppu-smi --query-ppu` / `utilization.ppu`. UUIDs may still start with `GPU-`; compare them unchanged. SDK APIs such as `torch.cuda`, `CUDA_VISIBLE_DEVICES`, frozen filenames, and historical JSON fields retain their original identifiers.
+## Single-device performance
 
-## 3. Set Up the Environment
+The table reports the median of the per-run measurements. Each update collected 65,536 environment transitions. Rates divide total transitions in the stated window by elapsed time, including stalls and checkpoint writes. The first update is reported separately.
 
-```bash
-if docker exec -e ROOT="$WORKROOT" "$CONTAINER" \
-  bash "/opt/$NAME/setup_$NAME.sh" > "$WORKROOT/setup.log" 2>&1; then
-  echo 'setup exit code=0'
-else
-  SETUP_RC=$?
-  echo "setup failed: exit code=$SETUP_RC; inspect $WORKROOT/setup.log"
-fi
-```
+| Training measurement | baseline | M890 | M890 / baseline |
+| --- | ---: | ---: | ---: |
+| Updates 2–1,024 (env steps/s) | 162,858 | 108,272 | 66.48% |
+| Updates 17–1,024 (env steps/s) | 163,026 | 131,531 | 80.68% |
+| First update (s) | 0.75 | 122.60 | 163.94× |
+| Training process (min) | 11.40 | 14.89 | 1.31× |
 
-Do not continue after failure. Inspect the log from another host terminal using `tail -f "$WORKROOT/setup.log"` after restoring `WORKROOT`. Setup duration depends on downloads and compilation; a quiet log alone does not establish a hang.
-
-Setup copies image sources into `ROOT`, creates a `--system-site-packages` venv, installs pinned dependencies with `--no-deps`, downloads Packman/Kit packages, rebuilds Warp and PhysX, stages isolated extensions, and unpacks host libraries. It checks both Torch 2.10.0 and the actual import path to reject venv shadowing.
-
-Require exit code 0 and the completion marker `OK: build assembly complete`. Setup generates `$WORKROOT/ppu_work/physx_amp_20261120/customer/env.sh`; Kit dependency closure and AMP execution are not yet accepted at this stage. After a network failure, retain logs/parts and retry setup serially in the same workspace, never concurrently. Packman allows 10800 seconds per package and 14400 seconds per pull process, with a 300-second no-new-byte stop. A quiet log alone is not proof of a hang.
-
-## 4. Start Training
-
-Only after explicitly accepting the Kit EULA for this run, execute from the SAIL repository root:
-
-```bash
-export OMNI_KIT_ACCEPT_EULA=yes
-PPU="$PPU" MODE=verify RUN_NAME=first_verify \
-  bash "best_practice/embodied_ai/$NAME/train_$NAME.sh" > "$WORKROOT/verify.log" 2>&1
-```
-
-**Retry after a loop provider mismatch.** If the SDK registry fails to sync, Kit may fetch `omni.kit.loop-isaac` instead of the required `omni.kit.loop-default`. Check `verify/deps/kit.log` and the assertion in `verify/hostdeps/stdout.log`. Once the previous run has exited, the following recovery applies only to the indicated Kit build with the official default 0.2.2 package already downloaded in this workspace. It preserves the fallback package outside the scanned directory and adds a versioned link. A registry connection is still needed to resolve extensions. Use a new run name.
-
-```bash
-(
-  set -eu
-  amp="$WORKROOT/ppu_work/physx_amp_20261120"
-  cache="$amp/kit_registry_cache/v2"
-  loop="$cache/omni.kit.loop-default-e49e152307f5eefd"
-  fallback="$cache/omni.kit.loop-isaac-1.6.0+110.1.2.lx64.r.cp312"
-  link="$amp/kit_ext_cache/omni.kit.loop-default-0.2.2"
-  test -f "$loop/config/extension.toml"
-  test -d "$fallback"
-  test ! -e "$link" && test ! -L "$link" || exit 1
-  mkdir -p "$amp/kit_ext_cache"
-  backup=$(mktemp -d "$WORKROOT/loop-backup.XXXXXX")
-  mv "$fallback" "$backup/"
-  ln -s "$loop" "$link"
-  PPU="$PPU" MODE=verify RUN_NAME=default_verify \
-    bash "best_practice/embodied_ai/$NAME/train_$NAME.sh" > "$WORKROOT/default_verify.log" 2>&1
-)
-```
-
-Short validation runs the extension closure, an independent host-library control without Torch/PhysX, and two real AMP update runs. Each training child uses 2 environments × 32 steps, 2 AMP updates, and 24 optimizer steps. It checks finite gradients, changes in all three networks, exact checkpoint reload, and normal shutdown. Continue only after exit code 0 and `training_gate_pass=true` in the verify summary.
-
-Full-budget training and held-out evaluation:
-
-```bash
-PPU="$PPU" MODE=effect RUN_NAME=amp_full NUM_ENVS=4096 TRAIN_STEPS=80000 TIMEOUT=28800 \
-  GATE_SUMMARY="$WORKROOT/runs/first_verify/verify/summary.json" \
-  bash "best_practice/embodied_ai/$NAME/train_$NAME.sh" > "$WORKROOT/train.log" 2>&1
-```
-
-The host script defaults to 4096 environments, 80000 steps, seed 42, and a 14400-second timeout. The command increases `TIMEOUT` to 28800 seconds (8 hours per child, not a completion guarantee). This entry does not implement checkpoint resume. If a run stops early, retain its logs, use a new `RUN_NAME`, and start from scratch. An incomplete run is not successful training.
-
-When `GATE_SUMMARY` is omitted, the entry first runs a new short validation. The gate must belong to the same `ROOT` and match the current runtime adapter SHA; after changing image helpers, rebuild/create/setup and regenerate verification rather than reusing an old gate.
-
-Full training retains the official `[1024, 512]` networks, FP32, learning rate `5e-5`, 16-step rollouts, 6 epochs, 2 minibatches, reward configuration, and motion/replay capacities of 200000/1000000. It then evaluates both the untrained baseline and trained checkpoint on seeds 1001/1002/1003, each with 16 environments × 300 steps.
-
-An optional `NUM_ENVS=4096 TRAIN_STEPS=32 RUN_NAME=capacity` effect run checks capacity, updates, and evaluation wiring, not full-budget walking quality. Use a unique `RUN_NAME` for every verification, capacity run, full run, and retry; existing output directories are not overwritten. A custom `MODEL_ROOT` must likewise be unique per run.
-
-Outputs:
-- Logs, audits, trajectories, and summaries: `$WORKROOT/runs/<RUN_NAME>/{verify,effect}/`.
-- Default model root: `/cpfs/models/$NAME/<WORKROOT directory name>/<RUN_NAME>`; full-run checkpoints are `<MODEL_ROOT>/effect/train/{untrained.pt,trained.pt}`. Summaries record the actual paths and hashes.
-- Override `MODEL_ROOT` with your own unique per-run directory under `/cpfs/models` when invoking the host entry. The model storage mount must include it.
-- Data remains under `/cpfs/datasets`; code and other artifacts stay under your selected `WORKROOT`.
-
-A new terminal must restore `REPO_ROOT`, `WORK_BASE`, `BASE_IMAGE`, `NAME`, `IMAGE`, `PPU`, `CONTAINER`, `WORKROOT`, and EULA variables. Host entry edits are read on each invocation, but changes to image helpers/setup do not update an existing image or container automatically.
-
-## 5. Training Results
-
-### Historical Full-Budget Run: r12
-
-The following figures come from the completed historical run `effect_20261210T084557555455Z`, not from a new run of the migrated recipe. The [results snapshot](./reports/EmbodiedAI.Humanoid-AMP-isaac-sim.training-results.json.gz) contains overall/per-seed measurements, artifact names, checkpoint hashes, and all gate outcomes.
-
-#### Recorded Training Curves
-
-![Historical full-budget AMP policy, value, and discriminator losses](./reports/training-losses.png)
-
-All recorded AMP updates from the baseline run are shown. Pale lines are raw losses; dark lines are trailing 100-update means. These are actual training records, not reconstructed rewards or proof of convergence.
-
-#### Measured Walking Effects
-
-![Historical untrained versus trained walking evaluation, including failed gates](./reports/walking-evaluation.png)
-
-The figure includes both improvements and failed local tracking-error gates. It summarizes 48 first episodes per checkpoint across three held-out seeds.
-
-![Historical recorded root motion for all evaluation environments](./reports/recorded-motion.png)
-
-The motion figure plots saved root positions from all 16 environments per seed, sampled every 10 steps and filtered by the saved alive mask. No post-reset motion is included. These are recorded trajectory plots, not robot screenshots: the state-only run did not capture camera frames.
-
-[Compressed plot data](./reports/visualization-data.json.gz) and the [asset hash manifest](./reports/visualization-assets.json) accompany the figures. To regenerate them from the included measurements, use an existing Python environment with NumPy and Matplotlib; no PPU, checkpoint, original workspace, or retraining is required:
-
-```bash
-python3 "best_practice/embodied_ai/$NAME/reports/plot_training_results.py"
-```
-
-| Training / evaluation item | Measured configuration or result |
-| --- | --- |
-| Hardware / task | Single Zhenwu M890; official Humanoid AMP-Walk with PhysX |
-| Training budget | 4096 environments × 80000 sampling steps; seed 42 |
-| Completed updates | Baseline budget of five thousand AMP updates / 60,000 optimizer steps |
-| Training child elapsed time | 8204.536 seconds (136.74 minutes), including initialization, drive audits, training, and shutdown; not pure training throughput |
-| Parameter / checkpoint audit | All three networks updated; exact checkpoint reload passed |
-| Process / shutdown | Parent and all 7 train/evaluation children exited 0; native shutdown returned 0 |
-| Runtime classification | All 7 children: `qualified_pass=true`, `strict_pass=false` |
-| Held-out evaluation | Seeds 1001/1002/1003; 16 environments per seed; 300 steps at 1/30 second; 48 first episodes per checkpoint |
-| Evaluation controls | Identical initial states/reference start times; deterministic mean actions; networks and preprocessors unchanged; no post-reset episode mixing |
-
-The baseline is the same run's untrained checkpoint. Values below are means across 48 first episodes; lower tracking errors are better.
-
-| External walking metric | Untrained baseline | Trained |
-| --- | ---: | ---: |
-| Falls / episodes | 48 / 48 | 0 / 48 |
-| Mean survival fraction | 4.08% | 99.67% |
-| Mean survival time (s) | 0.4076 | 9.9667 |
-| Mean forward speed (m/s) | 1.4117 | 1.4359 |
-| Forward speed after the first second (m/s) | N/A: no valid window | 1.4458 |
-| Velocity error (m/s) | 1.8325 | 1.6325 |
-| Joint-position RMSE (rad) | 0.3923 | 0.4468 |
-| Root-relative key-body RMSE (m) | 0.8044 | 0.4764 |
-
-The trained policy had no falls in these 48 evaluations and sustained forward motion. Velocity error improved by **10.91%**, below the preset 20% reduction gate. Joint RMSE did not improve and failed the 10% reduction gate; the majority-held-out-seeds joint/velocity improvement gate also failed. Therefore **`effect_evaluated=true`, `effect_verified=false`**. Successful execution is not full walking-effect acceptance, and these are local external gates, not an official IsaacLab convergence standard.
-
-The baseline's stored post-first-second speed is 0 because no valid samples exist, not evidence of standing still. Trained survival is 299/300 steps under the episode limit. Baseline and trained episode lengths differ, so aggregate tracking errors are not an equal-duration pose comparison. Alignment selects the nearest real reference frame by joint posture and computes velocity/key-body errors against that same frame; it does not establish unseen-motion generalization.
-
-Evidence identities:
-- Historical run: `effect_20261210T084557555455Z`; original summary artifact: `summary.json`.
-- Source summary SHA256: `01d470400a22ec31a5b5aae54e2fb6e786e08c02bbcb10d13fe44fb3225899cb`.
-- Baseline checkpoint SHA256: `36a76fe4876af234286e0c7c1ec8565d22ca151e813b6cf4f7563ed33ced6f27`.
-- Trained checkpoint SHA256: `d8466b11f744efa4dd72cce81de655a16334a0f65e8560ed2de8dc3a1cf53ad4`.
-- Artifact names in the snapshot identify historical evidence; they are not download links. Weights and large raw logs are not included. The plot data and figures are self-contained.
-
-### Current Recipe Status
-
-The [single-card comparison](../performance/README.md) leaves full AMP training pending until a matching baseline run covers the complete training child. A 32-step capacity check covers two AMP updates and 24 optimizer steps. Its timing would exclude most of the required training.
-
-Fresh Docker build, setup, and full-training acceptance of the current delivered files remain outstanding, including the explicitly supplied base image. The historical results and figures do not certify this version. No M890-versus-baseline training-speed comparison is claimed.
-
-Delivered drivers have distinct byte identities after English translation and removal of personal model paths. The runtime probe SHA256 is `9c0f4c5f9520461f399e68ebf90004254ed5202719e392f1bde52f5bbf4bc93a`; its runtime lock and driver manifest are synchronized. Physics/training logic and pinned upstream versions are unchanged. The Warp texture-header cache-revision mechanism remains enabled.
-
-### Network forward replay
-
-![Three trials of the AMP forward passes on both systems](../performance/amp-forward.png)
-
-This diagnostic times the policy mean, value and discriminator logit together. Each batch has 4,096 rows. The [trial data](../performance/pairs.csv) exclude motion loading, normalization, physics, action sampling, gradient computation and optimizer updates. The training entry point is unchanged.
-
-| FP32 timing | baseline | M890 |
-| --- | ---: | ---: |
-| Eager mean / p95 (ms) | 0.4383 / 0.4413 | 0.3705 / 0.3727 |
-| Captured mean / p95 (ms) | 0.4022 / 0.4050 | 0.3638 / 0.3657 |
-| Mean latency reduction | 8.24% | 1.80% |
-| One-time capture (ms) | 13.071 | 1.201 |
-
-To repeat the comparison, use the same checkpoint from the 32-step capacity check on both devices. Its SHA-256 was `e152867414ccac5eb06440fc2d3d668667ea07b1d7f737edab8aca876e883a20`. The benchmark inputs and checkpoint are external to the recipe.
-
-1. Sample 16,384 rows from the official 154-frame `humanoid_walk.npz` with seed 42, the task motion loader, reference-motion function and training joint order. Apply the saved running scalers once. Use 81 features for the policy and value networks and 162 for the discriminator.
-2. Verify the three FP32 networks against the skrl 2.1.2 CPU model outputs. Each network uses hidden widths 1,024 and 512 with ReLU. Transfer identical weights and four input batches to each system. Disable TF32 and gradients. The baseline used Torch 2.11 and M890 used Torch 2.10.
-3. Warm up 16 times and capture once. Rotate batches in fixed buffers outside the timer. Alternate execution order and synchronize after each call. In each of three trials retain the last 100 of 120 paired timings. Check the outputs for all four batches.
-
-All 491,520 values matched exactly between eager and captured execution on each system. Maximum absolute differences across systems were 1.103e-6 for the policy, 2.504e-6 for value and 2.027e-6 for the discriminator. CPU and cross-device comparisons passed with `rtol=1e-4` and `atol=1e-5`. A full training comparison still needs matched runs and walking metrics.
-
-## Validation Scope
-
-- Offline delivery checks cover English text and image metadata, personal-path removal, relative links, image/data hashes, original measured loss/trajectory data, shell syntax, Python semantics, driver identities, and pinned-source patch roundtrips. Only explicit model-path substitutions and probe identities differ beyond translation; XML dependencies and non-comment patch logic remain unchanged. These checks are not fresh build/setup/training acceptance.
-- Build, setup, actual parameter updates, exact checkpoint reload, normal shutdown, and walking effects are separate acceptance items.
-- `qualified_pass=true` allows only one exact upstream protobuf duplicate-registration diagnostic, independently reproduced in the same run's host-only control with matching identities for all five vendor libraries. `strict_pass` still requires zero error lines; original logs are retained.
-- `effect_evaluated=true` means independent measurement completed; `effect_verified` reports all preset external gates. Do not lower gates or change rewards to label a failing result as accepted.
-- The official task reward is constant 1 with task reward weight 0 and style reward weight 2; discriminator self-scores do not substitute for external walking measurements.
-- These results concern one official reference motion and held-out seeds, not unseen motions, cross-card numerical equivalence, or RTX rendering. Historical measurements do not certify the newly migrated image.
+Higher rates and shorter times are better. Process time includes initialization, checks, optimization and shutdown. It excludes the evaluation workers. Runs used shared hosts and may include concurrent workloads on other devices. [Per-run timing and checkpoint hashes](reports/walk/timing.csv)
