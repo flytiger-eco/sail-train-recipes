@@ -1,0 +1,7 @@
+system,training_seed,cache,process_s,collection_s,world_model_s,policy_s,logged_total_s,solver_limits,line_search_limits,final_state_loss,final_policy_reward,final_grad_norm,changed_dynamics,changed_actor,changed_critic,reload_mean_reward,reload_done_events
+baseline,unset,Empty,308.932,19.838,3.933,10.039,33.81,173,183,0.2339,1.3185,7.122,4,10,3,0.048138,9
+M890,unset,Empty,531.88,58.908,188.593,230.171,477.672,108,91,0.234,1.2092,7.9558,4,10,3,0.053968,11
+baseline,unset,Reused,145.403,21.468,2.635,10.583,34.686,112,147,0.2223,1.4799,7.5458,4,10,3,0.05169,7
+M890,unset,Reused,120.001,31.645,4.935,64.536,101.116,117,118,0.246,1.0836,8.2767,4,10,3,0.046941,21
+M890,42,Empty,531.73,59.24,189.546,228.503,477.289,65,140,0.2521,1.1732,6.801,4,10,3,0.047097,10
+M890,42,Reused,116.232,30.265,4.902,62.9,98.067,84,143,0.253,1.1871,8.6493,4,10,3,0.049371,9

@@ -1,0 +1,45 @@
+# syntax=docker/dockerfile:1.6
+# EmbodiedAI.Isaac-Velocity-Rough-G1 training workflow for Zhenwu M890.
+ARG BASE_IMAGE=pkg.flytiger-eco.com/docker_release/pytorch:sdk2.2.0-2.10.0-ubuntu24.04-cuda13.0-py312-20261001
+FROM ${BASE_IMAGE}
+
+ARG WARP_REPO=https://github.com/NVIDIA/warp.git
+ARG WARP_REF=f4c57f26f1e3936a89afd283e39fcabf6d548dc7
+ARG ISAACLAB_REPO=https://github.com/isaac-sim/IsaacLab.git
+ARG ISAACLAB_REF=e3f7d9ff1f5d7f8280de3ece9000b7117f66bcf4
+ARG GIT_MIRROR_BASE=
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    GIT_MIRROR_BASE=${GIT_MIRROR_BASE} \
+    GIT_FETCH_TIMEOUT=900 \
+    GIT_LFS_SKIP_SMUDGE=1
+SHELL ["/bin/bash", "-lc"]
+
+RUN sed -i -E 's|^URIs:.*|URIs: https://mirrors.aliyun.com/ubuntu/|' \
+        /etc/apt/sources.list.d/ubuntu.sources \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends git ca-certificates libgl1 libglx0 libglvnd0 libxt6t64 libice6 libsm6 \
+    && apt-get clean
+RUN /usr/local/bin/python3 -c "import sys, torch; assert sys.version_info[:2] == (3, 12); assert torch.__version__.split('+')[0] == '2.10.0'"
+COPY dockers/embodied_ai/git_fetch_pinned.sh /usr/local/bin/git_fetch_pinned.sh
+RUN chmod +x /usr/local/bin/git_fetch_pinned.sh
+COPY dockers/patches/embodied_ai/EmbodiedAI.Isaac-Velocity-Rough-G1.warp117.patch /tmp/warp117.patch
+RUN git_fetch_pinned.sh /opt/EmbodiedAI.Isaac-Velocity-Rough-G1/warp117_src "${WARP_REPO}" "${WARP_REF}" \
+    && git -C /opt/EmbodiedAI.Isaac-Velocity-Rough-G1/warp117_src apply --check /tmp/warp117.patch \
+    && git -C /opt/EmbodiedAI.Isaac-Velocity-Rough-G1/warp117_src apply /tmp/warp117.patch
+RUN git_fetch_pinned.sh /opt/EmbodiedAI.Isaac-Velocity-Rough-G1/customer_scope/isaaclab "${ISAACLAB_REPO}" "${ISAACLAB_REF}" \
+    && test -z "$(git -C /opt/EmbodiedAI.Isaac-Velocity-Rough-G1/customer_scope/isaaclab status --porcelain)"
+
+COPY dockers/requirements/embodied_ai/EmbodiedAI.Isaac-Velocity-Rough-G1.runtime.txt \
+     dockers/requirements/embodied_ai/EmbodiedAI.Isaac-Velocity-Rough-G1.kit.txt /opt/EmbodiedAI.Isaac-Velocity-Rough-G1/requirements/
+COPY dockers/embodied_ai/build_warp_m890.py /opt/EmbodiedAI.Isaac-Velocity-Rough-G1/
+COPY best_practice/embodied_ai/EmbodiedAI.Isaac-Velocity-Rough-G1/train.py \
+     best_practice/embodied_ai/EmbodiedAI.Isaac-Velocity-Rough-G1/setup_EmbodiedAI.Isaac-Velocity-Rough-G1.sh /opt/EmbodiedAI.Isaac-Velocity-Rough-G1/
+RUN chmod +x /opt/EmbodiedAI.Isaac-Velocity-Rough-G1/setup_EmbodiedAI.Isaac-Velocity-Rough-G1.sh \
+    && bash -n /opt/EmbodiedAI.Isaac-Velocity-Rough-G1/setup_EmbodiedAI.Isaac-Velocity-Rough-G1.sh
+
+WORKDIR /opt/EmbodiedAI.Isaac-Velocity-Rough-G1
+CMD ["/bin/bash"]
