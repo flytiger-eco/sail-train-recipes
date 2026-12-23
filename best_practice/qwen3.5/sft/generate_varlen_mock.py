@@ -3,6 +3,7 @@
 import argparse
 import base64
 import csv
+import hashlib
 import io
 import json
 import random
@@ -10,14 +11,13 @@ from collections import Counter
 from pathlib import Path
 
 
-# Counts per step: CP4-sized samples, CP2-sized samples, full 32K samples, rounds.
-# These describe the original six-step benchmark. Core computes all placements.
-PROFILES = {
-    (4, 8): [(3, 1, 1, 4), (5, 1, 2, 5), (1, 1, 1, 4), (7, 1, 4, 6), (3, 1, 2, 5), (5, 1, 3, 6)],
-    (4, 16): [(6, 2, 3, 5), (9, 4, 5, 6), (7, 1, 3, 5), (10, 3, 6, 6), (5, 3, 3, 4), (11, 1, 6, 6)],
-    (2, 8): [(0, k, 0, r) for k, r in [(2, 4), (5, 5), (1, 4), (7, 6), (3, 5), (6, 6)]],
-    (2, 16): [(0, k, 0, r) for k, r in [(6, 5), (11, 6), (7, 5), (14, 6), (5, 4), (9, 6)]],
-}
+# Eight shipment tables per length. A match every 3-5 rows varies answer length.
+BUCKETS = (512, 768, 1024, 1536, 2048, 3072, 4096, 6144, 8192, 10240, 12288, 14336, 16384, 20480, 24576, 28672, 32768)
+CP2_BUCKETS = (9, 10, 11, 12)
+MATCH_STRIDES = (3, 4, 5, 4, 3, 5, 4, 3)
+VARIANTS = len(MATCH_STRIDES)
+# Samples requiring the largest CP group per 192 examples in each step.
+LONG_COUNTS = {2: (19, 25, 21, 29, 23, 27), 4: (19, 23, 17, 25, 21, 23)}
 COLORS = {"red": (200, 40, 38), "blue": (25, 65, 190), "green": (40, 150, 72), "yellow": (230, 190, 35)}
 
 
@@ -32,7 +32,7 @@ def parse_args(argv=None):
     p.add_argument("--mbs", type=int, default=12)
     p.add_argument("--ga", type=int, default=2)
     p.add_argument("--train-iters", type=int, default=6)
-    p.add_argument("--seed", type=int, default=20261215)
+    p.add_argument("--seed", type=int, default=20261223)
     args = p.parse_args(argv)
     budget = args.max_seqlen_per_rank
     if budget < 1024 or budget % 128:
@@ -65,72 +65,59 @@ def schedule(lengths, dp, budget):
     return plan
 
 
-def candidate(rng, lengths, dp, gbs, max_cp, profile):
-    if profile:
-        n4, n2, full, rounds = profile
-        ids = [0] * full + [1] * (n4 - full) + [rng.choice((2, 3, 4)) for _ in range(n2)]
-        # Estimate how many 4096-token rows to mix with the short rows (mean 560).
-        target = rounds * dp * 8192
-        room = target - sum(lengths[i] for i in ids) - dp * 1300
-        count = round((room - 560 * (gbs - len(ids))) / (4096 - 560)) + rng.randint(-3, 2)
-        ids += [5] * max(dp, count)
+def candidate(rng, dp, gbs, max_cp, step):
+    """Vary the long tail while leaving room for smaller groups in a mixed round."""
+    # Reference batches use an odd number of long samples on DP8. DP16 varies
+    # this count by one group. Core still decides whether a candidate fits.
+    target = LONG_COUNTS[max_cp][step % len(LONG_COUNTS[max_cp])]
+    count = max(1, round(target * gbs / 192))
+    # A custom batch may round to a whole number of CP4-only rounds,
+    # leaving no long sample for a mixed round.
+    if max_cp == 4:
+        if dp == 16:
+            count = max(1, count + rng.choice((-1, 1)))
+        if count % (dp // 4) == 0:
+            count -= 1
+        n2 = rng.choice((1, 2, 3)) if dp == 16 else 1
+        buckets = [16] + rng.choices([13, 14, 15, 16], weights=[1, 3, 3, 3], k=count - 1)
+        buckets += [rng.choice(CP2_BUCKETS)] + rng.choices(CP2_BUCKETS, k=n2 - 1)
     else:
-        # Vary how many full rounds precede a mix of long, medium and short rows.
-        groups = dp // max_cp
-        prefix = groups * rng.randint(0, min(3, (gbs - dp) // groups))
-        longest, shorter = (0, 1) if max_cp == 4 else (4, 3)
-        count = rng.randint(1, groups - 1)
-        ids = [longest] + [shorter] * (prefix + count - 1)
-        if max_cp == 4:
-            ids += [4] * rng.randint(1, (dp - count * max_cp - 1) // 2)
-        ids += [5] * rng.randint(0, (gbs - len(ids)) // 2)
-    ids += rng.choices(range(6, 96), k=gbs - len(ids))
+        if dp == 16:
+            count = max(1, count + 2 * rng.randint(-1, 1))
+        buckets = [12] + rng.choices(CP2_BUCKETS, k=count - 1)
+    buckets += rng.choices(range(9), weights=[11, 13, 17, 13, 13, 10, 8, 4, 2], k=gbs - len(buckets))
+    ids = [bucket * VARIANTS + rng.randrange(VARIANTS) for bucket in buckets]
     rng.shuffle(ids)
-    raw = [lengths[i] for i in ids]
-    if profile and not target - dp * 2700 < sum(raw) < target - dp * 300:
-        return None
-    return ids, raw
+    return ids
 
 
 def make_plan(args):
     budget = args.max_seqlen_per_rank
     max_cp = args.seq_length // budget
     required = {1, 2, 4} if max_cp == 4 else {1, 2}
-    lengths = [4 * budget, 3 * budget, 3 * budget // 2, 3 * budget // 2, 2 * budget, budget // 2]
-    lengths += [(320, 384, 640, 896)[i % 4] for i in range(6, 96)]
-    rng = random.Random(args.seed)
-    reference = budget == 8192 and args.mbs * args.ga == 24 and args.dp in (8, 16)
-
-    def generate(dp, steps):
-        profiles = PROFILES[max_cp, dp] if reference else []
-        rows = []
-        for step in range(steps):
-            profile = profiles[step] if step < len(profiles) else None
-            for _ in range(1500 if profile else 100):
-                batch = candidate(rng, lengths, dp, dp * args.mbs * args.ga, max_cp, profile)
-                if batch is None:
-                    continue
-                ids, raw = batch
-                plan = schedule(raw, dp, budget)
-                mixed = [i for i, sizes in enumerate(plan, 1) if set(sizes) == required]
-                if not mixed or any(set(sizes) - required for sizes in plan):
-                    continue
-                if profile and (len(plan) != profile[-1] or any(x["plan"] == plan for x in rows)):
-                    continue
-                if rows and rows[-1]["plan"] == plan:
-                    continue
-                rows.append(
-                    dict(step=step + 1, ids=ids, plan=plan, mixed=mixed, tokens=sum(raw), hist=dict(Counter(raw)))
-                )
-                break
-            else:
-                raise ValueError(f"No mixed schedule at DP{dp}, step {step + 1}. Try a larger batch or another seed.")
-        return rows
-
-    # The reference run drew all six DP8 batches before the DP16 batches from one RNG.
-    if reference and args.dp == 16:
-        generate(8, 6)
-    return generate(args.dp, args.train_iters), lengths
+    # Scale the reference buckets for custom budgets. Even the shortest
+    # conversation must fit the image, two turns and a small shipment table.
+    lengths = [max(512, length * budget // 8192) for length in BUCKETS for _ in range(VARIANTS)]
+    rng = random.Random(args.seed + args.dp + args.seq_length // 1024)
+    rows = []
+    gbs = args.dp * args.mbs * args.ga
+    for step in range(args.train_iters):
+        for _ in range(400):
+            ids = candidate(rng, args.dp, gbs, max_cp, step)
+            raw = [lengths[i] for i in ids]
+            plan = schedule(raw, args.dp, budget)
+            mixed = [i for i, sizes in enumerate(plan, 1) if set(sizes) == required]
+            if not mixed or any(set(sizes) - required for sizes in plan):
+                continue
+            if any(row["plan"] == plan for row in rows[-len(LONG_COUNTS[max_cp]):]):
+                continue
+            rows.append(
+                dict(step=step + 1, ids=ids, plan=plan, mixed=mixed, tokens=sum(raw), hist=dict(Counter(raw)))
+            )
+            break
+        else:
+            raise ValueError(f"No mixed schedule at DP{args.dp}, step {step + 1}. Try a larger batch or another seed.")
+    return rows, lengths
 
 
 def make_images():
@@ -146,29 +133,70 @@ def make_images():
     return images
 
 
-def make_sample(index, target, images, prepare):
-    color = list(images)[index % 4]
-    repeats = target - 80
-    for _ in range(6):
-        text = f"Record {index}. Read the following notes." + " note" * repeats
-        text += " What color is the square in the image?"
-        question = [{"type": "image", "image": images[color]}, {"type": "text", "text": text}]
-        answer = [{"type": "text", "text": f"The square in the center of the image is {color}."}]
-        row = {
-            "id": f"mock-{index:03d}",
-            "conversation": [
-                {"role": "user", "content": question},
-                {"role": "assistant", "content": answer},
-            ],
-        }
-        sample = prepare(row)
+def shipment_conversation(index, image, color, shipments, digits):
+    """Filter the table by the image key and optionally answer a follow-up."""
+    matched = [(j, site, units) for j, site, key, units in shipments if key == color]
+    query = (
+        "Use the square in the image as the color key. Extract every matching shipment in order. "
+        "Return the shipment ID, destination and units as a table.\nID | Site | Color | Units\n"
+        + "\n".join(f"{j} | {site} | {key} | {units}" for j, site, key, units in shipments)
+    )
+    if digits:
+        query += "\nAudit reference: " + "".join(str((index + t) % 10) for t in range(digits))
+    answer = f"The key is {color}.\nID | Site | Units\n" + "\n".join(
+        f"{j} | {site} | {units}" for j, site, units in matched
+    )
+
+    def message(role, text, picture=None):
+        content = [{"type": "image", "image": picture}] if picture else []
+        content.append({"type": "text", "text": text})
+        return {"role": role, "content": content}
+
+    turns = [message("user", query, image), message("assistant", answer)]
+    if index % 3 != 1:
+        total = sum(units for _, _, units in matched)
+        turns.append(message("user", "How many shipments matched and what was their total volume?"))
+        turns.append(message("assistant", f"{len(matched)} shipments matched, totaling {total} units."))
+    return {"id": f"item-{index}", "conversation": turns}
+
+
+def make_sample(index, target, images, prepare, seed):
+    rng = random.Random(seed + index)
+    color = list(images)[index % len(images)]
+    others = [key for key in images if key != color]
+    sites = ("Boston", "Denver", "Austin", "London", "Seattle", "Dublin")
+    stride = MATCH_STRIDES[index % VARIANTS]
+    shipments = []
+    for j in range(target // 9):
+        key = color if j % stride == index % stride else rng.choice(others)
+        shipments.append((j + 1, rng.choice(sites), key, rng.randrange(10, 99)))
+
+    def build(count, digits):
+        row = shipment_conversation(index, images[color], color, shipments[:count], digits)
+        return row, prepare(row)
+
+    # First adjust the number of complete table rows (about 17 tokens per
+    # shipment). Then close the small remaining gap with the audit ID.
+    count = max(7, (target - 154) // 17)
+    for _ in range(14):
+        _, sample = build(count, 0)
+        gap = target - sample.sequence_length
+        if 7 <= gap <= 58:
+            break
+        delta = (gap - 25) // 17
+        count += max(1, delta) if gap > 58 else min(-1, delta)
+        if not 1 <= count <= len(shipments):
+            raise ValueError(f"Cannot fit the shipment table into {target} tokens for prototype {index}")
+    digits = max(1, gap - 4)
+    for _ in range(5):
+        row, sample = build(count, digits)
         if sample.sequence_length == target:
             labels = int(sample.tensors["loss_mask"].sum())
-            if labels < 1 or "pixel_values" not in sample.tensors:
-                raise ValueError(f"Prototype {index} has no supervision or image")
+            if not 0 < labels < target or "pixel_values" not in sample.tensors:
+                raise ValueError(f"Invalid supervision or missing image for prototype {index}")
             return row, labels
-        repeats += target - sample.sequence_length
-        if repeats < 0:
+        digits += target - sample.sequence_length
+        if digits < 1:
             break
     raise ValueError(f"Cannot calibrate prototype {index} to {target} tokens with this processor")
 
@@ -202,12 +230,13 @@ def main(argv=None):
     def prepare(row):
         return adapter.prepare(row, processor)
 
-    samples = {i: make_sample(i, lengths[i], images, prepare) for i in used}
+    samples = {i: make_sample(i, lengths[i], images, prepare, args.seed) for i in used}
     out.mkdir(parents=True, exist_ok=True)
     with (out / "train.jsonl").open("x") as f:
         for step in plan:
+            step["labels"] = sum(samples[i][1] for i in step["ids"])
             for j, i in enumerate(step["ids"]):
-                row = dict(samples[i][0], id=f"mixed-dp{args.dp}-{step['step']}-{j:04d}")
+                row = dict(samples[i][0], id=f"sft-{args.dp}-{step['step']}-{j:04d}")
                 f.write(json.dumps(row) + "\n")
             print(f"Step {step['step']}: {step['tokens']} tokens, mixed rounds {step['mixed']}")
     with (out / "lengths.csv").open("x", newline="") as f:
@@ -215,6 +244,10 @@ def main(argv=None):
         writer.writerow(["prototype", "tokens", "supervised"])
         writer.writerows((i, lengths[i], samples[i][1]) for i in used)
     (out / "plan.json").write_text(json.dumps(plan, indent=2) + "\n")
+    with (out / "train.jsonl").open("rb") as f:
+        (out / "sha256").write_text(hashlib.file_digest(f, "sha256").hexdigest())
+    ratio = sum(step["labels"] for step in plan) / sum(step["tokens"] for step in plan)
+    print(f"Supervised token fraction: {ratio:.2%}")
     print(f"Wrote {sum(len(step['ids']) for step in plan)} conversations to {out}")
 
 
