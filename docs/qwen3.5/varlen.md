@@ -6,10 +6,10 @@ The `tune_*.sh` launchers call [train_qwen35_varlen.py](../../best_practice/qwen
 
 ## Prepare the Bridge image
 
-Build [Dockerfile.Qwen35_varlen_dcp_fsdp](../../dockers/Dockerfile.Qwen35_varlen_dcp_fsdp) from the repository root.
+Build [Dockerfile.Qwen35Varlen](../../dockers/Dockerfile.Qwen35Varlen) from the repository root.
 
 ```bash
-docker build -f dockers/Dockerfile.Qwen35_varlen_dcp_fsdp -t ppu-qwen35-varlen:M890 .
+docker build -f dockers/Dockerfile.Qwen35Varlen -t ppu-qwen35-varlen:M890 .
 ```
 
 Run the image with the repository, dataset, model cache and checkpoint mounted. Use paths visible inside the container.
