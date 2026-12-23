@@ -168,10 +168,10 @@ index b82f032bc..b7375cd35 100644
  def qwen2_5_collate_fn(
 diff --git a/src/megatron/bridge/models/qwen_vl/data/prepared_cache.py b/src/megatron/bridge/models/qwen_vl/data/prepared_cache.py
 new file mode 100644
-index 000000000..3e4170496
+index 000000000..daa4a0904
 --- /dev/null
 +++ b/src/megatron/bridge/models/qwen_vl/data/prepared_cache.py
-@@ -0,0 +1,174 @@
+@@ -0,0 +1,175 @@
 +# Copyright (c) 2026, NVIDIA CORPORATION.  All rights reserved.
 +#
 +# Licensed under the Apache License, Version 2.0 (the "License");
@@ -240,7 +240,8 @@ index 000000000..3e4170496
 +                        "audio",
 +                    ):
 +                        value = item.get(item["type"]) or item.get("path")
-+                        if isinstance(value, str):
++                        # Inline data URIs are already hashed with the example JSON.
++                        if isinstance(value, str) and not value.startswith("data:"):
 +                            media.add(value)
 +    for filename in sorted(media):
 +        stat = Path(filename).stat()

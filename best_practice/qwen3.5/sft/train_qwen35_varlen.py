@@ -683,8 +683,7 @@ def build_config(args: argparse.Namespace) -> ConfigContainer:
         if args.dynamic_cp and (tp == pp == 1 or dense_tp2) and not args.disable_cross_entropy_fusion and args.cross_entropy_fusion_impl:
             cfg.model.cross_entropy_loss_fusion = True
             cfg.model.cross_entropy_fusion_impl = args.cross_entropy_fusion_impl
-        if (Path(data_jsonl).resolve() == Path("/cpfs/datasets/llava-next-data/json/train.jsonl")
-                and schema_adapter is None and args.seq_length == 8192):
+        if args.prepared_sample_cache and schema_adapter is None:
             cfg.dataset.prepared_sample_cache_dir = args.prepared_sample_cache
         stage = (args.model_size == "4b" and (dp, tp, pp, cp) == (8, 1, 1, 1)) or (
             expert_ep16 and args.seq_length == 8192 and cfg.model.moe_token_dispatcher_type == "alltoall")
@@ -720,7 +719,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
 
     p.add_argument("--tuned-varlen", action="store_true", help="Use the measured Qwen3.5 varlen SFT configuration")
-    p.add_argument("--prepared-sample-cache", help="Local directory for immutable LLaVA-NeXT training tensors")
+    p.add_argument("--prepared-sample-cache", help="Local directory for native Qwen-VL training tensors (schema adapter: none)")
 
     # Parallelism
     p.add_argument("--tp", type=int, default=2, help="Tensor parallel size")
