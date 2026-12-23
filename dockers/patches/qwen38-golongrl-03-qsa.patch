@@ -1,0 +1,295 @@
+diff --git a/veomni/ops/kernels/qsa_attention/standard/tilelang.py b/veomni/ops/kernels/qsa_attention/standard/tilelang.py
+--- a/veomni/ops/kernels/qsa_attention/standard/tilelang.py
++++ b/veomni/ops/kernels/qsa_attention/standard/tilelang.py
+@@ -16,6 +16,9 @@
+ 
+ from __future__ import annotations
+ 
++import os
++
++import torch
+ from torch import Tensor
+ 
+ from .....utils import logging
+@@ -57,6 +60,37 @@
+         )
+         return eager.wrapper(query, key, value, selected_indices, scaling=scaling, dropout=dropout)
+ 
++    # Opt-in single-batch BF16 selected attention for the M890P GQA shape.
++    # The indexer already encodes global packed boundaries and causal tails.
++    if (
++        os.environ.get("VEOMNI_PPU_QSA_SELECTED_GQA") == "1"
++        and not torch.compiler.is_compiling()
++        and query.is_cuda
++        and not torch.cuda.is_current_stream_capturing()
++        and not torch.are_deterministic_algorithms_enabled()
++        and scaling is not None
++        and query.ndim == key.ndim == 4
++        and query.shape[:2] == (1, 24)
++        and key.shape[:2] == (1, 2)
++        and query.shape[3] == key.shape[3] == 256
++        and key.shape == value.shape
++        and 0 < query.shape[2] <= 32768
++        and 0 < key.shape[2] <= 65536
++        and selected_indices.shape == (1, query.shape[2], 2051)
++        and selected_indices.dtype in (torch.int32, torch.int64)
++        and query.dtype == key.dtype == value.dtype == torch.bfloat16
++    ):
++        from ..vendor.ppu_selected_gqa import _selected_attention
++
++        result = _selected_attention(
++            query[0].transpose(0, 1),
++            key[0].transpose(0, 1),
++            value[0].transpose(0, 1),
++            selected_indices[0],
++            scaling,
++        )
++        return result.unsqueeze(0), None
++
+     from ..vendor.tilelang_qsa import qsa_attn_tilelang
+ 
+     return qsa_attn_tilelang(query, key, value, selected_indices, scaling), None
+diff --git a/veomni/ops/kernels/qsa_attention/vendor/ppu_selected_gqa.py b/veomni/ops/kernels/qsa_attention/vendor/ppu_selected_gqa.py
+new file mode 100644
+--- /dev/null
++++ b/veomni/ops/kernels/qsa_attention/vendor/ppu_selected_gqa.py
+@@ -0,0 +1,239 @@
++"""PPU sparse GQA specialized for the VeOmni Qwen4-Exp indexer."""
++
++import torch
++import triton
++import triton.language as tl
++
++
++# Exact-row GQA specialization for VeOmni's preselected global token indices.
++@triton.jit
++def _selected_gqa_fwd(Q, K, V, I, O, L, SCALE, N: tl.constexpr, BK: tl.constexpr):
++    row = tl.program_id(0)
++    kv = tl.program_id(1)
++    h = tl.arange(0, 16)
++    d = tl.arange(0, 256)
++    qoff = (row * 24 + kv * 12 + h[:, None]) * 256 + d[None, :]
++    q = tl.load(Q + qoff, mask=h[:, None] < 12, other=0.0)
++    m = tl.full((16,), -float("inf"), tl.float32)
++    denom = tl.zeros((16,), tl.float32)
++    acc = tl.zeros((16, 256), tl.float32)
++    for i in range(0, tl.cdiv(N, BK)):
++        ix = i * BK + tl.arange(0, BK)
++        ids = tl.load(I + row * N + ix, mask=ix < N, other=-1)
++        valid = ids >= 0
++        off = (tl.maximum(ids, 0)[:, None] * 2 + kv) * 256 + d[None, :]
++        key = tl.load(K + off, mask=valid[:, None], other=0.0)
++        scores = tl.dot(q, tl.trans(key)) * (SCALE * 1.4426950408889634)
++        scores = tl.where(valid[None, :], scores, -float("inf"))
++        new_m = tl.maximum(m, tl.max(scores, 1))
++        safe = tl.where(new_m == -float("inf"), 0.0, new_m)
++        alpha = tl.exp2(m - safe)
++        p = tl.exp2(scores - safe[:, None])
++        val = tl.load(V + off, mask=valid[:, None], other=0.0)
++        acc = tl.dot(p.to(tl.bfloat16), val, acc * alpha[:, None])
++        denom = denom * alpha + tl.sum(p, 1)
++        m = new_m
++    z = tl.where(denom > 0.0, denom, 1.0)
++    tl.store(O + qoff, acc / z[:, None], mask=h[:, None] < 12)
++    tl.store(L + row * 24 + kv * 12 + h, tl.where(denom > 0.0, m + tl.log2(z), 0.0), mask=h < 12)
++
++
++@triton.jit
++def _selected_dq(Q, K, V, I, O, L, DO, DQ, DELTA, SCALE, N: tl.constexpr, BK: tl.constexpr):
++    row = tl.program_id(0)
++    kv = tl.program_id(1)
++    h = tl.arange(0, 16)
++    d = tl.arange(0, 256)
++    qoff = (row * 24 + kv * 12 + h[:, None]) * 256 + d[None, :]
++    q = tl.load(Q + qoff, mask=h[:, None] < 12, other=0.0)
++    grad = tl.load(DO + qoff, mask=h[:, None] < 12, other=0.0)
++    out = tl.load(O + qoff, mask=h[:, None] < 12, other=0.0)
++    delta = tl.sum(out.to(tl.float32) * grad.to(tl.float32), 1)
++    lse = tl.load(L + row * 24 + kv * 12 + h, mask=h < 12, other=0.0)
++    dq = tl.zeros((16, 256), tl.float32)
++    for i in range(0, tl.cdiv(N, BK)):
++        ix = i * BK + tl.arange(0, BK)
++        ids = tl.load(I + row * N + ix, mask=ix < N, other=-1)
++        valid = ids >= 0
++        off = (tl.maximum(ids, 0)[:, None] * 2 + kv) * 256 + d[None, :]
++        key = tl.load(K + off, mask=valid[:, None], other=0.0)
++        val = tl.load(V + off, mask=valid[:, None], other=0.0)
++        score = tl.dot(q, tl.trans(key)) * (SCALE * 1.4426950408889634)
++        p = tl.where(valid[None, :] & (h[:, None] < 12), tl.exp2(score - lse[:, None]), 0.0)
++        dp = tl.dot(grad, tl.trans(val))
++        ds = (p * (dp - delta[:, None]) * SCALE).to(tl.bfloat16)
++        dq = tl.dot(ds, key, dq)
++    tl.store(DELTA + row * 24 + kv * 12 + h, delta, mask=h < 12)
++    tl.store(DQ + qoff, dq, mask=h[:, None] < 12)
++
++
++@triton.jit
++def _selected_mask(I, Masks, T, N: tl.constexpr, KB: tl.constexpr):
++    row = tl.program_id(0)
++    ix = tl.program_id(1) * 256 + tl.arange(0, 256)
++    idx = tl.load(I + row * N + ix, ix < N, other=-1)
++    tl.atomic_or(Masks + (tl.maximum(idx, 0) // KB) * T + row, 1 << (idx % KB), mask=idx >= 0, sem="relaxed")
++
++
++@triton.jit
++def _compact_selected(Masks, Entries, Counts, T):
++    kb = tl.program_id(0)
++    row = tl.program_id(1) * 256 + tl.arange(0, 256)
++    mask = tl.load(Masks + kb * T + row, row < T, other=0)
++    valid = (mask != 0).to(tl.int32)
++    base = tl.atomic_add(Counts + kb, tl.sum(valid, 0), sem="relaxed")
++    dest = base + tl.cumsum(valid, 0) - 1
++    tl.store(Entries + kb * T + dest, (mask << 16) | row, mask=mask != 0)
++
++
++@triton.jit
++def _selected_dkv(
++    Q, K, V, L, DO, DELTA, Entries, Counts, DK, DV, T, S, SCALE, SPLITS: tl.constexpr, BQ: tl.constexpr
++):
++    kb = tl.program_id(0)
++    kv = tl.program_id(1)
++    split = tl.program_id(2)
++    # Pack 12 heads per query across adjacent dot-product tiles, without padding to 16.
++    n = tl.load(Counts + kb) * 12
++    span = tl.cdiv(n, SPLITS * BQ * 16) * BQ * 16
++    end = tl.minimum((split + 1) * span, n)
++    col = tl.arange(0, 16)
++    token = kb * 16 + col
++    d = tl.arange(0, 256)
++    off = (token[:, None] * 2 + kv) * 256 + d[None, :]
++    key = tl.load(K + off, token[:, None] < S, other=0.0)
++    val = tl.load(V + off, token[:, None] < S, other=0.0)
++    dk = tl.zeros((16, 256), tl.float32)
++    dv = tl.zeros((16, 256), tl.float32)
++    r = tl.arange(0, BQ * 16)
++
++    for start in range(split * span, end, BQ * 16):
++        j = start + r
++        head = j % 12
++        item = tl.load(Entries + kb * T + j // 12, mask=j < end, other=0)
++        qi = (item & 65535) * 24 + kv * 12 + head
++        qoff = qi[:, None] * 256 + d[None, :]
++        q = tl.load(Q + qoff)
++        grad = tl.load(DO + qoff)
++        lse = tl.load(L + qi)
++        delta = tl.load(DELTA + qi)
++        valid = ((item[:, None] >> 16) & (1 << col[None, :])) != 0
++        score = tl.dot(key, tl.trans(q)) * (SCALE * 1.4426950408889634)
++        p = tl.where(tl.trans(valid), tl.exp2(score - lse[None, :]), 0.0)
++        dp = tl.dot(val, tl.trans(grad))
++        ds = (p * (dp - delta[None, :]) * SCALE).to(tl.bfloat16)
++        dk = tl.dot(ds, q, dk)
++        dv = tl.dot(p.to(tl.bfloat16), grad, dv)
++    tl.store(DK + split * S * 512 + off, dk, token[:, None] < S)
++    tl.store(DV + split * S * 512 + off, dv, token[:, None] < S)
++
++
++def _reverse(indices, s):
++    """Gather contributing rows by KV tile, retaining a 16-bit token mask per entry."""
++    t, n = indices.shape
++    nb = triton.cdiv(s, 16)
++    masks = torch.zeros((nb, t), device=indices.device, dtype=torch.int32)
++    entries = torch.empty_like(masks)
++    counts = torch.zeros(nb, device=indices.device, dtype=torch.int32)
++    _selected_mask[(t, triton.cdiv(n, 256))](indices, masks, t, n, 16)
++    _compact_selected[(nb, triton.cdiv(t, 256))](masks, entries, counts, t)
++    return entries, counts
++
++
++class _SelectedGQA(torch.autograd.Function):
++    """Single-sequence view of the local Q shard and the full KV sequence."""
++
++    @staticmethod
++    def forward(ctx, q, k, v, indices, scale):
++        out = torch.empty_like(q)
++        lse = torch.empty(q.shape[:2], device=q.device, dtype=torch.float32)
++        _selected_gqa_fwd[(q.shape[0], 2)](
++            q, k, v, indices, out, lse, scale, indices.shape[1], 64, num_warps=2, num_stages=1
++        )
++        ctx.save_for_backward(q, k, v, indices, out, lse)
++        ctx.scale = scale
++        return out
++
++    @staticmethod
++    def backward(ctx, grad):
++        q, k, v, indices, out, lse = ctx.saved_tensors
++        grad = grad.contiguous()
++        dq = torch.empty_like(q)
++        delta = torch.empty_like(lse)
++        t, s = q.shape[0], k.shape[0]
++        _selected_dq[(t, 2)](
++            q,
++            k,
++            v,
++            indices,
++            out,
++            lse,
++            grad,
++            dq,
++            delta,
++            ctx.scale,
++            indices.shape[1],
++            32,
++            num_warps=2,
++            num_stages=1,
++        )
++        entries, counts = _reverse(indices, s)
++        splits = 4
++        dk = torch.empty((splits, *k.shape), device=k.device, dtype=torch.float32)
++        dv = torch.empty_like(dk)
++        _selected_dkv[(triton.cdiv(s, 16), 2, splits)](
++            q,
++            k,
++            v,
++            lse,
++            grad,
++            delta,
++            entries,
++            counts,
++            dk,
++            dv,
++            t,
++            s,
++            ctx.scale,
++            splits,
++            2,
++            num_warps=2,
++            num_stages=2,
++        )
++        return dq, dk.sum(0).to(k.dtype), dv.sum(0).to(v.dtype), None, None
++
++
++def _selected_attention(q, k, v, indices, scale):
++    """Opt-in BF16 M890P path. Valid global token ids must be unique per row.
++
++    The caller supplies causal/packed selection with -1 padding. Reverse metadata
++    uses an int32 per (KV tile, Q row) and packs the row id into its low 16 bits.
++    Floating-point reduction order can vary with integer list compaction.
++    """
++    if (
++        q.ndim != 3
++        or q.shape[1:] != (24, 256)
++        or k.ndim != 3
++        or k.shape[1:] != (2, 256)
++        or k.shape != v.shape
++    ):
++        raise ValueError("Expected Q[T,24,256], K/V[S,2,256]")
++    if not q.is_cuda or not all(x.dtype == torch.bfloat16 and x.device == q.device for x in (q, k, v)):
++        raise ValueError("Expected BF16 Q/K/V on the same accelerator")
++    if (
++        indices.ndim != 2
++        or indices.shape[0] != q.shape[0]
++        or indices.device != q.device
++        or indices.dtype not in (torch.int32, torch.int64)
++    ):
++        raise ValueError("Expected integer indices[T,N] on the Q device")
++    if not (0 < q.shape[0] <= 32768 and 0 < k.shape[0] <= 65536 and 0 < indices.shape[1] <= 2051):
++        raise ValueError("Selected GQA supports up to 32K query and 64K KV tokens and 2051 slots")
++    if torch.any((indices < -1) | (indices >= k.shape[0])):
++        raise ValueError("Invalid global KV index")
++    if torch.are_deterministic_algorithms_enabled():
++        raise RuntimeError("Selected GQA does not guarantee deterministic dK/dV reductions")
++    with torch.cuda.device(q.device):
++        return _SelectedGQA.apply(
++            q.contiguous(), k.contiguous(), v.contiguous(), indices.int().contiguous(), float(scale)
++        )

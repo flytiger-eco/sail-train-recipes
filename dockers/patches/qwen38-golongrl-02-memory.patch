@@ -1,0 +1,259 @@
+diff --git a/veomni/models/transformers/qwen4_exp/modeling_qwen4_exp.py b/veomni/models/transformers/qwen4_exp/modeling_qwen4_exp.py
+--- a/veomni/models/transformers/qwen4_exp/modeling_qwen4_exp.py
++++ b/veomni/models/transformers/qwen4_exp/modeling_qwen4_exp.py
+@@ -1661,7 +1661,15 @@
+         # --- Patch.3: Apply VeOmni PLE input preprocessing. ---
+         first_embedding = self.ngram_embedding["shard_0"]
+         first_weight = first_embedding.weight
+-        persistent_2d = hasattr(first_weight, "placements") and len(first_weight.placements) == 2
++        import os
++
++        cpu_rows = os.getenv("VEOMNI_PPU_FROZEN_PLE_CPU") == "1"
++        staged = getattr(self, "_ppu_cpu_local", False)
++        if staged and not cpu_rows:
++            raise RuntimeError("Frozen PLE offload must remain enabled during the run.")
++        persistent_2d = staged or (hasattr(first_weight, "placements") and len(first_weight.placements) == 2)
++        if cpu_rows and not persistent_2d:
++            raise RuntimeError("Only persistent, two-dimensional frozen PLE shards are supported.")
+         if persistent_2d:
+             ple_mesh = parallel_state.extra_parallel_fsdp_device_mesh["ple"]
+             ple_fsdp_size = ple_mesh.size(0)
+@@ -1677,7 +1685,7 @@
+         if not dist.is_initialized() or dist.get_world_size(group) != group_size:
+             raise RuntimeError("Qwen4-Exp PLE parallel lookup requires an initialized 'ple' process group.")
+         local_rows = self.padded_rows_per_shard // ple_size
+-        local_weight = first_weight.to_local() if persistent_2d else first_weight
++        local_weight = first_weight.to_local() if persistent_2d and not staged else first_weight
+         expected_local_cols = first_embedding.embedding_dim // ple_fsdp_size
+         if tuple(local_weight.shape) != (local_rows, expected_local_cols):
+             raise RuntimeError(
+@@ -1719,11 +1727,40 @@
+             group=group,
+         )
+         # --- Patch.5: Use the VeOmni PLE lookup path. ---
+-        local_output = self._lookup_local_rows(
+-            received_requests[:, 0],
+-            received_requests[:, 1],
+-            output_dtype=output_dtype,
+-        )
++        if cpu_rows:
++            # Only frozen tables are eligible. Preserve
++            # both routing dimensions but keep just the local rows on the host.
++            check_rows = None
++            if not staged:
++                if any(e.weight.requires_grad or e.weight.dtype != torch.bfloat16
++                       or len(getattr(e.weight, "placements", ())) != 2
++                       for e in self.ngram_embedding.values()):
++                    raise RuntimeError("Expected frozen two-dimensional BF16 shards.")
++                # Check every table before replacing any DTensor. Two nodes split columns as well as rows.
++                if any(e.weight.placements != first_weight.placements
++                       or tuple(e.weight.to_local().shape) != (local_rows, expected_local_cols)
++                       for e in self.ngram_embedding.values()):
++                    raise RuntimeError("Frozen PLE tables must share the local row and column partition.")
++                check_rows = self._lookup_local_rows(
++                    received_requests[:, 0], received_requests[:, 1], output_dtype=output_dtype
++                )
++                for table in self.ngram_embedding.values():
++                    host = table.weight.to_local().detach().cpu()
++                    table.weight = nn.Parameter(host, requires_grad=False)
++                self._ppu_cpu_local = True
++            requests_cpu = received_requests.cpu()
++            local_output = self._lookup_local_rows(
++                requests_cpu[:, 0], requests_cpu[:, 1], output_dtype=output_dtype
++            ).to(received_requests.device)
++            if check_rows is not None:
++                if not torch.equal(local_output, check_rows):
++                    raise RuntimeError("Frozen PLE CPU rows differ from device lookup")
++        else:
++            local_output = self._lookup_local_rows(
++                received_requests[:, 0],
++                received_requests[:, 1],
++                output_dtype=output_dtype,
++            )
+         # --- Patch.5 ---
+         returned_output = all_to_all(group, local_output, send_counts, recv_counts)
+ 
+diff --git a/veomni/optim/optimizer.py b/veomni/optim/optimizer.py
+--- a/veomni/optim/optimizer.py
++++ b/veomni/optim/optimizer.py
+@@ -977,7 +977,16 @@
+         if extra_parallel_groups[para]:
+             optimizer_dict[para] = _build(extra_parallel_groups[para])
+     if non_extra_parallel_groups:
+-        optimizer_dict["non_extra_parallel"] = _build(non_extra_parallel_groups)
++        import os
++        if os.getenv("VERL_PPU_RESIDENT_DENSE") == "1":
++            if optimizer_type != "adamw" or not fused:
++                raise RuntimeError("PPU resident dense state requires fused AdamW")
++            # Keep the small dense leaf on-device, preserving AdamW parameter groups.
++            optimizer_dict["non_extra_parallel"] = AdamW(
++                non_extra_parallel_groups, lr, betas, eps, weight_decay, fused=True, foreach=False
++            )
++        else:
++            optimizer_dict["non_extra_parallel"] = _build(non_extra_parallel_groups)
+ 
+     # cache for ExtraParallel-aware grad clipping helpers
+     model._extra_parallel_param_groups = {
+diff --git a/veomni/optim/swap_adamw.py b/veomni/optim/swap_adamw.py
+--- a/veomni/optim/swap_adamw.py
++++ b/veomni/optim/swap_adamw.py
+@@ -224,6 +224,28 @@
+         unsupported call), so all three fall back here.
+         """
+         shape = tuple(local_shard.shape)
++        # Keep a bounded subset of the FP32 states in the local
++        # file cache. Files are private, zero-filled and unlinked on creation.
++        import os
++        scratch = os.environ.get("VERL_PPU_SWAP_SCRATCH")
++        if scratch and local_shard.numel():
++            import tempfile
++            import mmap
++            if not hasattr(self, "_file_states"):
++                self._file_states = {}
++                self._file_bytes = 0
++            size = local_shard.numel() * local_shard.element_size()
++            limit = int(os.environ.get("VERL_PPU_SWAP_FILE_MIB", "16384")) << 20
++            if self._file_bytes + size <= limit:
++                with tempfile.TemporaryFile(dir=scratch) as f:
++                    os.posix_fallocate(f.fileno(), 0, size)
++                    pages = mmap.mmap(f.fileno(), size, access=mmap.ACCESS_WRITE)
++                # The file-backed tensor is never resized. Checkpoint state_dict()
++                # reads the ordinary CPU tensor through the same DTensor wrapper.
++                tensor = torch.frombuffer(pages, dtype=local_shard.dtype).view(shape)
++                self._file_states[id(tensor)] = pages
++                self._file_bytes += size
++                return tensor
+         try:
+             return torch.zeros(shape, dtype=local_shard.dtype, device="cpu", pin_memory=self.pin_memory)
+         except (RuntimeError, NotImplementedError, TypeError):
+@@ -248,6 +270,12 @@
+                 self._group_by_param[p] = group
+                 local_shard = _to_local(p)
+                 self._param_bytes[p] = sum(local_shard.numel() * local_shard.element_size() for _ in self._state_keys)
++
++        # The existing step() initializes every active parameter before swapping.
++        # Keep the first forward and its compilation free of moment storage.
++        import os
++        if os.getenv("VERL_PPU_LAZY_MOMENTS") == "1":
++            return
+ 
+         # Frozen parameters get their state on the first step that sees a
+         # gradient, as stock AdamW does (see ``_ensure_param_state``).
+@@ -500,7 +528,8 @@
+             local_shard = self._device_states[p][key]
+             if _storage_nbytes(local_shard) == 0:
+                 local_shard.untyped_storage().resize_(host_tensor.numel() * host_tensor.element_size())
+-            local_shard.copy_(host_tensor, non_blocking=self._use_streams)
++            on_disk = id(host_tensor) in getattr(self, "_file_states", {})
++            local_shard.copy_(host_tensor, non_blocking=self._use_streams and not on_disk)
+         if self._use_streams:
+             self._swap_in_events[p] = get_current_stream().record_event()
+ 
+@@ -510,7 +539,14 @@
+             local_shard = self._device_states[p][key]
+             if _storage_nbytes(local_shard) == 0:
+                 continue
+-            host_tensor.copy_(local_shard, non_blocking=self._use_streams)
++            pages = getattr(self, "_file_states", {}).get(id(host_tensor))
++            host_tensor.copy_(local_shard, non_blocking=self._use_streams and pages is None)
++            if pages is not None:
++                # The blocking copy above runs after the normal out-stream wait.
++                # Bound dirty pages before making this block reclaimable.
++                pages.flush()
++                import mmap
++                pages.madvise(mmap.MADV_DONTNEED)
+             self._pending_free.append(local_shard)
+ 
+     def _swap_out_param_on_out_stream(self, p: Tensor) -> None:
+@@ -662,6 +698,14 @@
+         if closure is not None:
+             with torch.enable_grad():
+                 loss = closure()
++
++        import os
++        lazy = os.getenv("VERL_PPU_LAZY_MOMENTS") == "1"
++        if lazy and not self._host_states:
++            import gc
++            import ctypes
++            gc.collect()
++            ctypes.CDLL("libc.so.6").malloc_trim(0)
+ 
+         active: list[Tensor] = []
+         for param in self._group_by_param:
+diff --git a/verl/workers/engine/veomni/ppu_swap.py b/verl/workers/engine/veomni/ppu_swap.py
+new file mode 100644
+--- /dev/null
++++ b/verl/workers/engine/veomni/ppu_swap.py
+@@ -0,0 +1,29 @@
++"""PPU state staging for the pinned VeOmni version."""
++
++import os
++from pathlib import Path
++
++import torch
++
++
++def swap_config():
++    from veomni.arguments.arguments_types import OptimizerConfig
++
++    dist = torch.distributed
++    dist.barrier()
++    available = next(
++        row for row in Path("/proc/meminfo").read_text().splitlines() if row.startswith("MemAvailable:")
++    )
++    host = int(available.split()[1]) * 1024
++    limit = Path("/sys/fs/cgroup/memory.max")
++    if limit.is_file() and limit.read_text().strip() != "max":
++        host = min(host, int(limit.read_text()) - int(limit.with_name("memory.current").read_text()))
++    floor = torch.tensor([host], dtype=torch.long, device="cuda")
++    dist.all_reduce(floor, op=dist.ReduceOp.MIN)
++    minimum = 1650 if dist.get_world_size() == 8 else 1100
++    if floor.item() < minimum * 2**30:
++        raise RuntimeError(f"Host memory below the tested deployment guard of {minimum} GiB")
++    fraction = float(os.getenv("VERL_PPU_SWAP_FRACTION", "0.14"))
++    return OptimizerConfig(
++        state_offload="cpu", state_offload_device_memory_fraction=fraction, state_offload_pin_memory=True
++    )
+diff --git a/verl/workers/engine/veomni/transformer_impl.py b/verl/workers/engine/veomni/transformer_impl.py
+--- a/verl/workers/engine/veomni/transformer_impl.py
++++ b/verl/workers/engine/veomni/transformer_impl.py
+@@ -376,6 +376,16 @@
+             # host, where foreach AdamW materializes a temporary as large as the local fp32
+             # parameters at every step; the fused CPU kernel computes the same update in place.
+             optimizer_kwargs.setdefault("fused", True)
++        import os as ppu_environ
++        use_swap = ppu_environ.getenv("VERL_PPU_SWAP_ADAMW") == "1"
++        if use_swap:
++            from verl.workers.engine.veomni.ppu_swap import swap_config
++
++            if self._is_offload_optimizer or self.engine_config.enable_fsdp_offload:
++                raise ValueError("SwapAdamW requires optimizer_offload=False and enable_fsdp_offload=False")
++            if "optimizer_config" in optimizer_kwargs:
++                raise ValueError("Conflicting optimizer_config for SwapAdamW")
++            optimizer_kwargs["optimizer_config"] = swap_config()
+         optimizer = build_optimizer(module, **optimizer_kwargs)
+         get_optimizer_pre_hook = getattr(module, "get_optimizer_pre_hook", None)
+         if get_optimizer_pre_hook is not None:
+@@ -750,7 +760,21 @@
+         # per-DTensor .to(device).full_tensor() in export_weights() stages each shard
+         # instead, so the manual whole-model move is unnecessary under CPU offload.
+         manual_offload = not getattr(self, "_uses_fsdp2_cpu_offload_policy", False)
+-        if manual_offload:
++        import os
++        cpu_ple = os.environ.get("VEOMNI_PPU_FROZEN_PLE_CPU") == "1"
++        if cpu_ple:
++            # The actor already keeps every trainable shard on device.
++            # model.to(device) here would also reload the host-only PLE tables.
++            if self._is_offload_param or not manual_offload or not self.engine_config.freeze_ple_embeddings:
++                raise RuntimeError("CPU PLE requires frozen tables and resident actor shards")
++            if not skip_frozen_ple:
++                raise RuntimeError("Full checkpoint export is unsupported with local CPU PLE tables")
++            from veomni.models.frozen_ple import has_frozen_ple_embeddings
++            if not has_frozen_ple_embeddings(self.module):
++                raise RuntimeError("Cannot skip trainable or missing PLE tables")
++            if hasattr(get_checkpoint_tensor_converter(self.module), "export_weights"):
++                raise RuntimeError("CPU PLE requires VeOmni's frozen-table-filtering exporter")
++        elif manual_offload:
+             load_veomni_model_to_gpu(self.module)
+ 
+         converter = get_checkpoint_tensor_converter(self.module)

@@ -1,0 +1,268 @@
+diff --git a/veomni/models/transformers/qwen4_exp/modeling_qwen4_exp.py b/veomni/models/transformers/qwen4_exp/modeling_qwen4_exp.py
+--- a/veomni/models/transformers/qwen4_exp/modeling_qwen4_exp.py
++++ b/veomni/models/transformers/qwen4_exp/modeling_qwen4_exp.py
+@@ -374,6 +374,29 @@
+         return out.flatten(-2) if self.group_size is not None else out
+ 
+     def forward(self, x):
++        import os
++
++        if (
++            not torch.compiler.is_compiling()
++            and os.environ.get("VEOMNI_PPU_HC_RMS") == "1"
++            and x.is_cuda
++            and x.dtype == torch.bfloat16
++            and x.is_contiguous()
++            and x.ndim == 3
++            and x.shape[0] == 1
++            and 0 < x.shape[1] <= 32768
++            and x.shape[2] == 10240
++            and not torch.cuda.is_current_stream_capturing()
++            and self.group_size == 2560
++            and self.weight.shape == (10240,)
++            and self.weight.device == x.device
++            and self.weight.dtype == x.dtype
++            and self.weight.is_contiguous()
++        ):
++            with torch.cuda.device(x.device):
++                from .ppu_hc_rms import OffsetRMS
++
++                return OffsetRMS.apply(x, self.weight, self.eps)
+         return self.veomni_rms_norm(x, self.weight, eps=self.eps, group_size=self.group_size)
+ 
+     def extra_repr(self):
+@@ -2023,6 +2046,33 @@
+ # ======================================================================
+ 
+ 
++def _hc_inject(residual, x, gate):
++    import os
++
++    if (
++        not torch.compiler.is_compiling()
++        and os.environ.get("VEOMNI_PPU_HC_INJECT") == "1"
++        and residual.is_cuda
++        and residual.dtype == torch.bfloat16
++        and residual.is_contiguous()
++        and residual.ndim == 3
++        and residual.shape[0] == 1
++        and 0 < residual.shape[1] <= 32768
++        and residual.shape[2] == 10240
++        and not torch.cuda.is_current_stream_capturing()
++        and x.shape == (1, residual.shape[1], 2560)
++        and gate.shape == (1, residual.shape[1], 4)
++        and x.device == gate.device == residual.device
++        and x.dtype == gate.dtype == residual.dtype
++        and x.is_contiguous() and gate.is_contiguous()
++    ):
++        with torch.cuda.device(residual.device):
++            from .ppu_hc_inject import inject
++
++            return inject(residual, x, gate)
++    return residual + (x.unsqueeze(-2) * gate.unsqueeze(-1)).flatten(-2)
++
++
+ class Qwen4ExpTextDecoderLayer(GradientCheckpointingLayer):
+     def __init__(self, config: Qwen4ExpTextConfig, layer_idx: int):
+         super().__init__()
+@@ -2104,14 +2154,12 @@
+                 **kwargs,
+             )
+ 
+-        injection = hidden_states.unsqueeze(-2) * injection_weights.unsqueeze(-1)
+-        hidden_states = hyper_input + injection.flatten(-2)
++        hidden_states = _hc_inject(hyper_input, hidden_states, injection_weights)
+ 
+         hidden_states, hyper_input, injection_weights = self.mlp_hyper_connection(hidden_states)
+         hidden_states = self.mlp(hidden_states)
+ 
+-        injection = hidden_states.unsqueeze(-2) * injection_weights.unsqueeze(-1)
+-        hidden_states = hyper_input + injection.flatten(-2)
++        hidden_states = _hc_inject(hyper_input, hidden_states, injection_weights)
+         return hidden_states
+ 
+ 
+diff --git a/veomni/models/transformers/qwen4_exp/ppu_hc_inject.py b/veomni/models/transformers/qwen4_exp/ppu_hc_inject.py
+new file mode 100644
+--- /dev/null
++++ b/veomni/models/transformers/qwen4_exp/ppu_hc_inject.py
+@@ -0,0 +1,51 @@
++"""Four-stream residual injection. The residual gradient is the unchanged upstream tensor."""
++
++import torch
++import triton
++import triton.language as tl
++
++
++@triton.jit
++def _inject(R, X, W, Y, B: tl.constexpr):
++    m = tl.program_id(0)
++    j = tl.program_id(1) * B + tl.arange(0, B)
++    x = tl.load(X + m // 4 * 2560 + j).to(tl.float32)
++    w = tl.load(W + m).to(tl.float32)
++    r = tl.load(R + m * 2560 + j).to(tl.float32)
++    val = (x * w).to(tl.bfloat16, fp_downcast_rounding="rtne").to(tl.float32)
++    tl.store(Y + m * 2560 + j, r + val)
++
++
++@triton.jit
++def _inject_b(G, X, W, DX, DW):
++    t = tl.program_id(0)
++    j = tl.arange(0, 4096)
++    x = tl.load(X + t * 2560 + j, j < 2560, other=0.0).to(tl.float32)
++    dx = tl.zeros((4096,), tl.float32)
++    for i in tl.static_range(4):
++        m = t * 4 + i
++        w = tl.load(W + m).to(tl.float32)
++        g = tl.load(G + m * 2560 + j, j < 2560, other=0.0).to(tl.float32)
++        dx += (g * w).to(tl.bfloat16).to(tl.float32)
++        dw = tl.sum((x * g).to(tl.bfloat16).to(tl.float32), 0)
++        tl.store(DW + m, dw)
++    tl.store(DX + t * 2560 + j, dx, j < 2560)
++
++
++class Inject(torch.autograd.Function):
++    @staticmethod
++    def forward(ctx, r, x, g):
++        y = torch.empty_like(r)
++        _inject[x.shape[1] * 4, 5](r, x, g, y, 512, num_warps=2, enable_fp_fusion=False)
++        ctx.save_for_backward(x, g)
++        return y
++
++    @staticmethod
++    def backward(ctx, dy):
++        x, g = ctx.saved_tensors
++        dx, dg = (torch.empty_like(x), torch.empty_like(g))
++        _inject_b[x.shape[1],](dy.contiguous(), x, g, dx, dg, num_warps=8)
++        return (dy, dx, dg)
++
++
++inject = Inject.apply
+diff --git a/veomni/models/transformers/qwen4_exp/ppu_hc_rms.py b/veomni/models/transformers/qwen4_exp/ppu_hc_rms.py
+new file mode 100644
+--- /dev/null
++++ b/veomni/models/transformers/qwen4_exp/ppu_hc_rms.py
+@@ -0,0 +1,73 @@
++"""Four independent offset RMS groups. Each program accumulates its own FP32 dWeight partial."""
++
++import torch
++import triton
++import triton.language as tl
++
++
++@triton.jit
++def _rms_f(X, W, Y, R, eps, D: tl.constexpr):
++    m = tl.program_id(0)
++    j = tl.arange(0, 4096)
++    x = tl.load(X + m * D + j, j < D, other=0.0).to(tl.float32)
++    w = tl.load(W + m % 4 * D + j, j < D, other=0.0).to(tl.float32)
++    r = tl.rsqrt(tl.sum(x * x, 0) / D + eps)
++    tl.store(Y + m * D + j, x * r * (1.0 + w), j < D)
++    tl.store(R + m, r)
++
++
++@triton.jit
++def _rms_b(X, W, R, DY, DX, P, T, D: tl.constexpr):
++    pid = tl.program_id(0)
++    col = tl.arange(0, 4096)
++    w = 1.0 + tl.load(W + pid % 4 * D + col, col < D, other=0.0).to(tl.float32)
++    dw = tl.zeros((4096,), tl.float32)
++    for m in range(pid, T * 4, tl.num_programs(0)):
++        idx = m * D + col
++        r = tl.load(R + m)
++        x = tl.load(X + idx, col < D, other=0.0).to(tl.float32)
++        dy = tl.load(DY + idx, col < D, other=0.0).to(tl.float32)
++        u = dy * w
++        dot = tl.sum(u * x, 0)
++        dx = r * u - r * r * r / D * x * dot
++        tl.store(DX + idx, dx, col < D)
++        dw += dy * (x * r)
++    tl.store(P + pid * D + col, dw, col < D)
++
++
++def forward(x, weight, *, eps, group_size):
++    assert (
++        x.is_contiguous()
++        and weight.is_contiguous()
++        and (x.shape[-1] == 10240)
++        and (weight.numel() == 10240)
++        and (group_size == 2560)
++    )
++    y = torch.empty_like(x)
++    r = torch.empty(x.numel() // 2560, device=x.device, dtype=torch.float32)
++    _rms_f[r.numel(),](x, weight, y, r, eps, 2560, num_warps=4)
++    return (y, (x, weight, r))
++
++
++def backward(grad_output, saved):
++    x, w, r = saved
++    dx = torch.empty_like(x)
++    n = min(256, x.numel() // 10240)
++    partial = torch.empty(n, 10240, device=x.device, dtype=torch.float32)
++    _rms_b[4 * n,](
++        x, w, r, grad_output.contiguous(), dx, partial, r.numel() // 4, 2560, num_warps=8, num_stages=1
++    )
++    return (dx, partial.sum(0).to(w.dtype).view_as(w))
++
++
++class OffsetRMS(torch.autograd.Function):
++    @staticmethod
++    def forward(ctx, x, w, eps):
++        y, saved = forward(x, w, eps=eps, group_size=2560)
++        ctx.save_for_backward(*saved)
++        return y
++
++    @staticmethod
++    def backward(ctx, dy):
++        dx, dw = backward(dy, ctx.saved_tensors)
++        return (dx, dw, None)
+diff --git a/verl/workers/engine_workers.py b/verl/workers/engine_workers.py
+--- a/verl/workers/engine_workers.py
++++ b/verl/workers/engine_workers.py
+@@ -125,6 +125,9 @@
+         initialize_global_process_group_ray(timeout_second=None)
+ 
+         set_numa_affinity()
++        from verl.workers.ppu_affinity import bind_local_worker
++
++        bind_local_worker()
+ 
+         self.config = config
+         self.model_config = self.config.model_config
+diff --git a/verl/workers/ppu_affinity.py b/verl/workers/ppu_affinity.py
+new file mode 100644
+--- /dev/null
++++ b/verl/workers/ppu_affinity.py
+@@ -0,0 +1,32 @@
++"""Bind only on host layouts validated by the launch script."""
++
++import os
++from pathlib import Path
++
++
++def bind_local_worker():
++    layout = os.getenv("VERL_PPU_BIND_LAYOUT", "off")
++    if layout == "off":
++        return
++    import ray
++    import torch
++
++    card = int(ray.get_runtime_context().get_accelerator_ids()["GPU"][0])
++    if layout == "810e" and 0 <= card < 16:
++        start = (48 if card % 8 < 4 else 0) + 6 * (card % 4 + 4 * (card // 8))
++        width, smt = 6, 96
++    elif layout == "m890p" and 0 <= card < 8:
++        start = (64 if card < 4 else 0) + 16 * (card % 4)
++        width, smt = 16, 128
++    else:
++        raise ValueError(f"Unexpected layout {layout} or device {card}")
++    cores = set(range(start, start + width))
++    cpus = cores | {cpu + smt for cpu in cores}
++    if not cpus <= os.sched_getaffinity(0):
++        raise RuntimeError(f"CPU set does not allow {sorted(cpus)}")
++    for task in Path("/proc/self/task").iterdir():
++        try:
++            os.sched_setaffinity(int(task.name), cpus)
++        except ProcessLookupError:
++            pass
++    torch.set_num_threads(int(os.environ["OMP_NUM_THREADS"]))
