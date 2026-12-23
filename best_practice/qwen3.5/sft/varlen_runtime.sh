@@ -1,9 +1,6 @@
 #!/usr/bin/env bash
 # Shared paths and worker arguments for the Qwen3.5 SFT scripts.
 PPU_RECIPES_ROOT="${PPU_RECIPES_ROOT:-$(cd "${SCRIPT_DIR_LOCAL}/../../../.." && pwd)}"
-if [[ -z "${VIRTUAL_ENV:-}" && -r /opt/qwen35-te218/bin/activate ]]; then
-    source /opt/qwen35-te218/bin/activate
-fi
 if [[ -z "${NCCL_HOME:-}" && -r /usr/local/pccl/envsetup.sh ]]; then
     export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}" LIBRARY_PATH="${LIBRARY_PATH:-}"
     source /usr/local/pccl/envsetup.sh
@@ -20,7 +17,7 @@ fi
 export MEGATRON_CORE_ROOT="${MEGATRON_CORE_ROOT:-}" MEGATRON_BRIDGE_ROOT="${MEGATRON_BRIDGE_ROOT:-}"
 if [[ -n "$MEGATRON_CORE_ROOT" || -n "$MEGATRON_BRIDGE_ROOT" ]]; then
     if [[ ! -d "$MEGATRON_CORE_ROOT/megatron/core" || ! -d "$MEGATRON_BRIDGE_ROOT/src/megatron/bridge" ]]; then
-        echo "请同时指定有效的 MEGATRON_CORE_ROOT 和 MEGATRON_BRIDGE_ROOT，或将两者留空。" >&2
+        echo "Set both MEGATRON_CORE_ROOT and MEGATRON_BRIDGE_ROOT to valid directories, or leave both unset." >&2
         exit 2
     fi
     export PYTHONPATH="$MEGATRON_BRIDGE_ROOT:$MEGATRON_CORE_ROOT:$MEGATRON_BRIDGE_ROOT/src:$PPU_RECIPES_ROOT/model_prof${PYTHONPATH:+:$PYTHONPATH}"
