@@ -110,7 +110,7 @@ export OUTPUT_DIR="$MOCK_ROOT/run-2b-$SEQ_LEN"
 bash tune_2b.sh
 ```
 
-For 4B, 9B or 27B, use the matching processor and launcher, a fresh directory and the topology in the table. For 27B, generate once and launch on both nodes with their respective ranks. To check the planner without training, run `python -m unittest test_generate_varlen_mock` in the same directory.
+For 4B, 9B or 27B, use the matching processor and launcher, a fresh directory and the topology in the table. For 27B, generate once and launch on both nodes with their respective ranks.
 
 The 2B launcher now defaults to 16,384 tokens per rank. The explicit 8,192 above
 reproduces the original CP coverage. Use 16,384 for the throughput profile. The
