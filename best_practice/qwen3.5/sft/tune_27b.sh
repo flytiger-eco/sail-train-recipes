@@ -38,9 +38,10 @@ NUM_WORKERS="${NUM_WORKERS:-0}"
 PRETRAINED_CHECKPOINT="${PRETRAINED_CHECKPOINT:-${PPU_RECIPES_ROOT}/output/megatron_checkpoints/Qwen3.5-27B-fsdp-dtensor}"
 TAG_SUFFIX="${TAG_SUFFIX:-}"
 SAVE_INTERVAL="${SAVE_INTERVAL:-0}"
-# Opt in with FSDP_SHARDING_STRATEGY=optim_grads_params. Keep GBS=192
-# on 16 devices and leave enough space to disable activation recomputation.
-if [[ "${FSDP:-1}:${DYNAMIC_CP:-1}:${FSDP_SHARDING_STRATEGY:-optim_grads}" == 1:1:optim_grads_params ]]; then
+# Default to TP1 ZeRO-3 for Dynamic CP. Use optim_grads for text-only or empty packs.
+if [[ "${FSDP:-1}:${DYNAMIC_CP:-1}:${TP:-1}" == 1:1:1 &&
+      "${FSDP_SHARDING_STRATEGY:-optim_grads_params}" == optim_grads_params ]]; then
+    FSDP_SHARDING_STRATEGY=optim_grads_params
     TP="${TP:-1}"
     MBS="${MBS:-6}"
     GA="${GA:-2}"
@@ -57,8 +58,7 @@ PP="${PP:-1}"
 CP="${CP:-1}"
 DYNAMIC_CP="${DYNAMIC_CP:-1}"
 
-# FSDP ZeRO-2 + grad/param overlap are the defaults for this sweep; append any
-# extra entrypoint flags through EXTRA_ARGS.
+# Append extra entrypoint flags through EXTRA_ARGS.
 TE_ARGS="--cross-entropy-fusion-impl te"
 EXTRA_ARGS="${EXTRA_ARGS:-$TE_ARGS}"
 source "${SCRIPT_DIR_LOCAL}/varlen_parallel_config.sh"
