@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Variable-length SFT tuning for Qwen3.5-VL 4B (dense) — LLaVA-NeXT-Data
+# Variable-length SFT tuning for Qwen3.5-VL 4B (dense)
 # In-batch packing / THD + vlm_step; GBS = MBS * DP * GA.
 # Usage: ENABLE_ASYS=1 PROFILE_RANGE=20,20 bash tune_4b.sh
 # Logs: $LOG_DIR/<tag>/train_node<RANK>.log; TensorBoard: $OUTPUT_DIR/<tag>/.
@@ -17,7 +17,8 @@ source "${SCRIPT_DIR_LOCAL}/varlen_runtime.sh"
 
 # ─── User config ────────────────────────────────────────────────────────────
 MODEL_SIZE="4b"
-OUTPUT_DIR="${OUTPUT_DIR:-${PPU_RECIPES_ROOT}/output/llava_next_4b}"
+set_varlen_data_defaults
+OUTPUT_DIR="${OUTPUT_DIR:-${PPU_RECIPES_ROOT}/output/varlen_${MODEL_SIZE}}"
 LOG_DIR="${LOG_DIR:-${PPU_RECIPES_ROOT}/logs}"
 NPROC="${NPROC:-8}"
 NNODES="${NNODES:-1}"
@@ -27,7 +28,6 @@ MASTER_PORT="${MASTER_PORT:-29501}"
 TRAIN_ITERS="${TRAIN_ITERS:-24}"
 LOG_INTERVAL="${LOG_INTERVAL:-1}"
 
-DATA_DIR="${DATA_DIR:-/cpfs/datasets/llava-next-data/json}"
 SCHEMA_ADAPTER="${SCHEMA_ADAPTER:-none}"
 SEQ_LEN="${SEQ_LEN:-8192}"
 NUM_WORKERS="${NUM_WORKERS:-0}"
@@ -206,5 +206,5 @@ if [[ -n "$PRETRAINED_CHECKPOINT" ]]; then
     MODE="sft"
 fi
 
-run_exp "llava_next_${MODEL_SIZE}_${MODE}_${SEQ_LEN}seq_${MBS}mbs_${GA}ga_tp${TP}_cp${CP}_${PARALLEL_TAG}${TAG_SUFFIX}" \
+run_exp "varlen_${MODEL_SIZE}_${MODE}_${SEQ_LEN}seq_${MBS}mbs_${GA}ga_tp${TP}_cp${CP}_${PARALLEL_TAG}${TAG_SUFFIX}" \
     "$TP" "$PP" "$CP" "$MBS" "$GA" ${EXTRA_ARGS:-}

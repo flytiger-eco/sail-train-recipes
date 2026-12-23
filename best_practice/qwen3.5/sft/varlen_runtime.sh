@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Shared paths and worker arguments for the real-data Qwen3.5 SFT scripts.
+# Shared paths and worker arguments for the Qwen3.5 SFT scripts.
 PPU_RECIPES_ROOT="${PPU_RECIPES_ROOT:-$(cd "${SCRIPT_DIR_LOCAL}/../../../.." && pwd)}"
 if [[ -z "${VIRTUAL_ENV:-}" && -r /opt/qwen35-te218/bin/activate ]]; then
     source /opt/qwen35-te218/bin/activate
@@ -32,3 +32,22 @@ PACK_PREPARED_CACHE="${PACK_PREPARED_CACHE-/dev/shm/qwen35_te218_paired}"
 if [[ -n "$PACK_PREPARED_CACHE" ]]; then
     TUNED_VARLEN_ARGS+=(--prepared-sample-cache "$PACK_PREPARED_CACHE")
 fi
+
+# Match generate_varlen_mock.py when the caller has not selected a dataset.
+# Explicit DATA_DIR keeps the launcher's existing settings for custom data.
+set_varlen_data_defaults() {
+    if [[ -n "${DATA_DIR:-}" ]]; then
+        return 0
+    fi
+    SEQ_LEN="${SEQ_LEN:-32768}"
+    case "$SEQ_LEN" in
+        16384|32768) DATA_DIR="/data/mock/${MODEL_SIZE}-$((SEQ_LEN / 1024))k" ;;
+        *) DATA_DIR="/data/mock/${MODEL_SIZE}-$SEQ_LEN" ;;
+    esac
+    TRAIN_ITERS="${TRAIN_ITERS:-6}"
+    GA="${GA:-2}"
+    # The 27B launcher selects its rank budget according to the FSDP strategy.
+    if [[ "$MODEL_SIZE" != 27b ]]; then
+        MAX_SEQLEN_PER_RANK="${MAX_SEQLEN_PER_RANK:-8192}"
+    fi
+}

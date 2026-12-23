@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Variable-length SFT tuning for Qwen3.5-VL 35B-A3B (MoE) — LLaVA-NeXT-Data
+# Variable-length SFT tuning for Qwen3.5-VL 35B-A3B (MoE)
 # In-batch packing / THD + vlm_step; GBS = MBS * DP * GA.
 # Run on both nodes with the same MASTER_ADDR and RANK=0 or RANK=1.
 # For an asys capture, also set ENABLE_ASYS=1 and PROFILE_RANGE=20,20.
@@ -18,7 +18,8 @@ source "${SCRIPT_DIR_LOCAL}/varlen_runtime.sh"
 
 # ─── User config ────────────────────────────────────────────────────────────
 MODEL_SIZE="35b_a3b"
-OUTPUT_DIR="${OUTPUT_DIR:-${PPU_RECIPES_ROOT}/output/llava_next_35b_a3b}"
+set_varlen_data_defaults
+OUTPUT_DIR="${OUTPUT_DIR:-${PPU_RECIPES_ROOT}/output/varlen_${MODEL_SIZE}}"
 LOG_DIR="${LOG_DIR:-${PPU_RECIPES_ROOT}/logs}"
 NPROC="${NPROC:-8}"
 NNODES="${NNODES:-2}"
@@ -31,7 +32,6 @@ MASTER_PORT="${MASTER_PORT:-29501}"
 TRAIN_ITERS="${TRAIN_ITERS:-24}"
 LOG_INTERVAL="${LOG_INTERVAL:-1}"
 
-DATA_DIR="${DATA_DIR:-/cpfs/datasets/llava-next-data/json}"
 SCHEMA_ADAPTER="${SCHEMA_ADAPTER:-none}"
 SEQ_LEN="${SEQ_LEN:-8192}"
 NUM_WORKERS="${NUM_WORKERS:-0}"
@@ -300,6 +300,6 @@ if [[ "$ENABLE_FSDP" == "1" ]]; then
     DIST_TAG="fsdp_${FSDP_SHARDING_STRATEGY}"
 fi
 
-run_exp "llava_next_${MODEL_SIZE}_${MODE}_${SEQ_LEN}seq_${MBS}mbs_${GA}ga_tp${TP}_ep${EP}_${DIST_TAG}_${PAD_TAG}_${CONV_MODE}${DCP_TAG}${TAG_SUFFIX}" \
+run_exp "varlen_${MODEL_SIZE}_${MODE}_${SEQ_LEN}seq_${MBS}mbs_${GA}ga_tp${TP}_ep${EP}_${DIST_TAG}_${PAD_TAG}_${CONV_MODE}${DCP_TAG}${TAG_SUFFIX}" \
     "$TP" "$PP" "$CP" "$EP" "$MBS" "$GA" \
     --enable-grad-overlap "${PAD_ARGS[@]}" "${CONV_ARGS[@]}" "${DCP_ARGS[@]}" ${EXTRA_ARGS:-}
