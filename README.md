@@ -15,6 +15,12 @@ Use [`master`](https://github.com/flytiger-eco/sail-train-recipes/tree/master) f
 | Qwen3.5-35B-A3B | [GoLongRL](best_practice/qwen3.5/rl/README.md) | 8 M890 | [slime](docs/qwen3.5/golongrl.md#golongrl-long-context-grpo-slime-040-rl) · [verl](docs/qwen3.5/golongrl.md#golongrl-long-context-rl-with-verl-091-8x-m890) |
 | Wan 2.2 | Text and image to video, 5B | 8 M890 | [Setup](best_practice/wan2.2/README.md#build-the-image) · [Results](best_practice/wan2.2/README.md#measured-results) |
 
+## Tools
+
+| Tool | Purpose | Start here |
+|---|---|---|
+| `numa_bind` | Model-agnostic NUMA-local CPU and memory binding wrapper (AMD EPYC, Intel Xeon, Hygon) | [Guide](tools/numa_bind/README.md) · [Wrapper](tools/numa_bind/numa_bind.sh) · [Verifier](tools/numa_bind/verify_numa_bind.sh) |
+
 ## Contribute
 
 [Report an issue](https://github.com/flytiger-eco/sail-train-recipes/issues) · [Submit a recipe](CONTRIBUTING.md#submitting-pull-requests) · [MIT license](LICENSE)
