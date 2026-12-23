@@ -1,4 +1,4 @@
-[← Qwen3.5-VL](../../best_practice/qwen3.5/README.md) · [Configuration](tuning.md) · [Variable-length training](varlen.md)
+[← Qwen3.5-VL](../../best_practice/qwen3.5/README.md) · [Configuration](tuning.md) · [Variable-length training](../../best_practice/qwen3.5/sft/README.md)
 
 # Fixed-length profiling
 

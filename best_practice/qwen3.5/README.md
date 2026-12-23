@@ -5,7 +5,7 @@ Choose a task before building an image. Each directory has its own launchers.
 | Task | Framework | Input | Guides |
 |---|---|---|---|
 | [Benchmark](benchmark/README.md) | Native MCore | Fixed-length mock text or images | [4K and 8K results](../../docs/qwen3.5/benchmarks.md) · [Long context (2B to 35B)](../../docs/qwen3.5/long-context.md) · [Profiling](../../docs/qwen3.5/profiling.md) |
-| [SFT](sft/README.md) | Megatron-Bridge | Packed conversations and images | [Prepare the image](../../docs/qwen3.5/varlen.md#prepare-the-bridge-image) · [Run 2B SFT](../../docs/qwen3.5/varlen.md#run-2b-sft) |
+| [SFT](sft/README.md) | Megatron-Bridge | Packed conversations and images | [Run 2B SFT](sft/README.md#run-2b-sft) · [Two nodes](sft/README.md#run-on-two-nodes) |
 | [RL](rl/README.md) | slime or verl | GoLongRL on 35B-A3B | [slime](../../docs/qwen3.5/golongrl.md#golongrl-long-context-grpo-slime-040-rl) · [verl](../../docs/qwen3.5/golongrl.md#golongrl-long-context-rl-with-verl-091-8x-m890) |
 
 ## Updating existing commands

@@ -3,7 +3,7 @@
 # Fixed-length setup on M890
 
 These benchmarks use native MCore and [pretrain_qwen35.py](../../best_practice/qwen3.5/benchmark/pretrain_qwen35.py).
-For packed conversations, follow the [Megatron-Bridge guide](varlen.md).
+For packed conversations, follow the [Megatron-Bridge guide](../../best_practice/qwen3.5/sft/README.md).
 
 ## Build and run
 
