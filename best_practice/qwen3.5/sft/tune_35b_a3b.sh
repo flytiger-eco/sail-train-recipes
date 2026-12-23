@@ -2,7 +2,8 @@
 #
 # Variable-length SFT tuning for Qwen3.5-VL 35B-A3B (MoE) — LLaVA-NeXT-Data
 # In-batch packing / THD + vlm_step; GBS = MBS * DP * GA.
-# Usage: ENABLE_ASYS=1 PROFILE_RANGE=20,20 bash tune_35b_a3b.sh
+# Run on both nodes with the same MASTER_ADDR and RANK=0 or RANK=1.
+# For an asys capture, also set ENABLE_ASYS=1 and PROFILE_RANGE=20,20.
 # Logs: $LOG_DIR/<tag>/train_node<RANK>.log; TensorBoard: $OUTPUT_DIR/<tag>/.
 
 set -uo pipefail
@@ -13,7 +14,7 @@ if [[ "${TUNE_DRY_RUN:-0}" == 1 ]]; then
 fi
 
 SCRIPT_DIR_LOCAL="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PPU_RECIPES_ROOT="${PPU_RECIPES_ROOT:-$(cd "${SCRIPT_DIR_LOCAL}/../../../.." && pwd)}"
+source "${SCRIPT_DIR_LOCAL}/varlen_runtime.sh"
 
 # ─── User config ────────────────────────────────────────────────────────────
 MODEL_SIZE="35b_a3b"
@@ -21,6 +22,9 @@ OUTPUT_DIR="${OUTPUT_DIR:-${PPU_RECIPES_ROOT}/output/llava_next_35b_a3b}"
 LOG_DIR="${LOG_DIR:-${PPU_RECIPES_ROOT}/logs}"
 NPROC="${NPROC:-8}"
 NNODES="${NNODES:-2}"
+if (( NNODES > 1 )) && [[ -d /sys/class/net/eth0 ]]; then
+    export NCCL_SOCKET_IFNAME="${NCCL_SOCKET_IFNAME:-eth0}" GLOO_SOCKET_IFNAME="${GLOO_SOCKET_IFNAME:-eth0}"
+fi
 RANK="${RANK:-0}"
 MASTER_ADDR="${MASTER_ADDR:-localhost}"
 MASTER_PORT="${MASTER_PORT:-29501}"
@@ -30,24 +34,39 @@ LOG_INTERVAL="${LOG_INTERVAL:-1}"
 DATA_DIR="${DATA_DIR:-/cpfs/datasets/llava-next-data/json}"
 SCHEMA_ADAPTER="${SCHEMA_ADAPTER:-none}"
 SEQ_LEN="${SEQ_LEN:-8192}"
-NUM_WORKERS="${NUM_WORKERS:-2}"
+NUM_WORKERS="${NUM_WORKERS:-0}"
 DEFAULT_CHECKPOINT_NAME="Qwen3.5-35B-A3B"
 if [[ "${ENABLE_FSDP:-1}" == "1" ]]; then
     DEFAULT_CHECKPOINT_NAME="Qwen3.5-35B-A3B-fsdp_dtensor_ep16"
 fi
-PRETRAINED_CHECKPOINT="${PRETRAINED_CHECKPOINT:-${PPU_RECIPES_ROOT}/../output/megatron_checkpoints/${DEFAULT_CHECKPOINT_NAME}}"
+PRETRAINED_CHECKPOINT="${PRETRAINED_CHECKPOINT:-${PPU_RECIPES_ROOT}/output/megatron_checkpoints/${DEFAULT_CHECKPOINT_NAME}}"
 # Real MBS12 packs may exceed 8192 tokens; align sequences without enforcing a fixed pack width.
 PAD_TO_MAX_LENGTH="${PAD_TO_MAX_LENGTH:-0}"
 TAG_SUFFIX="${TAG_SUFFIX:-}"
 SAVE_INTERVAL="${SAVE_INTERVAL:-0}"
 
-RECOMPUTE_MODE="${RECOMPUTE_MODE:-full}"
+RECOMPUTE_MODE="${RECOMPUTE_MODE:-none}"
 
-TP="${TP:-4}"
+TP="${TP:-1}"
 PP="${PP:-1}"
 CP="${CP:-1}"
 MBS="${MBS:-12}"
-GA="${GA:-2}"
+GA="${GA:-8}"
+DYNAMIC_CP="${DYNAMIC_CP:-1}"
+MAX_SEQLEN_PER_RANK="${MAX_SEQLEN_PER_RANK:-10240}"
+
+DCP_ARGS=()
+DCP_TAG=""
+case "$DYNAMIC_CP" in
+    0) ;;
+    1)
+        DCP_ARGS=(--enable-global-batch-packing --dynamic-cp
+                  --min-dynamic-cp "${MIN_DYNAMIC_CP:-1}"
+                  --max-seqlen-per-rank "$MAX_SEQLEN_PER_RANK")
+        DCP_TAG="_dcp1"
+        ;;
+    *) echo "DYNAMIC_CP must be 0 or 1" >&2; exit 2 ;;
+esac
 
 ENABLE_FSDP="${ENABLE_FSDP:-1}"
 FSDP_SHARDING_STRATEGY="${FSDP_SHARDING_STRATEGY:-optim_grads}"
@@ -66,7 +85,8 @@ PROFILE_RANGE="${PROFILE_RANGE:-20,20}"
 SCRIPT="${SCRIPT_DIR_LOCAL}/train_qwen35_varlen.py"
 TORCHRUN="python -m torch.distributed.run"
 
-EP="${EP:-16}"
+MOE_DISPATCHER_TYPE="${MOE_DISPATCHER_TYPE:-alltoall}"
+EP="${EP:-4}"
 MOE_FORCE_LB="${MOE_FORCE_LB:-0}"
 CONV_MODE="${CONV_MODE:-pip}"
 
@@ -130,13 +150,19 @@ run_exp() {
     case "$RECOMPUTE_MODE" in
         full) recompute_args+=(--enable-full-recompute) ;;
         selective) recompute_args+=(--enable-recompute) ;;
-        none) ;;
+        none) recompute_args+=(--disable-recompute) ;;
         *) echo "RECOMPUTE_MODE must be full|selective|none" >&2; exit 2 ;;
     esac
 
-    local -a moe_lb_args=()
+    local -a moe_args=(--moe-dispatcher-type "$MOE_DISPATCHER_TYPE")
+    # A dispatcher supplied in EXTRA_ARGS can specify its own overlap setting.
+    if [[ "$MOE_DISPATCHER_TYPE" == "alltoall" &&
+          " ${extra_args[*]} " != *" --moe-dispatcher-type"* &&
+          " ${extra_args[*]} " != *" moe_dispatcher_type="* ]]; then
+        moe_args+=(--moe-shared-expert-overlap)
+    fi
     if [[ "$MOE_FORCE_LB" == "1" ]]; then
-        moe_lb_args+=(--moe-force-load-balancing)
+        moe_args+=(--moe-force-load-balancing)
     fi
 
     local -a sp_args=()
@@ -145,6 +171,9 @@ run_exp() {
     fi
 
     local -a entry_args=("$SCRIPT")
+    if [[ "${CONFIG_CHECK:-0}" != 1 ]] && (( NNODES > 1 )); then
+        entry_args=("$SCRIPT_DIR_LOCAL/varlen_worker.py" "$SCRIPT")
+    fi
     if [[ "$ENABLE_ASYS" != "1" && -n "${CAPTURE_WORKER_WRAPPER:-}" ]]; then
         entry_args=("$CAPTURE_WORKER_WRAPPER" --worker-script "$SCRIPT")
     fi
@@ -157,6 +186,7 @@ run_exp() {
         --rdzv-endpoint="${MASTER_ADDR}:${MASTER_PORT}"
         --max-restarts=0
         "${entry_args[@]}"
+        "${TUNED_VARLEN_ARGS[@]}"
         --model-size "$MODEL_SIZE"
         --data "$DATA_DIR"
         --schema-adapter "$SCHEMA_ADAPTER"
@@ -171,14 +201,20 @@ run_exp() {
         --save-interval "$SAVE_INTERVAL"
         "${recompute_args[@]}"
         "${sp_args[@]}"
-        --moe-dispatcher-type flex
-        --moe-dispatcher-backend deepep
-        "${moe_lb_args[@]}"
+        "${moe_args[@]}"
         "${FSDP_ARGS[@]}"
         "${extra_args[@]}"
     )
     if [[ -n "$PRETRAINED_CHECKPOINT" ]]; then
         cmd+=(--pretrained-checkpoint "$PRETRAINED_CHECKPOINT")
+    fi
+
+    [[ "${CONFIG_CHECK:-0}" == 1 ]] && cmd+=(--config-check)
+    printf '%q ' "${cmd[@]}" > "$log_dir/command.txt"
+    printf '\n' >> "$log_dir/command.txt"
+    if [[ "${PRINT_COMMAND_ONLY:-0}" == 1 ]]; then
+        printf '%q ' "${cmd[@]}"; printf '\n'
+        return 0
     fi
 
     set +e
@@ -223,15 +259,17 @@ export MEGATRON_LOGGING_LEVEL=20
 export NVTE_CPU_OFFLOAD_V1=1
 export UB_SKIPMC=1
 export NVTE_USE_CUTLASS_GROUPED_GEMM=1
-export NVTE_USE_CUTLASS_GROUPED_GEMM_RTC=1
-export TRITON_CACHE_DIR="${TRITON_CACHE_DIR:-${PPU_RECIPES_ROOT%/*}/triton_cache}"
+export NVTE_USE_CUTLASS_GROUPED_GEMM_RTC="${NVTE_USE_CUTLASS_GROUPED_GEMM_RTC:-1}"
+export TRITON_CACHE_DIR="${TRITON_CACHE_DIR:-${PPU_RECIPES_ROOT}/triton_cache}"
 export PYTORCH_ENABLE_PPU_ELEMENTWISE_OPT="${PYTORCH_ENABLE_PPU_ELEMENTWISE_OPT:-1}"
 export PYTORCH_ENABLE_BROADCAST_SPECIALIZATION=1
 # PPU's Inductor backend stalls compiling the first backward graph, so the
 # variable-length path runs eager for now. Re-enable when tuning throughput.
 export TORCHDYNAMO_DISABLE=1
 export TORCH_COMPILE_DISABLE=1
-export HF_HOME="${HF_HOME:-/cpfs/models}"
+# Model snapshots live on CPFS. Bridge lock files and the dataset cache need a writable HF_HOME.
+export HF_HUB_CACHE="${HF_HUB_CACHE:-${HF_HOME:-/cpfs/models}/hub}"
+export HF_HOME="${HF_HOME:-${XDG_CACHE_HOME:-$HOME/.cache}/huggingface}"
 export HF_HUB_OFFLINE="${HF_HUB_OFFLINE:-1}"
 export TRANSFORMERS_OFFLINE="${TRANSFORMERS_OFFLINE:-1}"
 export TOKENIZERS_PARALLELISM=false
@@ -262,6 +300,6 @@ if [[ "$ENABLE_FSDP" == "1" ]]; then
     DIST_TAG="fsdp_${FSDP_SHARDING_STRATEGY}"
 fi
 
-run_exp "llava_next_${MODEL_SIZE}_${MODE}_${SEQ_LEN}seq_${MBS}mbs_${GA}ga_tp${TP}_ep${EP}_${DIST_TAG}_${PAD_TAG}_${CONV_MODE}${TAG_SUFFIX}" \
+run_exp "llava_next_${MODEL_SIZE}_${MODE}_${SEQ_LEN}seq_${MBS}mbs_${GA}ga_tp${TP}_ep${EP}_${DIST_TAG}_${PAD_TAG}_${CONV_MODE}${DCP_TAG}${TAG_SUFFIX}" \
     "$TP" "$PP" "$CP" "$EP" "$MBS" "$GA" \
-    --enable-grad-overlap "${PAD_ARGS[@]}" "${CONV_ARGS[@]}" ${EXTRA_ARGS:-}
+    --enable-grad-overlap "${PAD_ARGS[@]}" "${CONV_ARGS[@]}" "${DCP_ARGS[@]}" ${EXTRA_ARGS:-}
