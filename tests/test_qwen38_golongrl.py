@@ -7,14 +7,21 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+import types
 import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 RECIPE = ROOT / "best_practice/qwen3.8-flash-next/rl/verl"
-SPEC = importlib.util.spec_from_file_location("preflight", RECIPE / "preflight.py")
-preflight = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(preflight)
+
+
+def load_host_checks():
+    # Exercise the same inline Python that runs inside the training container.
+    script = (RECIPE / "train.sh").read_text()
+    code = script.split("<<'PYCHECK'\n", 1)[1].split("\nPYCHECK", 1)[0]
+    checks = types.ModuleType("host_checks")
+    exec(compile(code, "train.sh:host_checks", "exec"), checks.__dict__)
+    return checks
 
 
 def render(**options):
@@ -138,6 +145,39 @@ class Qwen38GoLongRL(unittest.TestCase):
             invalid = render(BOARD="m890p", PAIR_ROLE=role, DRY_RUN_LAYERS="support memory", PLE_CPU="2")
             self.assertNotEqual(invalid.returncode, 0)
 
+    def test_multinode_profiles(self):
+        for count in (2, 4, 8):
+            for band, sp in (("32k", 4), ("64k", 4), ("128k", 8), ("256k", 8)):
+                with self.subTest(nodes=count, band=band):
+                    outputs = []
+                    for rank in (0, count - 1):
+                        run = render(BOARD="m890p", NNODES=str(count), NODE_RANK=str(rank), BAND=band,
+                                     RUN_ID="node-test", MASTER_ADDR="192.0.2.10", MASTER_PORT="24970")
+                        self.assertEqual(run.returncode, 0, run.stderr)
+                        header, args = run.stdout.split("\n", 1)
+                        self.assertIn(f"NNODES={count} NODE_RANK={rank} DP={8 * count // sp}", header)
+                        self.assertIn("data.train_batch_size=16\n", args)
+                        self.assertIn("rollout.tensor_model_parallel_size=8\n", args)
+                        outputs.append(args)
+                    self.assertEqual(*outputs)
+        larger_batch = render(BOARD="m890p", NNODES="5", NODE_RANK="4", BATCH="20")
+        self.assertEqual(larger_batch.returncode, 0, larger_batch.stderr)
+        self.assertIn("actor.ppo_mini_batch_size=20\n", larger_batch.stdout)
+
+    def test_multinode_input_checks(self):
+        options = dict(BOARD="m890p", NNODES="4", NODE_RANK="1", BAND="256k")
+        for change, reason in (
+            (dict(NNODES="0"), "NNODES"), (dict(NNODES="3"), "PLE8"),
+            (dict(NNODES="5"), "DP=5"), (dict(NODE_RANK="4"), "NODE_RANK"),
+            (dict(NODE_RANK="-1"), "NODE_RANK"), (dict(NODE_RANK=""), "NODE_RANK"),
+            (dict(MASTER_PORT="65528"), "MASTER_PORT"), (dict(RUN_ID="../reuse"), "RUN_ID"),
+            (dict(PAIR_ROLE="head"), "PAIR_ROLE"), (dict(BOARD="810e"), "m890p"),
+        ):
+            with self.subTest(change=change):
+                run = render(**{**options, **change})
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn(reason, run.stderr)
+
     def test_two_node_limits(self):
         for opts in (dict(BATCH="2"), dict(PLE_CPU="1"), dict(BAND="128k", M890_SP="4"),
                      dict(CHANNELS="9"), dict(PAIR_RUN_ID="../old"), dict(M890_ROLLOUT="invalid")):
@@ -214,27 +254,48 @@ class Qwen38GoLongRL(unittest.TestCase):
                 self.assertTrue(all(p.startswith("veomni/ops/kernels/qsa_attention/") for p in files))
         self.assertNotEqual(render(BIND_CPU="invalid").returncode, 0)
 
-    @patch.object(preflight.time, "sleep")
-    @patch.object(preflight.subprocess, "check_output")
-    @patch.object(preflight, "check_idle")
-    @patch.object(preflight, "topology_matches", return_value=True)
-    def test_affinity_without_swap(self, topology, _idle, _snapshot, _sleep):
-        with patch.dict(os.environ, BIND_CPU="auto"):
-            self.assertEqual(preflight.preflight("m890p", False, False), "off")
+    def test_data_entrypoint(self):
+        # Inspect the interpreter arguments and compile the embedded code without PyArrow or model files.
+        with tempfile.TemporaryDirectory() as tmp:
+            python = Path(tmp) / "python3"
+            python.write_text('#!/bin/sh\nprintf "%s\\n" "$*"\ncat\n')
+            python.chmod(0o755)
+            script = RECIPE / "prepare_data.sh"
+            env = {"PATH": tmp + os.pathsep + os.environ["PATH"], "BANDS_ROOT": "/bands"}
+            for band in ("32k", "64k", "128k", "256k", "all"):
+                with self.subTest(band=band):
+                    result = subprocess.run(["bash", str(script)], env={**env, "BAND": band},
+                                            capture_output=True, text=True, check=True)
+                    args, code = result.stdout.split("\n", 1)
+                    expected = "32k 64k 128k 256k" if band == "all" else band
+                    self.assertEqual(args, f"- /bands {expected}")
+                    self.assertTrue(code.strip())
+                    compile(code, str(script), "exec")
+            bad = subprocess.run(["bash", str(script)], env={**env, "BAND": "invalid"},
+                                 capture_output=True, text=True)
+            self.assertNotEqual(bad.returncode, 0)
+
+    def test_affinity_without_swap(self):
+        checks = load_host_checks()
+        with patch.object(checks.time, "sleep"), patch.object(checks.subprocess, "check_output"), \
+                patch.object(checks, "check_idle"), patch.object(checks, "topology_matches") as topology, \
+                patch.dict(os.environ, BIND_CPU="0"):
+            self.assertEqual(checks.check_host("m890p", False), "off")
             topology.assert_not_called()
-            self.assertEqual(preflight.preflight("m890p", False, True), "m890p")
-        with patch.dict(os.environ, BIND_CPU="1"):
-            with self.assertRaisesRegex(SystemExit, "patch 04"):
-                preflight.preflight("m890p", False, False)
+            os.environ["BIND_CPU"] = "auto"
+            topology.return_value = True
+            self.assertEqual(checks.check_host("m890p", False), "m890p")
+            os.environ["BIND_CPU"] = "1"
             topology.return_value = False
             with self.assertRaisesRegex(SystemExit, "topology"):
-                preflight.preflight("m890p", False, True)
+                checks.check_host("m890p", False)
 
     def test_idle_guard(self):
+        checks = load_host_checks()
         for board, count, name in (("810e", 16, "PPU-ZW810E"), ("m890p", 8, "ZW-M890P")):
             table = "".join(f"| {card}  {name} |\n| 0MiB / 98304MiB | 0% |\n" for card in range(count))
             idle = table + "No running processes found"
-            preflight.check_idle(idle, board)
+            checks.check_idle(idle, board)
             for bad in (
                 table,
                 idle.replace("0MiB", "128MiB", 1),
@@ -242,7 +303,7 @@ class Qwen38GoLongRL(unittest.TestCase):
                 idle.replace(name, "unknown", 1),
             ):
                 with self.assertRaises(SystemExit):
-                    preflight.check_idle(bad, board)
+                    checks.check_idle(bad, board)
 
     def test_shell_syntax(self):
         for script in RECIPE.glob("*.sh"):
