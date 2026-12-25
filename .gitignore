@@ -22,3 +22,9 @@ outputs/
 .idea/
 .vscode/
 .DS_Store
+
+# Downloaded third-party reference repos (local study only, do not commit)
+refs/
+
+# Internal planning documents (local only, do not commit)
+plan/
