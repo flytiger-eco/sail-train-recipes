@@ -233,6 +233,10 @@ fi
 if (( nodes > 1 )); then
     export TORCHINDUCTOR_COMPILE_THREADS=1 MAX_JOBS=2
     export MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072
+    if (( memory && qsa && operators )); then
+        # Back up the frozen F0 tables during vLLM sleep to avoid rereading the shards on wake.
+        args+=('+actor_rollout_ref.rollout.engine_kwargs.vllm.sleep_preserve_parameter_names=["*.ngram_embedding.*"]')
+    fi
     if [[ $band == 32k ]]; then
         # Keep the actor budget sweep on the same FSDP2 and vLLM layout.
         args+=(actor_rollout_ref.actor.veomni.enable_full_shard=True

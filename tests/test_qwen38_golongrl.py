@@ -52,6 +52,7 @@ class Qwen38GoLongRL(unittest.TestCase):
                 self.assertIn(f"actor_rollout_ref.actor.ppo_max_token_len_per_gpu={budget}", args)
                 self.assertIn("actor_rollout_ref.rollout.quantization.moe=null", args)
                 self.assertIn("actor_rollout_ref.rollout.dtype=bfloat16", args)
+                self.assertNotIn("sleep_preserve_parameter_names", result.stdout)
                 self.assertIn("trainer.save_freq=-1", args)
 
     def test_full_bands(self):
@@ -124,6 +125,26 @@ class Qwen38GoLongRL(unittest.TestCase):
                     self.assertIn(f"rollout.max_num_seqs={seq}\n", out.stdout)
                     self.assertIn(f"kv_cache_memory_bytes={kv * 1024**3}\n", out.stdout)
                     self.assertIn("rollout.n=8\n", out.stdout)
+
+    def test_frozen_ple_during_rollout_sleep(self):
+        key = "sleep_preserve_parameter_names"
+        option = f'+actor_rollout_ref.rollout.engine_kwargs.vllm.{key}=["*.ngram_embedding.*"]'
+        for memory, qsa, operators in product((0, 1), repeat=3):
+            layers = "support" + " memory" * memory + " qsa" * qsa + " operators" * operators
+            with self.subTest(layers=layers):
+                run = render(BOARD="m890p", PAIR_ROLE="head", DRY_RUN_LAYERS=layers)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                expected = [option] if memory and qsa and operators else []
+                self.assertEqual([line for line in run.stdout.splitlines() if key in line], expected)
+
+        for nodes, band in product((2, 4), ("32k", "64k", "128k", "256k")):
+            for rank in (0, nodes - 1):
+                with self.subTest(nodes=nodes, rank=rank, band=band):
+                    run = render(BOARD="m890p", NNODES=str(nodes), NODE_RANK=str(rank), BAND=band,
+                                 M890_ROLLOUT="standard" if band == "32k" else "wide",
+                                 DRY_RUN_LAYERS="support memory qsa operators")
+                    self.assertEqual(run.returncode, 0, run.stderr)
+                    self.assertEqual([line for line in run.stdout.splitlines() if key in line], [option])
 
     def test_two_node_cpu_ple(self):
         for role in ("head", "worker"):
@@ -305,9 +326,13 @@ class Qwen38GoLongRL(unittest.TestCase):
                 with self.assertRaises(SystemExit):
                     checks.check_idle(bad, board)
 
-    def test_shell_syntax(self):
+    def test_scripts_and_links(self):
         for script in RECIPE.glob("*.sh"):
             subprocess.run(["bash", "-n", str(script)], check=True)
+        for page in (RECIPE.parent / "README.md", ROOT / "docs/qwen3.8-flash-next/golongrl.md"):
+            for target in re.findall(r"\]\(([^)#\s]+)", page.read_text()):
+                if "://" not in target:
+                    self.assertTrue((page.parent / target).exists(), target)
 
     def test_reward_tag_check(self):
         support = ROOT / "dockers/patches/qwen38-golongrl-01-support.patch"
