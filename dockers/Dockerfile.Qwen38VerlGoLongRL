@@ -1,0 +1,158 @@
+# Qwen3.8-Flash-Next online GRPO. Build with the repository root as context.
+# SDK 2.2.1, PyTorch 2.13, vLLM 0.34.0. No accelerator needed during the build.
+ARG VLLM_IMAGE=pkg.flytiger-eco.com/docker_release/vllm:v0.34.0-20261206-cuda13.0.0-sdk2.2.1-b548703@sha256:b98ac8a61462c7c9effffc8b5b4ca68ff47e612c49166652ac290847e54b3741
+# Optional named context for builders without access to the PPU index.
+# --build-context tilelang_wheels=/path/to/verified-wheels
+FROM scratch AS tilelang_wheels
+
+FROM ${VLLM_IMAGE} AS vllm_install
+ARG PIP_DEFAULT_INDEX=https://mirrors.aliyun.com/pypi/simple/
+ENV VIRTUAL_ENV=/opt/vllm/.venv
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv pip install --python "$VIRTUAL_ENV/bin/python" --default-index "$PIP_DEFAULT_INDEX" --no-deps transformers==5.18.0
+ARG PPU_INDEX=https://pkg.flytiger-eco.com/artifactory/api/pypi/pypi_index/simple
+RUN --mount=type=bind,from=tilelang_wheels,target=/wheel-input,readonly --mount=type=tmpfs,target=/tmp/wheels \
+    wheel=tilelang-0.1.12+v0.2.0.ppu2.2.1-py3-none-any.whl \
+    && if [ -f "/wheel-input/$wheel" ]; then cp "/wheel-input/$wheel" /tmp/wheels/; \
+       else python -m pip wheel --disable-pip-version-check --no-cache-dir --no-build-isolation --no-deps \
+         --retries 3 --timeout 90 -i "$PPU_INDEX" -w /tmp/wheels 'tilelang==0.1.12+v0.2.0.ppu2.2.1'; fi \
+    && echo '59f8b2901a6ac206354f2a1c118d3fc3aff4cff420c3513aa0896f6f97e93e21  /tmp/wheels/tilelang-0.1.12+v0.2.0.ppu2.2.1-py3-none-any.whl' | sha256sum -c - \
+    && python -m pip install --no-cache-dir --no-deps --no-index /tmp/wheels/tilelang-*.whl
+
+FROM vllm_install AS training_sources
+ARG VERL_SOURCE_URL=https://codeload.github.com/verl-project/verl/tar.gz/769b3e600203af5257caad7b7cdb4588b75e4e2e
+ARG VEOMNI_SOURCE_URL=https://codeload.github.com/ByteDance-Seed/VeOmni/tar.gz/3336c403bc86e68927bbc1259571402333e0facb
+RUN --mount=type=tmpfs,target=/tmp/sources \
+    mkdir -p /opt/verl /opt/veomni \
+    && curl -fsSL --retry 3 --connect-timeout 15 --max-time 300 "$VERL_SOURCE_URL" -o /tmp/sources/verl.tgz \
+    && echo '5e8bab6cfcae7c9089e9844db5bb0edfaf0f19a1c0f5179bc455452a979048a0  /tmp/sources/verl.tgz' | sha256sum -c - \
+    && tar -xzf /tmp/sources/verl.tgz -C /opt/verl --strip-components=1 \
+    && curl -fsSL --retry 3 --connect-timeout 15 --max-time 300 "$VEOMNI_SOURCE_URL" -o /tmp/sources/veomni.tgz \
+    && echo 'b050d692fa13b460d131e47c7c8a1d0bb24ca1c099cea06a12cce9f8c507f73c  /tmp/sources/veomni.tgz' | sha256sum -c - \
+    && tar -xzf /tmp/sources/veomni.tgz -C /opt/veomni --strip-components=1
+
+FROM vllm_install AS verl
+ARG PIP_DEFAULT_INDEX=https://mirrors.aliyun.com/pypi/simple/
+ENV VIRTUAL_ENV=/opt/vllm/.venv
+COPY --from=training_sources /opt/verl /opt/verl
+COPY --from=training_sources /opt/veomni /opt/veomni
+WORKDIR /opt/verl-ppu
+COPY <<'PREPARE' /opt/verl-ppu/prepare_env.py
+"""Use the verified PPU runtime and take trainer package versions from verl's lock."""
+from importlib import metadata
+from pathlib import Path
+import tomllib
+
+from packaging.utils import canonicalize_name
+
+
+def main():
+    names = {canonicalize_name(d.metadata["Name"]) for d in metadata.distributions() if d.metadata.get("Name")}
+    # A system-site-packages venv can have two distributions with the same name.
+    # Use the version the active interpreter resolves, including venv shadowing.
+    installed = {name: metadata.version(name) for name in names}
+    assert installed["torch"].startswith("2.13.") and "ppu" in installed["torch"], installed["torch"]
+    assert installed["vllm"].split("+")[0] == "0.34.0", installed["vllm"]
+    assert installed["vllm-sail"].split("+")[0] == "0.34.0", installed["vllm-sail"]
+    protected = {"numpy", "torch", "torchvision", "torchaudio", "triton", "vllm", "vllm-sail",
+                 "transformers", "ray", "flashinfer-python", "flash-attn", "flash-attn-3",
+                 "tilelang", "apache-tvm-ffi", "cuda-python", "cuda-bindings", "ml-dtypes"}
+    protected.update(name for name, version in installed.items() if "ppu" in version)
+    Path("protected-versions.txt").write_text(
+        "".join(f"{name}=={installed[name]}\n" for name in sorted(protected & installed.keys()))
+    )
+    wanted = """
+        accelerate blobfile codetiming datasets dill einops flash-linear-attention fla-core
+        hydra-core liger-kernel mathruler matplotlib pandas peft pyarrow pylatexenc
+        qwen-vl-utils scipy tensordict tensorboard timm torchdata trl wandb
+    """.split()
+    lock = tomllib.loads(Path("/opt/verl/uv.lock").read_text())
+    requirements = []
+    for name in wanted:
+        versions = {p["version"] for p in lock["package"] if p["name"] == name}
+        if len(versions) != 1:
+            raise ValueError(f"{name}: expected one training package version, got {versions}")
+        requirements.append(f"{name}=={versions.pop()}")
+    # The GoLongRL scorer loads metric modules lazily by task family.
+    requirements.extend(["math-verify==0.9.0", "jieba==0.42.1", "rouge==1.0.1", "pytrec-eval-terrier==0.5.9"])
+    requirements.append(f"ray[default]=={installed['ray']}")
+    Path("training-requirements.txt").write_text("\n".join(requirements) + "\n")
+
+
+if __name__ == "__main__":
+    main()
+PREPARE
+COPY <<'VERIFY' /opt/verl-ppu/verify.py
+from importlib import metadata
+from pathlib import Path
+from packaging.requirements import Requirement
+from packaging.version import Version
+
+for line in Path("protected-versions.txt").read_text().splitlines():
+    req = Requirement(line)
+    assert metadata.version(req.name) in req.specifier, req.name
+assert Version(metadata.version("verl")).base_version == "0.10.0"
+for group in ("vllm.platform_plugins", "vllm.general_plugins"):
+    assert any(e.name == "ppu" and e.value.startswith("vllm_sail:")
+               for e in metadata.entry_points(group=group)), group
+VERIFY
+RUN --mount=type=cache,target=/root/.cache/uv \
+    python prepare_env.py \
+    && uv pip install --python "$VIRTUAL_ENV/bin/python" --no-deps --no-build-isolation /opt/verl /opt/veomni \
+    && uv pip install --python "$VIRTUAL_ENV/bin/python" --default-index "$PIP_DEFAULT_INDEX" \
+        --no-deps TransferQueue==0.1.12 \
+    && uv pip install --python "$VIRTUAL_ENV/bin/python" --default-index "$PIP_DEFAULT_INDEX" \
+        --overrides protected-versions.txt -r training-requirements.txt
+RUN python verify.py \
+    && python -c 'from importlib.metadata import version; expected={"torch":"2.13.0+v0.2.0.ppu2.2.1","vllm":"0.34.0+v0.1.0.ppu2.2.1","vllm-sail":"0.34.0+ppu2.2.1","veomni":"0.1.12","transformers":"5.18.0","numpy":"1.26.4"}; assert all(version(k)==v for k,v in expected.items()), {k:version(k) for k in expected}'
+
+# The trainer runs from /opt/verl. VeOmni and vLLM are regular wheel installs.
+# Each patch is a unified diff rooted at the three import packages.
+# The read-only build mount also works when the context contains only patch 01.
+ARG WITH_MEMORY=0
+ARG WITH_OPERATORS=0
+ARG WITH_QSA=0
+ENV PYTHONPATH=/opt/verl
+RUN --mount=type=bind,source=dockers/patches,target=/patches,readonly <<'PATCHES'
+set -eu
+for value in "$WITH_MEMORY" "$WITH_QSA" "$WITH_OPERATORS"; do
+    case "$value" in
+        0|1) ;;
+        *) echo "WITH_MEMORY, WITH_QSA and WITH_OPERATORS must be 0 or 1" >&2; exit 1 ;;
+    esac
+done
+site=$(python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')
+for source in 01-support 02-memory 03-qsa 04-operators; do
+    layer=${source#*-}
+    if [ "$layer" = memory ] && [ "$WITH_MEMORY" = 0 ]; then continue; fi
+    if [ "$layer" = qsa ] && [ "$WITH_QSA" = 0 ]; then continue; fi
+    if [ "$layer" = operators ] && [ "$WITH_OPERATORS" = 0 ]; then continue; fi
+    patch="/opt/verl-ppu/$layer.patch"
+    install -m 0644 "/patches/qwen38-golongrl-$source.patch" "$patch"
+    git -C /opt/verl apply --whitespace=error --include='verl/*' "$patch"
+    git -C "$site" apply --whitespace=error --include='veomni/*' --include='vllm/*' "$patch"
+    echo "$layer" >> /opt/verl-ppu/installed-layers
+    awk '/^\+\+\+ b\// { print substr($2, 3) }' "$patch" | while read -r file; do
+        case "$file" in
+            verl/*) root=/opt/verl ;;
+            veomni/*|vllm/*) root="$site" ;;
+            *) exit 1 ;;
+        esac
+        python -m py_compile "$root/$file"
+    done
+done
+python -c 'import jieba, math_verify, pytrec_eval, rouge'
+grep -q 'self.routed_experts = host.numpy()' "$site/vllm/distributed/aux_output_connector/worker.py"
+test -s /opt/verl/verl/utils/reward_score/golongrl/__init__.py
+test -s /opt/verl/examples/grpo_trainer/run_qwen3_8_flash_next_veomni.sh
+PATCHES
+
+COPY best_practice/qwen3.5/rl/verl/prepare_data.sh /opt/verl-ppu/build-bands.sh
+COPY best_practice/qwen3.8-flash-next/rl/verl/ /opt/golongrl/
+RUN chmod 0755 /opt/golongrl /opt/golongrl/*.sh /opt/verl-ppu/build-bands.sh \
+    && chmod 0644 /opt/golongrl/*.py /opt/verl-ppu/installed-layers
+LABEL ai.verlenvironment.verl.revision="769b3e600203af5257caad7b7cdb4588b75e4e2e" \
+      ai.verlenvironment.veomni.revision="3336c403bc86e68927bbc1259571402333e0facb" \
+      ai.golongrl.base="059fb1036191"
+WORKDIR /opt/golongrl
+CMD ["/bin/bash"]
