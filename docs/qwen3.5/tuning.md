@@ -2,7 +2,7 @@
 
 # Fixed-length configuration
 
-Start with a [benchmark preset](benchmarks.md#run-a-benchmark). The native MCore launchers read environment variables before building the training command. For packed conversation data, use [variable-length training](varlen.md).
+Start with a [benchmark preset](benchmarks.md#run-a-benchmark). The native MCore launchers read environment variables before building the training command. For packed conversation data, use [variable-length training](../../best_practice/qwen3.5/sft/README.md).
 
 ## Common options
 

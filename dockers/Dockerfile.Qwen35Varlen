@@ -1,13 +1,15 @@
-# Build context: ppu-train-recipes; optional GitHub proxy follows Dockerfile.Qwen35.
+# Build with --build-arg MEGATRON_LM_DEV_SHA=<dev HEAD> to verify the revision and refresh the clone.
 ARG GIT_PROXY=""
 ARG GIT_SSL_VERIFY="true"
 
-FROM pkg.flytiger-eco.com/docker_release/llm:sdk2.2.0-pytorch2.10.0-ubuntu24.04-cuda13.0-py312-20261008
+ARG BASE_IMAGE=pkg.flytiger-eco.com/docker_release/llm:sdk2.2.1-pytorch2.13.0-ubuntu24.04-cuda13.0-py312-20261116
+FROM ${BASE_IMAGE}
 
 ARG GIT_PROXY
 ARG GIT_SSL_VERIFY
 ARG MEGATRON_BRIDGE_COMMIT=7bd66ba0001d39f04523c7317d61d342ff9dddd0
-ARG MEGATRON_LM_COMMIT=db3a6cd8a03eb550e9fa4532a0db96778bb56fc5
+ARG MEGATRON_LM_BRANCH=dev
+ARG MEGATRON_LM_DEV_SHA
 
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONDONTWRITEBYTECODE=1 \
@@ -19,35 +21,38 @@ ENV DEBIAN_FRONTEND=noninteractive \
 
 WORKDIR /workspace
 
-# The base image redirects GitHub to an unreachable mirror.
-RUN rm -f /root/.gitconfig && \
-    if [ -n "$GIT_PROXY" ]; then \
-        git config --global http.proxy "$GIT_PROXY" && \
-        git config --global https.proxy "$GIT_PROXY"; \
-    fi && \
-    git config --global http.sslVerify "$GIT_SSL_VERIFY" && \
-    git config --global http.version HTTP/1.1 && \
-    git config --global http.postBuffer 524288000 && \
-    git config --global core.compression 0 && \
-    git clone https://github.com/NVIDIA-NeMo/Megatron-Bridge.git /workspace/Megatron-Bridge
+# Ignore the base image's Git redirection without changing global Git configuration.
+RUN GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+    git -c http.proxy="$GIT_PROXY" -c http.sslVerify="$GIT_SSL_VERIFY" \
+        clone https://github.com/NVIDIA-NeMo/Megatron-Bridge.git /workspace/Megatron-Bridge
 
 WORKDIR /workspace/Megatron-Bridge
 
 COPY dockers/patches/qwen35_varlen.patch /tmp/qwen35_varlen.patch
-COPY dockers/patches/megatron_thd_padding.patch /tmp/megatron_thd_padding.patch
+COPY dockers/patches/qwen35-varlen-dcp-fsdp-bridge.patch /tmp/qwen35-dcp-bridge.patch
+COPY dockers/patches/qwen35-varlen-native-bridge.patch /tmp/qwen35-native-bridge.patch
 
 RUN git checkout "$MEGATRON_BRIDGE_COMMIT" \
     && git apply --check /tmp/qwen35_varlen.patch \
     && git apply /tmp/qwen35_varlen.patch \
-    && rm /tmp/qwen35_varlen.patch \
-    && git submodule update --init --depth 1 --progress \
-    && git -C 3rdparty/Megatron-LM fetch --depth 1 origin "$MEGATRON_LM_COMMIT" \
-    && git -C 3rdparty/Megatron-LM checkout "$MEGATRON_LM_COMMIT" \
-    && git -C 3rdparty/Megatron-LM apply --check /tmp/megatron_thd_padding.patch \
-    && git -C 3rdparty/Megatron-LM apply /tmp/megatron_thd_padding.patch \
+    && git apply --check /tmp/qwen35-dcp-bridge.patch \
+    && git apply /tmp/qwen35-dcp-bridge.patch \
+    && git apply --check /tmp/qwen35-native-bridge.patch \
+    && git apply /tmp/qwen35-native-bridge.patch \
+    && GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+        git -c http.proxy="$GIT_PROXY" -c http.sslVerify="$GIT_SSL_VERIFY" \
+        clone --depth 1 --single-branch --branch "$MEGATRON_LM_BRANCH" \
+        https://github.com/flytiger-eco/Megatron-LM-for-sail.git 3rdparty/Megatron-LM \
+    && { test -z "$MEGATRON_LM_DEV_SHA" || test "$(git -C 3rdparty/Megatron-LM rev-parse HEAD)" = "$MEGATRON_LM_DEV_SHA"; } \
+    && git -C 3rdparty/Megatron-LM rev-parse HEAD \
     && test -f 3rdparty/Megatron-LM/megatron/core/__init__.py
 
-# Keep the PPU torch and compiled extension stack from the base image.
+# Select the 2.21.0 distribution built for this base image's PPU SDK.
+RUN echo 'transformer_engine==2.21.0+v0.1.0.ppu2.2.1' > /tmp/te-sdk-constraint.txt \
+    && PIP_EXTRA_INDEX_URL= python -m pip install -c /tmp/te-sdk-constraint.txt --no-build-isolation transformer_engine==2.21.0 \
+        -i https://pkg.flytiger-eco.com/artifactory/api/pypi/pypi_index/simple
+
+# Keep the remaining PPU stack from the base image.
 # Megatron-LM and Megatron-Bridge are installed with --no-deps so pip cannot
 # replace the PPU torch/TransformerEngine/flash-attn wheels. Python-level
 # dependencies are installed explicitly below, pinned to the versions in the
@@ -67,14 +72,14 @@ RUN python -m pip install --upgrade pip setuptools wheel \
         "qwen-vl-utils==0.0.14" \
         modelscope \
         nvidia-modelopt==0.42.0 \
-        nvidia-resiliency-ext \
+        nvidia-resiliency-ext==0.7.0 \
         einops accelerate omegaconf "hydra-core>=1.3.4,<1.4" \
         "tensorboard>=2.19.0" rich \
         six "regex>=2024.11.6" pyyaml "tqdm>=4.67.1" \
         typing-extensions fsspec pybind11
 
 RUN python -m pip install --no-deps --no-build-isolation \
-        flash_attn_3==3.0.0 \
+        flash_attn_3==3.0.0+v1.0.0.ppu2.2.1 \
         -i https://pkg.flytiger-eco.com/artifactory/api/pypi/pypi_index/simple
 
 RUN python -m pip install --no-deps --no-build-isolation -c /tmp/ppu-constraints.txt \
@@ -88,7 +93,9 @@ RUN python -m pip install -e ./3rdparty/Megatron-LM --no-deps \
 ARG CAUSAL_CONV1D_COMMIT=cd81f0413cad2fc1e6f17e785ac39f59aae690cd
 
 # Force the PPU toolchain build instead of downloading NVIDIA prebuilt wheels.
-RUN git clone https://github.com/Dao-AILab/causal-conv1d.git /workspace/causal-conv1d \
+RUN GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+    git -c http.proxy="$GIT_PROXY" -c http.sslVerify="$GIT_SSL_VERIFY" \
+        clone https://github.com/Dao-AILab/causal-conv1d.git /workspace/causal-conv1d \
     && git -C /workspace/causal-conv1d checkout "$CAUSAL_CONV1D_COMMIT" \
     && CAUSAL_CONV1D_FORCE_BUILD=TRUE MAX_JOBS=4 \
         python -m pip install --no-build-isolation --no-deps /workspace/causal-conv1d \
@@ -97,6 +104,14 @@ RUN git clone https://github.com/Dao-AILab/causal-conv1d.git /workspace/causal-c
 # Import check: avoid importing megatron.bridge.recipes here because the
 # diffusion recipes pull diffusers/xformers and require a visible accelerator
 # at import time. The full import is verified after the container starts.
-RUN python -c "import megatron.core, megatron.bridge, modelopt, transformers, datasets, peft; import megatron.bridge.training.checkpointing; print('imports ok')"
+RUN python -c "import megatron.core, megatron.bridge, modelopt, transformers, datasets, peft; import megatron.bridge.training.checkpointing; from nvidia_resiliency_ext.inprocess import CallWrapper; print('imports ok')"
+
+# Use container-native source paths without mounting experimental host sources.
+ENV MEGATRON_CORE_ROOT="" \
+    MEGATRON_BRIDGE_ROOT="" \
+    PYTHONPATH=/workspace/Megatron-Bridge:/workspace/Megatron-Bridge/src:/workspace/Megatron-Bridge/3rdparty/Megatron-LM
+# Auditing requires pytest; do not resolve or replace the base torch/TE/FA3 stack.
+RUN python -m pip install --no-deps pytest==7.2.0 \
+    && python -c "from megatron.core.datasets.data_schedule import build_sequence_packing_plan; from megatron.core.distributed import DistributedDataParallelConfig; from megatron.bridge.data.packing.global_batch import CachedPackingSample; assert hasattr(DistributedDataParallelConfig, 'megatron_fsdp_ordered_grad_reduce'); print('DCP/FSDP interface checks passed')"
 
 CMD ["/bin/bash"]
