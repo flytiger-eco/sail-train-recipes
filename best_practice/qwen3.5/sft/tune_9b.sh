@@ -79,10 +79,7 @@ run_exp() {
 
     local dp=$((world / (tp * pp * cp)))
     local gbs="${GBS:-$((mbs * dp * ga))}"
-    if [[ ! "$gbs" =~ ^[1-9][0-9]*$ ]] || (( gbs % dp != 0 )); then
-        echo "GBS必须为正的DP倍数" >&2
-        return 2
-    fi
+    validate_varlen_gbs "$gbs" "$dp" "$mbs" || return 2
     local log_dir="${LOG_DIR}/${tag}"
     mkdir -p "$log_dir"
     local log_file="${log_dir}/train_node${RANK}.log"

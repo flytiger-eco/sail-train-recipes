@@ -384,9 +384,12 @@ def build_config(args: argparse.Namespace) -> ConfigContainer:
         raise ValueError("WORLD_SIZE必须整除TP×PP×CP，MBS/GA/并行尺寸必须为正。")
     dp = world_size // (tp * pp * cp)
     gbs = args.gbs if args.gbs is not None else args.mbs * dp * args.ga
-    if gbs < dp or gbs % dp:
-        raise ValueError("GBS必须是正的DP倍数。")
     global_packing = args.enable_global_batch_packing or args.dynamic_cp
+    physical_mbs = 1 if global_packing else args.mbs
+    if dp < 1 or gbs < 1 or gbs % (dp * physical_mbs):
+        raise ValueError(
+            f"GBS={gbs} must be a positive multiple of DP ({dp}) * physical MBS ({physical_mbs})."
+        )
     if global_packing and args.pad_to_max_length is True:
         raise ValueError("global packing要求未填充样本，不能启用pad_to_max_length。")
 
@@ -411,7 +414,7 @@ def build_config(args: argparse.Namespace) -> ConfigContainer:
         )
 
     # 逻辑MBS/GA先确定GBS，再将每个实际计算microbatch设为一个pack。
-    cfg.train.micro_batch_size = 1 if global_packing else args.mbs
+    cfg.train.micro_batch_size = physical_mbs
     cfg.train.global_batch_size = gbs
     cfg.train.train_iters = args.train_iters
     cfg.train.manual_gc = True

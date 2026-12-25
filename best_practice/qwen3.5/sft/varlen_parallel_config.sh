@@ -70,6 +70,19 @@ fi
 PARALLEL_TAG="gbp${GLOBAL_BATCH_PACKING}_dcp${DYNAMIC_CP}_fsdp${FSDP}"
 [[ "$FSDP" == 1 ]] && PARALLEL_TAG+="_${FSDP_SHARDING_STRATEGY}"
 
+validate_varlen_gbs() {
+    local gbs="$1" dp="$2" physical_mbs="$3"
+    # Global packing feeds one pack per replica, regardless of the logical MBS.
+    if [[ "$GLOBAL_BATCH_PACKING" == 1 ]]; then
+        physical_mbs=1
+    fi
+    if [[ ! "$gbs" =~ ^[1-9][0-9]*$ ]] ||
+        (( dp < 1 || physical_mbs < 1 || gbs % (dp * physical_mbs) != 0 )); then
+        echo "GBS=$gbs must be a positive multiple of DP ($dp) * physical MBS ($physical_mbs)." >&2
+        return 2
+    fi
+}
+
 validate_varlen_extra_args() {
     local arg
     for arg in "$@"; do
