@@ -62,8 +62,23 @@ def amp_rates():
     path = ROOT.parent / "EmbodiedAI.Humanoid-AMP-isaac-sim" / "reports" / "walk" / "timing.csv"
     with path.open(encoding="utf-8") as src:
         runs = list(csv.DictReader(src))
-    return tuple(median(float(r["after_first"]) for r in runs if r["device"] == d)
+    return tuple(median(float(r["after_16"]) for r in runs if r["device"] == d)
                  for d in ("baseline", "M890"))
+
+
+def walk_rates():
+    path = ROOT.parent / "EmbodiedAI.SuperMimic-HybridRobotics" / "reports" / "walking" / "runs.csv"
+    with path.open(encoding="utf-8") as src:
+        rows = [r for r in csv.DictReader(src) if r["series"] == "main" and r["bf16"] == "off"]
+    rates, times = [], []
+    for platform in ("baseline", "M890"):
+        group = [r for r in rows if r["platform"] == platform]
+        if sorted(r["seed"] for r in group) != ["46", "47"]:
+            raise ValueError("Expected one walking run per training seed")
+        rates.append(6103040 / mean(float(r["steady_s"]) for r in group))
+        times.append(mean(sum(float(r[k]) for k in ("steady_s", "startup_sample_s", "startup_learning_s"))
+                          for r in group))
+    return rates, times
 
 
 def overview():
@@ -74,18 +89,21 @@ def overview():
     rows = [
         ("A   G1 • standard", "A", "Standard", False),
         ("A   G1 • three options", "A", "Mesh schedule", False),
-        ("B   AMP • updates 2–1,024", "B training", None, False),
+        ("B   AMP • updates 17–1,024", "B training", None, False),
         ("C   Splats • RTPT vs refit", "C render", "RTPT vs V1", False),
         ("C   Splats • refit BVH", "C render", "Variant 1", False),
         ("C   Splats • five views", "C quality", None, True),
         ("D   Camera • pose replay", "D sensor", "Direct", True),
-        ("E   WBC • continuation", "E", None, False),
-        ("F   SuperMimic • late window", "F training", "Throughput", False),
+        ("E   WBC • continuation", "E continuation", None, False),
+        ("F   Walk • steady training", "F steady", None, False),
+        ("F   Walk • including startup", "F elapsed", None, True),
     ]
+    walk, elapsed = walk_rates()
+    measured = {"B training": amp_rates(), "F steady": walk, "F elapsed": elapsed}
     ax.set_ylim(len(rows)-.5, -.5)
     for i, (name, scope, case, latency) in enumerate(rows):
         ax.text(0, i, name, va="center", fontsize=10.5, color=INK)
-        b, m = amp_rates() if scope == "B training" else pair(scope, case)
+        b, m = measured[scope] if scope in measured else pair(scope, case)
         ratio = b/m if latency else m/b
         ax.barh(i-.155, .46, left=.32, height=.25, color=GOLD)
         ax.barh(i+.155, ratio*.46, left=.32, height=.25, color=BLUE)

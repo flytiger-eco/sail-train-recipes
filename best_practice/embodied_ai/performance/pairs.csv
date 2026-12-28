@@ -83,3 +83,4 @@ F replay cycle,Collect / direct,9,s,3.31511,6.00189
 F replay cycle,Collect / cache,9,s,1.58444,4.25689
 F replay cycle,Policy / direct,9,s,0.493,1.09711
 F replay cycle,Policy / cache,9,s,0.413889,0.917556
+E continuation,Updates 2-2000,1999,steps/s,36296,23696
