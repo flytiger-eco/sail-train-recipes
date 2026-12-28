@@ -1,8 +1,22 @@
 # EmbodiedAI.SuperMimic-HybridRobotics M890 Training Recipe
 
-Build a Docker image and run the official SuperMimic training entry point at pinned source revisions. No source checkout, venv, or training artifacts from the author's machine are required. The training workflow does not run cross-card comparisons, three-seed precision probes, or historical acceptance protocols.
+Train a G1 humanoid to track a reference motion with [HybridRobotics SuperMimic](https://github.com/HybridRobotics/supermimic). The [default build](#1-build-the-image) uses PyTorch 2.10.0 and includes the standing clip. The [optional replay workflow](replay/README.md) also supports user-supplied walking, turning and jumping clips. The upstream task ID is `SuperMimic-GenCoord-G1`.
 
-Recipes follow `EmbodiedAI.<Project>-<UpstreamOrganization>`. This recipe uses [`HybridRobotics/supermimic`](https://github.com/HybridRobotics/supermimic). `SuperMimic-GenCoord-G1` is the upstream training task ID, not the recipe filename. Docker image and container names use lowercase `embodiedai-supermimic-hybridrobotics`.
+## Single-device walking results
+
+The [walking study](reports/walking/README.md) used separate PyTorch 2.13.0 runtimes on both platforms, direct policy updates and 4,096 environments. With BF16 autocast disabled in the dynamics network and imagined actor, M890 reached **5,820 steady steps/s** versus **5,505 on baseline** (+5.72%). Including the first sample and learning block, M890 took longer over this training budget. These measurements apply to the study configuration only.
+
+![Single-device training rates and paired walking errors](reports/walking/comparison.png)
+
+M890 completed 359/384 starts against 370/384 on baseline with BF16 disabled. On the same starts completed by both policies, M890 had larger endpoint errors for both seeds in this configuration. With BF16 enabled, M890 had smaller errors against archived baseline runs. Two training seeds leave tracking equivalence open.
+
+## Four-motion comparison
+
+The [original comparison](reports/four-motions/README.md) used the standard evaluator. With training seed 42, both policies completed 191 of 192 held-out turns. On held-out jumps they completed 156 and 179 starts respectively (M890 and baseline). Results varied across training seeds. See the [optional launcher](replay/README.md) for the standard protocol.
+
+![Four motions on single devices with a common replay evaluator](reports/four-motions/comparison.png)
+
+**Completion can hide horizontal drift.** In the [held-out walk across evaluators](reports/four-motions/README.md#walking-across-evaluators), the M890-trained policy finished more starts on the new M890 host (186/192 versus 177/192). On the 157 starts that finished in all six runs, it advanced 2.144 m on average versus 3.397 m for the baseline policy. The target was 4.166 m. The [fixed-order replay](reports/four-motions/README.md#fixed-order-policy-comparison) and [observation test](reports/four-motions/README.md#horizontal-tracking) are separate diagnostics.
 
 ## Components and Changes
 
@@ -20,7 +34,7 @@ Recipes follow `EmbodiedAI.<Project>-<UpstreamOrganization>`. This recipe uses [
 - Keep the mjlab_research and SuperMimic worktrees clean. Use `PYTHONPATH` to import the research sources rather than the identically named PyPI mjlab wheel. Run directly from source, without editable installation, using the matching Python 3.12 dependency set.
 - [`EmbodiedAI.SuperMimic-HybridRobotics.runtime.txt`](../../../dockers/requirements/embodied_ai/EmbodiedAI.SuperMimic-HybridRobotics.runtime.txt) pins runtime and transitive dependencies. All wheels are installed with `--no-deps` to prevent upstream metadata from reinstalling Torch.
 - The `--system-site-packages` venv inherits Torch from the image. Setup checks its version and actual import path before and after installation; it does not download or reinstall Torch. Install viser separately from the pinned SDK wheel.
-- `assets/stand_motion.npz` is the only bundled training input (approximately 143 KiB), with its original data and SHA256 preserved. No external dataset or pretrained weights are included. Other training motions are outside this recipe's scope.
+- `assets/stand_motion.npz` is the only bundled training input (approximately 143 KiB), with its original data and SHA256 preserved. No external dataset or pretrained weights are included. The default training entry point covers standing. The optional comparison requires separate dynamic clips.
 
 ## Prerequisites
 
@@ -155,7 +169,12 @@ The seed-matched comparison showed no drop in mean reward over these short rollo
 
 [Paired data and timing definitions](../performance/README.md)
 
-## 5. Training Results and baseline Comparison
+## 5. Training evidence
+
+The [walking report](reports/walking/README.md) covers matched PyTorch versions, steady training throughput and endpoint errors. The [four-motion report](reports/four-motions/README.md) covers the broader motion set and replay variability.
+
+<details>
+<summary>Archived standing runs and offline plots</summary>
 
 The following are two independent historical experiments: M890 training with 4096 environments × the baseline iteration budget, and a three-seed M890 / baseline comparison with 1024 environments × 300 iterations. Their scales and statistical windows differ and must not be combined. Neither is a new measurement of this recipe's Torch 2.10.0 image.
 
@@ -233,6 +252,8 @@ python3 "$RECIPE/reports/plot_EmbodiedAI.SuperMimic-HybridRobotics.py" \
   --data "$RECIPE/reports/EmbodiedAI.SuperMimic-HybridRobotics.training-results.json.gz" \
   --output-dir /tmp/EmbodiedAI.SuperMimic-HybridRobotics-replot
 ```
+
+</details>
 
 ## Validation Scope
 

@@ -6,6 +6,8 @@
 
 ![Policy replay stages and direct versus cached reference motion on two systems](policy.png)
 
+For 4,096 environments and 1,501 sampling iterations, see the [four-motion study](../EmbodiedAI.SuperMimic-HybridRobotics/reports/four-motions/README.md). It reports common-evaluator completion, world-space drift and optional Torch compilation. Its training budget differs from the short runs below.
+
 ## Dynamic motion checks
 
 **At 300 iterations, none of the three configurations completed a clip from the start.** The additional runs cover walking, turning and jumping. Caching increased M890 training throughput by 20.81%. Small changes in short-rollout rewards did not predict uninterrupted tracking.

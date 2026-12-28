@@ -1,0 +1,5 @@
+device,policy,train_seed,path,starts,A,B,flips,different_lengths,active_frames,active_xyz_changes,groups_equal,groups_raw_equal
+6,direct,44,ordinary,192,93,106,69,126,62838,183264,0,0
+6,direct,44,ordered,192,97,97,0,0,71426,0,3,2
+7,compiled,43,ordinary,192,140,140,42,64,73644,216381,0,0
+7,compiled,43,ordered,192,145,145,0,0,80171,0,3,2
