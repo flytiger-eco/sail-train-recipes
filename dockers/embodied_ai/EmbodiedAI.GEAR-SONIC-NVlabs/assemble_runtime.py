@@ -54,7 +54,6 @@ def stage_generated(omni):
     for block in toml.loads(generated.read_text()).get('root', []):
         for operation in ('copy', 'link'):
             for source, destination in block.get(operation, []):
-                src = Path(Template(source).substitute(mapping))
                 dst = Path(Template(destination).substitute(mapping))
                 if not dst.is_absolute():
                     dst = omni / dst
@@ -65,6 +64,8 @@ def stage_generated(omni):
                         continue
                 elif not dst.is_relative_to(base / 'apps'):
                     continue
+                # Unrelated test app sources can contain unresolved tokens such as $shell_ext.
+                src = Path(Template(source).substitute(mapping))
                 if not src.is_absolute():
                     src = omni / src
                 if '**' in str(src) or '*' in str(src):

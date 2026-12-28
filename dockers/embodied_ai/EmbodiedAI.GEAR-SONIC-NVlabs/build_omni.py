@@ -37,6 +37,91 @@ def edit(path, old, new, count=1):
     path.write_text(text.replace(old, new))
 
 
+def patch_premake(lua):
+    # The pinned file has two separate USD link lists. Both use the headless host.
+    edit(lua, 'BOOST_LIB = "boost_python311"', 'BOOST_LIB = "boost_python310"')
+    edit(lua, '"work", "pxOsd",', '"work",', count=2)
+    edit(lua, '"hdx", "hd", "usdImaging",  "usdLux"', '"usdLux"', count=2)
+    text = lua.read_text()
+    if 'PYTHON_LIB = "python3.10"' not in text or '"3.11"' in text:
+        raise RuntimeError('PhysX patch did not select cp310 bindings')
+    lua.write_text(text.replace('CARB_HEXVERSION(1, 4)', 'CARB_HEXVERSION(1, 1)'))
+
+
+def usd_cmake_inputs(python_root, hostusd, original_usd):
+    # USD 22.11 uses FindPythonLibs and requests versioned Boost and TBB components.
+    include = original_usd / 'include'
+    pyinclude = python_root / 'include/python3.10'
+    pylib = python_root / 'lib/libpython3.10.so'
+    boost = hostusd / 'libboost_python310.so'
+    tbb = original_usd / 'lib/libtbb.so'
+    for path in (pyinclude / 'Python.h', pylib, boost, tbb, include / 'boost/version.hpp',
+                 include / 'tbb/tbb_stddef.h'):
+        if not path.is_file():
+            raise RuntimeError(f'Missing pinned OpenUSD build input: {path}')
+    return [f'-DPYTHON_INCLUDE_DIR={pyinclude}', f'-DPYTHON_LIBRARY={pylib}',
+            f'-DBoost_INCLUDE_DIR={include}', f'-DBoost_PYTHON310_LIBRARY_RELEASE={boost}',
+            f'-DTBB_INCLUDE_DIRS={include}', f'-DTBB_tbb_LIBRARY_RELEASE={tbb}']
+
+
+def stage_host_usd_core(usd, core):
+    # Premake searches the staged USD lib directory before Kit extensions.
+    # Leave the extension destination free for the official registry install.
+    link(usd / 'lib/libomni.usd.so', core)
+
+
+def stage_usd_version(usd):
+    # Supply the version field consumed by Kit from the generated header.
+    # The fallback in the pinned Premake extension calls an undefined Lua function.
+    header = (usd / 'include/pxr/pxr.h').read_text()
+    parts = []
+    for field in ('MAJOR_VERSION', 'MINOR_VERSION', 'PATCH_VERSION', 'VERSION'):
+        matches = re.findall(rf'^#define[ \t]+PXR_{field}[ \t]+([0-9]+)[ \t]*$', header, re.M)
+        if len(matches) != 1:
+            raise RuntimeError(f'Unexpected PXR_{field} definition')
+        parts.append(int(matches[0]))
+    if parts != [0, 22, 11, 2211]:
+        raise RuntimeError(f'Unexpected USD component versions: {parts}')
+    info = usd / 'BUILD_INFO'
+    info.mkdir()
+    exclusive_json(info / 'build_info.json', {'usd_ver': '.'.join(map(str, parts[:3]))})
+
+
+def stage_tbb(source, dest):
+    shutil.copytree(source, dest)
+    # GCC 13 rejects the unqualified type next to task_prefix::task().
+    # Match the adjacent tbb::task declarations in the staged header only.
+    edit(dest / 'task.h', '        task* next_offloaded;', '        tbb::task* next_offloaded;')
+
+
+def build_usd_headers(build):
+    # Isaac Sim supplies the linked USD libraries. Only stage the matching headers here.
+    run('cmake', '--build', build, '--target', 'usdPhysics_headerfiles', '-j', os.environ.get('J', '16'))
+    for relative in ('pxr/pxr.h', 'pxr/usd/usdPhysics/scene.h', 'pxr/usd/usdPhysics/rigidBodyAPI.h'):
+        header = build / 'include' / relative
+        if not header.is_file() or not header.stat().st_size:
+            raise RuntimeError(f'Missing USD header: {relative}')
+
+
+def patch_literal_interface(path, symbol, old, new):
+    # Cached Kit headers may already request the host version. Ignore examples
+    # in comments but keep the original text offsets for the one allowed edit.
+    text = path.read_bytes().decode()
+    code = re.sub(r'"(?:\\.|[^"\\\n])*"|//[^\n]*|/\*[\s\S]*?\*/',
+                  lambda m: m[0] if m[0].startswith('"') else re.sub(r'[^\n]', ' ', m[0]), text)
+    prefix = rf'\bCARB_PLUGIN_INTERFACE\s*\(\s*"{re.escape(symbol)}"'
+    match = re.search(rf'^[ \t]*{prefix}\s*,\s*(\d+,\s*\d+)\s*\)[ \t]*;?[ \t]*\r?$', code, re.M)
+    if not match or len(re.findall(prefix, code)) != 1:
+        raise RuntimeError(f'Expected one declaration of {symbol} in {path}')
+    version = re.sub(r',\s*', ', ', match[1])
+    if version == new:
+        return 0
+    if version != old:
+        raise RuntimeError(f'Unknown interface version for {symbol} in {path}: {version}')
+    path.write_bytes((text[:match.start(1)] + new + text[match.end(1):]).encode())
+    return 1
+
+
 def patch_interfaces(include):
     # These lower requested interface versions, not layouts. Runtime verification
     # is mandatory; this is not a general cross-generation ABI compatibility claim.
@@ -66,29 +151,16 @@ def patch_interfaces(include):
         'omni/graph/core/unstable/ICompoundNodeType.h': ('omni::graph::core::unstable::ICompoundNodeType', '0, 2', '0, 1')}
     for rel, (symbol, old, new) in literals.items():
         path = include / rel
-        edit(path, f'CARB_PLUGIN_INTERFACE("{symbol}", {old})', f'CARB_PLUGIN_INTERFACE("{symbol}", {new})')
-        report[rel] = {'changes': 1, 'sha256': digest(path)}
+        changes = patch_literal_interface(path, symbol, old, new)
+        report[rel] = {'changes': changes, 'sha256': digest(path)}
     return report
 
 
-def legacy_schema_tools(source, include, hostusd, out, python_include, boost_include):
-    # USD 22.11 lacks UsdGeomPlane. Preserve the legacy Plane prim type/axis
-    # consumed by PhysX, rather than replacing collision planes by triangle meshes.
+def build_schema_tools(source, include, hostusd, out, python_include, boost_include):
+    # The pinned host implements UsdGeomPlane. Compile the original helper.
     cpp = source / 'UsdTools.cpp'
-    edit(cpp, '#include "pxr/usd/usdGeom/plane.h"', '#include "pxr/usd/sdf/types.h"')
-    text = cpp.read_text()
-    text, n = re.subn(r'UsdGeomPlane createPlane\([^\n]*\)\n\{.*?\n\}', '', text, flags=re.S)
-    if n != 1:
-        raise RuntimeError('Unexpected unexported createPlane helper')
-    old = '''\tUsdGeomPlane planeGeom = UsdGeomPlane::Define(stage, SdfPath(planePath + "/collisionPlane"));
-\tplaneGeom.CreatePurposeAttr().Set(TfToken("guide"));
-\tplaneGeom.CreateAxisAttr().Set(axis);'''
-    new = '''    UsdPrim planePrim = stage->DefinePrim(SdfPath(planePath + "/collisionPlane"), TfToken("Plane"));
-    planePrim.CreateAttribute(TfToken("purpose"), SdfValueTypeNames->Token).Set(TfToken("guide"));
-    planePrim.CreateAttribute(TfToken("axis"), SdfValueTypeNames->Token).Set(axis);'''
-    if text.count(old) != 1:
-        raise RuntimeError('Unexpected ground-plane source')
-    cpp.write_text(text.replace(old, new))
+    if not (include / 'pxr/usd/usdGeom/plane.h').is_file():
+        raise RuntimeError('Missing native UsdGeomPlane header')
     out.parent.mkdir(parents=True, exist_ok=True)
     run('g++', '-std=c++17', '-O2', '-fPIC', '-shared', '-D_GLIBCXX_USE_CXX11_ABI=0',
         '-DPHYSICSSCHEMATOOLS_EXPORTS', '-DPXR_PYTHON_ENABLED=1',
@@ -149,20 +221,17 @@ def main():
         '-DPXR_BUILD_IMAGING=OFF', '-DPXR_BUILD_TESTS=OFF', '-DPXR_BUILD_EXAMPLES=OFF',
         '-DPXR_BUILD_TUTORIALS=OFF', '-DPXR_BUILD_USD_TOOLS=OFF', '-DPXR_BUILD_USDVIEW=OFF',
         '-DPXR_ENABLE_PYTHON_SUPPORT=ON', '-DBoost_NO_BOOST_CMAKE=ON',
-        '-DBoost_INCLUDE_DIR=' + str(original_usd / 'include'),
-        '-DBoost_PYTHON_LIBRARY_RELEASE=' + str(hostusd / 'libboost_python310.so'),
-        '-DTBB_INCLUDE_DIRS=' + str(original_usd / 'include'),
-        '-DTBB_LIBRARIES=' + str(one(original_usd.glob('lib/libtbb.so'), 'Packman TBB')),
         '-DPYTHON_EXECUTABLE=' + str(work / 'venv310/bin/python'),
-                '-DPython3_EXECUTABLE=' + str(work / 'venv310/bin/python'))
-    run('cmake', '--build', usd_build, '--target', 'usdPhysics', '-j', os.environ.get('J', '16'))
+        *usd_cmake_inputs(python_root, hostusd, original_usd))
+    build_usd_headers(usd_build)
     include = usd / 'include'
     shutil.copytree(sourceusd / 'pxr', include / 'pxr', ignore=shutil.ignore_patterns('*.cpp', '*.py', '*.usda', '*.usd'))
     shutil.copytree(usd_build / 'include', include, dirs_exist_ok=True)
     shutil.copytree(original_usd / 'include/boost', include / 'boost')
-    shutil.copytree(original_usd / 'include/tbb', include / 'tbb')
+    stage_tbb(original_usd / 'include/tbb', include / 'tbb')
     if 'pxrInternal_v0_22' not in (include / 'pxr/pxr.h').read_text():
         raise RuntimeError('Generated USD headers have the wrong namespace')
+    stage_usd_version(usd)
     link(target / 'physx', package)
     link(target / 'cuda', SDK)
     link(target / 'python', python_root)
@@ -172,24 +241,14 @@ def main():
     shutil.copytree(original_schema, schema)
     link(target / 'usd_ext_physics/release', schema)
     host_schema = host / 'extsPhysics/omni.usd.schema.physx'
-    legacy_schema_tools(omni / 'schema/source/physicsSchemaTools', include, hostusd,
+    build_schema_tools(omni / 'schema/source/physicsSchemaTools', include, hostusd,
                         schema / 'lib/libphysicsSchemaTools.so', python_root / 'include/python3.10', original_usd / 'include')
     shutil.copyfile(host_schema / 'bin/libphysxSchema.so', schema / 'lib/libphysxSchema.so')
     usdcore = one((host / 'extscache').glob('omni.usd.core-*/bin/libomni.usd.so'), 'host omni.usd.core')
-    dest = omni / '_build/linux-x86_64/release/exts/omni.usd.core/bin'
-    dest.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(usdcore, dest / 'libomni.usd.so')
+    stage_host_usd_core(usd, usdcore)
     interfaces = patch_interfaces(target / 'kit_sdk_release/dev/include')
     exclusive_json(work / 'interface-patches.json', interfaces)
-    lua = omni / 'premake5-public.lua'
-    edit(lua, 'BOOST_LIB = "boost_python311"', 'BOOST_LIB = "boost_python310"')
-    edit(lua, '"work", "pxOsd",', '"work",')
-    edit(lua, '"hdx", "hd", "usdImaging",  "usdLux"', '"usdLux"')
-    # The main patch sets PYTHON_LIB and define_bindings_python to cp310.
-    text = lua.read_text()
-    if 'PYTHON_LIB = "python3.10"' not in text or '"3.11"' in text:
-        raise RuntimeError('PhysX patch did not select cp310 bindings')
-    lua.write_text(text.replace('CARB_HEXVERSION(1, 4)', 'CARB_HEXVERSION(1, 1)'))
+    patch_premake(omni / 'premake5-public.lua')
     scripts = one((work / 'packman/chk/repo_build').glob('*/lua'), 'repo_build Lua directory')
     run(omni / '_build/host-deps/premake/bin/premake5', '--file=' + str(omni / 'premake5.lua'),
         'gmake2', '--platform-host=linux-x86_64', '--scripts=' + str(scripts),
@@ -199,8 +258,16 @@ def main():
     stage_bootstrap(omni)
     stage_generated(omni)
     run('bash', './repo.sh', 'precache_exts', '-c', 'release', cwd=omni)
-    run('make', '--directory=' + str(omni / '_compiler/gmake2'),
-        'config=release_x86_64', '-j', os.environ.get('J', '16'), *TARGETS, cwd=omni)
+    make = ['make', '--directory=' + str(omni / '_compiler/gmake2'), 'config=release_x86_64']
+    # This utility invokes postcacheforbuild.kit for kvdb and localcache.
+    # The final runtime still takes its foundation from the Isaac Sim host.
+    run(*make, 'omni.physx.foundation', cwd=omni)
+    cache = omni / '_build/linux-x86_64/release/exts'
+    for name in ('omni.kvdb', 'omni.localcache'):
+        folder = one([cache / name, *cache.glob(name + '-107.3*')], name + ' official postcache')
+        if not (folder / 'config/extension.toml').is_file():
+            raise RuntimeError(f'Missing postcache manifest: {folder}')
+    run(*make, '-j', os.environ.get('J', '16'), *TARGETS, cwd=omni)
     exclusive_json(work / 'omni-build.json', {'targets': TARGETS,
         'schema_library': digest(schema / 'lib/libphysicsSchemaTools.so'),
         'host_schema_library': digest(schema / 'lib/libphysxSchema.so'),

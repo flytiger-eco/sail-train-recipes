@@ -7,6 +7,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     git git-lfs cmake build-essential ninja-build pkg-config binutils \
     libgl-dev libglx-dev libx11-dev libxext6 libxrender1 libxi6 libxrandr2 \
     libxcursor1 libxinerama1 libxkbcommon0 libsm6 libice6 libglib2.0-0 \
+    libjpeg-turbo8 libpng-dev libunwind-14 libxt6 \
     libgomp1 libssl-dev zlib1g-dev libffi-dev patchelf unzip ca-certificates python3-venv
 
 ENV RECIPE_NAME=EmbodiedAI.GEAR-SONIC-NVlabs

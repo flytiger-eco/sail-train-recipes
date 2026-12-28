@@ -2,6 +2,7 @@
 """Validate the integrated candidate offline; never certify build or training acceptance."""
 import argparse
 import ast
+import csv
 import gzip
 import hashlib
 import importlib.util
@@ -69,6 +70,62 @@ def fixture_elf(name=b"libcudart.so.13"):
 
 
 class DeliveryChecks(unittest.TestCase):
+    def test_g1_validation_panels(self):
+        def read(name):
+            with (HERE / "reports" / name).open(encoding="utf-8", newline="") as f:
+                return list(csv.DictReader(f))
+
+        panels = read("g1-seeds.csv")
+        outcomes = read("g1-seeds-motions.csv")
+        checks = read("fresh-pairs.csv")
+        self.assertEqual(len(panels), 6)
+        self.assertEqual(len(outcomes), 6 * 128)
+        for platform, total, always in (("baseline", 362, 114), ("M890", 366, 116)):
+            trials = [r for r in panels if r["trained_on"] == platform]
+            self.assertCountEqual([r["eval_seed"] for r in trials], ["42", "1337", "2026"])
+            common = set(range(1, 129))
+            for trial in trials:
+                rows = [r for r in outcomes if r["trained_on"] == platform
+                        and r["eval_seed"] == trial["eval_seed"]]
+                self.assertCountEqual([int(r["motion"]) for r in rows], range(1, 129))
+                self.assertTrue(all(r["finished"] in {"0", "1"} for r in rows))
+                passed = {int(r["motion"]) for r in rows if r["finished"] == "1"}
+                self.assertEqual(len(passed), int(trial["completed"]))
+                self.assertEqual(128 - len(passed), int(trial["total_stops"]))
+                self.assertEqual(sum(r["first_stop"] == "foot_pos_xyz" for r in rows),
+                                 int(trial["ankle_stops"]))
+                common &= passed
+            self.assertEqual(sum(int(r["completed"]) for r in trials), total)
+            self.assertEqual(len(common), always)
+            samples = [r for r in checks if r["policy_trained_on"] == platform]
+            self.assertCountEqual([r["field"] for r in samples],
+                                  ["actions", "rewards", "dones", "joint_pos", "joint_vel",
+                                   "root_pos", "root_quat"])
+            self.assertEqual(sum(int(r["values"]) for r in samples), 294912)
+            self.assertTrue(all(int(r["bitwise_different_elements"]) == 0 for r in samples))
+
+    def test_isaaclab_offline_dependencies(self):
+        # setup_runtime installs with --no-deps, including editable IsaacLab packages.
+        required = {
+            "flaky", "junitparser", "pytest", "pytest-mock", "moviepy", "tensorboard", "numba",
+            "flatdict", "packaging", "wheel", "setuptools",
+            # Supporting packages for the selected test, video, logging and JIT tools.
+            "iniconfig", "pluggy", "imageio-ffmpeg", "proglog", "python-dotenv",
+            "grpcio", "markdown", "tensorboard-data-server", "llvmlite",
+        }
+        pins = {}
+        for line in REQUIREMENTS.read_text().splitlines():
+            match = re.fullmatch(r"([\w.-]+)\s*==\s*([\w.+-]+)", line.partition("#")[0].strip())
+            if match:
+                name = re.sub(r"[-_.]+", "-", match[1].lower())
+                self.assertNotIn(name, pins, f"Duplicate pin for {name}")
+                pins[name] = match[2]
+        self.assertFalse(required - pins.keys(), f"Missing exact pins for {sorted(required - pins.keys())}")
+        self.assertEqual(pins["flatdict"], "4.0.1", "Required by isaaclab")
+        self.assertLess(int(pins["packaging"].split(".")[0]), 24, "isaaclab_rl requires packaging<24")
+        # wheel 0.48.0 requires packaging>=24. Recheck the build pair before changing it.
+        self.assertEqual((pins["wheel"], pins["setuptools"]), ("0.45.1", "80.9.0"))
+
     def test_english_and_no_personal_paths(self):
         han = re.compile(r"[\u3400-\u9fff]")
         personal = re.compile(r"/(?:cpfs/(?:share|transfer)[^\s\"']*|home/[^/\s]+|root/(?:\.qoder|\.cache))")
@@ -569,6 +626,144 @@ recursive = false
         self.assertTrue((omni / '_build/linux-x86_64/release/kit/kit').is_file())
         self.assertTrue((omni / '_build/linux-x86_64/release/python.sh').is_file())
 
+    def test_selected_prebuild_rules(self):
+        helper = load('generated_staging', DRIVERS / 'assemble_runtime.py')
+        omni = SCRATCH / 'generated-staging'
+        generated = omni / '_build/generated/prebuild.toml'
+        generated.parent.mkdir(parents=True)
+        (omni / 'apps').mkdir()
+        (omni / 'apps/postcacheforbuild.kit').write_text('fixture')
+        generated.write_text('''[[root]]
+copy = [["extensions/tests/pythonapps/runscripts/*$shell_ext", "_build/$platform/$config"]]
+link = [["apps", "_build/$platform/$config/apps"]]
+''')
+        self.assertEqual(helper.stage_generated(omni), ['apps'])
+        self.assertEqual((omni / '_build/linux-x86_64/release/apps/postcacheforbuild.kit').read_text(), 'fixture')
+        generated.write_text('[[root]]\ncopy = [["missing/*", "_build/$platform/$config/apps"]]\n')
+        with self.assertRaisesRegex(RuntimeError, 'Unhandled selected staging glob'):
+            helper.stage_generated(omni)
+
+    def test_cached_kit_interfaces(self):
+        helper = load('kit_interfaces', DRIVERS / 'build_omni.py')
+        root = SCRATCH / 'kit-headers'
+        for relative, symbol, minor in (
+                ('carb/assert/IAssert.h', 'carb_assert_IAssert', 1),
+                ('carb/eventdispatcher/IEventDispatcher.h', 'carb_eventdispatcher_IEventDispatcher', 4),
+                ('carb/eventdispatcher/IMessageQueue.h', 'carb_eventdispatcher_IMessageQueueFactory', 1),
+                ('carb/events/IEventsAdapter.h', 'carb_events_IEventsAdapter', 1),
+                ('carb/logging/ILogging.h', 'carb_logging_ILogging', 5),
+                ('carb/tokens/ITokens.h', 'carb_tokens_ITokens', 1),
+                ('omni/kit/IApp.h', 'omni_kit_IApp', 5)):
+            path = root / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(f'#define {symbol} CARB_HEXVERSION(1, {minor})\n')
+        expected = {}
+        for relative, name, old, new in (
+                ('bundle/IBundle1.h', 'IBundle', '1, 7', '1, 6'),
+                ('iComputeGraph.h', 'IGraphContext', '3, 9', '3, 8'),
+                ('unstable/ICompoundNodeType.h', 'unstable::ICompoundNodeType', '0, 2', '0, 1')):
+            path = root / 'omni/graph/core' / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            line = f'    CARB_PLUGIN_INTERFACE("omni::graph::core::{name}", {old});'
+            comments = f'// {line}\n/*\n{line}\n*/\n'
+            path.write_text(comments + line + '\n')
+            expected[path] = comments + line.replace(old, new) + '\n'
+        for changes in (1, 0):
+            report = helper.patch_interfaces(root)
+            for path, content in expected.items():
+                self.assertEqual(path.read_text(), content)
+                self.assertEqual(report[str(path.relative_to(root))], {'changes': changes, 'sha256': digest(path)})
+
+    def test_reject_ambiguous_kit_interface(self):
+        helper = load('kit_literal', DRIVERS / 'build_omni.py')
+        path = SCRATCH / 'IBundle1.h'
+        name = 'omni::graph::core::IBundle'
+        old = f'CARB_PLUGIN_INTERFACE("{name}", 1, 7);\n'
+        new = old.replace('1, 7', '1, 6')
+        unknown = old.replace('1, 7', '1, 8')
+        for text in ('', '// ' + new, '/*\n' + old + '*/', old.replace(name, name + 'Other'),
+                     old + old, new + new, old + new, unknown, unknown + new, new + old.replace('1, 7', 'VERSION')):
+            with self.subTest(text=text):
+                path.write_text(text)
+                with self.assertRaises(RuntimeError):
+                    helper.patch_literal_interface(path, name, '1, 7', '1, 6')
+                self.assertEqual(path.read_text(), text)
+
+    def test_native_usd_core_and_plane(self):
+        helper = load('usd_core_link', DRIVERS / 'build_omni.py')
+        root = SCRATCH / 'staged-omni-usd'
+        core = root / 'host' / 'libomni.usd.so'
+        core.parent.mkdir(parents=True)
+        core.write_text('host')
+        usd = root / 'usd/release'
+        (usd / 'lib').mkdir(parents=True)
+        helper.stage_host_usd_core(usd, core)
+        self.assertEqual((usd / 'lib/libomni.usd.so').resolve(), core.resolve())
+        with self.assertRaisesRegex(RuntimeError, 'Missing native UsdGeomPlane header'):
+            helper.build_schema_tools(root, usd / 'include', root, root / 'tool.so', root, root)
+
+    def test_staged_usd_version(self):
+        helper = load('usd_version', DRIVERS / 'build_omni.py')
+        usd = SCRATCH / 'kit-usd-version'
+        header = usd / 'include/pxr/pxr.h'
+        header.parent.mkdir(parents=True)
+        text = ('#define PXR_MAJOR_VERSION 0\n#define PXR_MINOR_VERSION 22\n'
+                '#define PXR_PATCH_VERSION 11\n#define PXR_VERSION 2211\n')
+        header.write_text(text.replace('2211', '2405'))
+        with self.assertRaisesRegex(RuntimeError, 'Unexpected USD component versions'):
+            helper.stage_usd_version(usd)
+        header.write_text(text)
+        helper.stage_usd_version(usd)
+        self.assertEqual(json.loads((usd / 'BUILD_INFO/build_info.json').read_text()), {'usd_ver': '0.22.11'})
+
+    def test_staged_tbb_type(self):
+        helper = load('staged_tbb', DRIVERS / 'build_omni.py')
+        source = SCRATCH / 'tbb-source'
+        source.mkdir()
+        line = '        task* next_offloaded;'
+        (source / 'task.h').write_text(line)
+        target = SCRATCH / 'tbb-staged'
+        helper.stage_tbb(source, target)
+        self.assertEqual((target / 'task.h').read_text(), '        tbb::task* next_offloaded;')
+        self.assertEqual((source / 'task.h').read_text(), line)
+        (source / 'task.h').write_text(line * 2)
+        with self.assertRaisesRegex(RuntimeError, 'Unexpected source pattern'):
+            helper.stage_tbb(source, SCRATCH / 'tbb-ambiguous')
+
+    def test_usd_header_target(self):
+        helper = load('usd_headers', DRIVERS / 'build_omni.py')
+        commands = []
+        helper.run = lambda *cmd: commands.append(cmd)
+        build = SCRATCH / 'usd-headers'
+        for name in ('pxr/pxr.h', 'pxr/usd/usdPhysics/scene.h', 'pxr/usd/usdPhysics/rigidBodyAPI.h'):
+            header = build / 'include' / name
+            header.parent.mkdir(parents=True, exist_ok=True)
+            header.write_text('fixture')
+        helper.build_usd_headers(build)
+        self.assertEqual(commands[0][:5], ('cmake', '--build', build, '--target', 'usdPhysics_headerfiles'))
+        header.write_bytes(b'')
+        with self.assertRaisesRegex(RuntimeError, 'Missing USD header'):
+            helper.build_usd_headers(build)
+
+    def test_usd_component_pins(self):
+        helper = load('usd_components', DRIVERS / 'build_omni.py')
+        python = SCRATCH / 'python310'
+        host = SCRATCH / 'host-usd'
+        usd = SCRATCH / 'build-usd'
+        for path in (python / 'include/python3.10/Python.h', python / 'lib/libpython3.10.so',
+                     host / 'libboost_python310.so', usd / 'lib/libtbb.so',
+                     usd / 'include/boost/version.hpp', usd / 'include/tbb/tbb_stddef.h'):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('fixture')
+        args = helper.usd_cmake_inputs(python, host, usd)
+        self.assertIn(f'-DBoost_PYTHON310_LIBRARY_RELEASE={host}/libboost_python310.so', args)
+        self.assertIn(f'-DTBB_tbb_LIBRARY_RELEASE={usd}/lib/libtbb.so', args)
+        self.assertIn(f'-DPYTHON_INCLUDE_DIR={python}/include/python3.10', args)
+        self.assertIn(f'-DPYTHON_LIBRARY={python}/lib/libpython3.10.so', args)
+        (python / 'lib/libpython3.10.so').unlink()
+        with self.assertRaisesRegex(RuntimeError, 'libpython3.10.so'):
+            helper.usd_cmake_inputs(python, host, usd)
+
     def test_fetch_manifest_and_incomplete_tree_refusal_with_mocks(self):
         cases = ("complete", "wrong-pin", "submodule", "missing", "lfs-pointer", "escaped-link")
         for case in cases:
@@ -691,6 +886,27 @@ recursive = false
         with self.assertRaises(RuntimeError):
             helper.retarget(b"not ELF")
 
+    def test_native_runtime_packages(self):
+        # TorchVision image codecs, Open3D GPU bindings and Kit MaterialX plugins.
+        instructions = re.sub(r'\\\r?\n', ' ', DOCKERFILE.read_text())
+        installs = re.findall(r'^RUN[ \t]+[^#\n]*?\bapt-get[ \t]+install[ \t]+([^#\n;&|]*)',
+                              instructions, re.M)
+        packages = set(' '.join(installs).split())
+        missing = {'libjpeg-turbo8', 'libpng-dev', 'libunwind-14', 'libxt6'} - packages
+        self.assertFalse(missing, f'Missing native runtime dependencies: {sorted(missing)}')
+
+    def test_torchvision_image_library(self):
+        retarget = load("image_retarget", DRIVERS / "retarget_cuda13.py")
+        verneed = load("image_verneed", DRIVERS / "patch_verneed.py")
+        data, changes = retarget.retarget(fixture_elf(b"libnvjpeg.so.12"))
+        self.assertEqual(changes, {"libnvjpeg.so.12": 1})
+        self.assertIn(b"libnvjpeg.so.13", data)
+        path = SCRATCH / "image-version-fixture.so"
+        path.write_bytes(data)
+        result = verneed.patch(path)
+        self.assertEqual(result["hash_updates"]["libnvjpeg.so.13"][1], verneed.elf_hash(b"libnvjpeg.so.13"))
+        self.assertIsNone(verneed.patch(path))
+
     def test_verneed_patch_and_malformed_refusal(self):
         helper = load("recipe_verneed", DRIVERS / "patch_verneed.py")
         path = SCRATCH / "version-fixture.so"
@@ -763,6 +979,16 @@ class PatchChecks(unittest.TestCase):
         for arguments in (("--check",), (), ("--reverse", "--check"), ("--reverse",)):
             result = execute(["git", "-C", str(tree), "apply", *arguments, str(patch_path)])
             self.assertEqual(result.returncode, 0, result.stderr)
+            if name == "PhysX" and not arguments:
+                # Exercise both link lists on the real patched file without affecting patch reversal.
+                helper = load('physx_premake', DRIVERS / 'build_omni.py')
+                lua = SCRATCH / 'premake5-public.lua'
+                shutil.copyfile(tree / 'omni/premake5-public.lua', lua)
+                helper.patch_premake(lua)
+                patched = lua.read_text()
+                self.assertIn('BOOST_LIB = "boost_python310"', patched)
+                for lib in ('pxOsd', 'hdx', 'hd', 'usdImaging'):
+                    self.assertNotIn(f'"{lib}"', patched)
         for rel, original in originals.items():
             target = tree / rel
             if original is None:

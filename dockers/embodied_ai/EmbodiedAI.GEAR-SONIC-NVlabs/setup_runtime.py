@@ -16,7 +16,8 @@ ARTIFACT_ROOTS = ('runtime/staging', 'runtime/urdf', 'runtime/compat', 'runtime/
                   'runtime/python310', 'runtime/venv310', 'runtime/build/warp/warp',
                   'runtime/build/usd/release', 'runtime/environment.json', 'runtime/assembly.json',
                   'runtime/omni-build.json', 'runtime/sources.json', 'runtime/download-sha256.json',
-                  'runtime/wheel-sha256.json')
+                  'runtime/wheel-sha256.json', 'runtime/torch-retarget.json', 'runtime/torch-verneed.json',
+                  'runtime/torchvision-retarget.json', 'runtime/torchvision-verneed.json')
 
 
 def digest(path):
@@ -186,8 +187,9 @@ def main():
     exclusive_json(work / 'wheel-sha256.json', {p.name: digest(p) for p in sorted(wheels.glob('*.whl'))})
     site = venv / 'lib/python3.10/site-packages'
     # Retarget only this fresh wheel installation, never SDK/system libraries.
-    run(python, HERE / 'retarget_cuda13.py', site / 'torch/lib', '--output', work / 'torch-retarget.json', env=env)
-    run(python, HERE / 'patch_verneed.py', site / 'torch/lib', '--output', work / 'torch-verneed.json', env=env)
+    for package, libdir in (('torch', site / 'torch/lib'), ('torchvision', site / 'torchvision')):
+        run(python, HERE / 'retarget_cuda13.py', libdir, '--output', work / f'{package}-retarget.json', env=env)
+        run(python, HERE / 'patch_verneed.py', libdir, '--output', work / f'{package}-verneed.json', env=env)
     build = work / 'build'
     build_env = {**env, 'SOURCE_ROOT': str(sources), 'BUILD_ROOT': str(build), 'PY310': str(python)}
     run('bash', HERE / 'build_sources.sh', env=build_env)

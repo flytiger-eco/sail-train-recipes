@@ -11,6 +11,7 @@ REPLACEMENTS = {
     b"libcublas.so.12": b"libcublas.so.13",
     b"libcublasLt.so.12": b"libcublasLt.so.13",
     b"libcufft.so.11": b"libcufft.so.12",
+    b"libnvjpeg.so.12": b"libnvjpeg.so.13",
     b"libnvrtc.so.12": b"libnvrtc.so.13",
     b"libcupti.so.12": b"libcupti.so.13",
     b"libcusolver.so.11": b"libcusolver.so.12",
@@ -31,7 +32,7 @@ def retarget(data):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("libdir", type=Path, help="Fresh local wheel's torch/lib directory")
+    parser.add_argument("libdir", type=Path, help="Fresh local wheel library directory")
     parser.add_argument("--output", required=True, type=Path, help="New audit file outside the image drivers")
     args = parser.parse_args()
     if not args.libdir.is_dir() or args.libdir.resolve() != args.libdir.absolute():

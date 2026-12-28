@@ -1,8 +1,8 @@
-# EmbodiedAI.GEAR-SONIC-NVlabs Recipe — Integrated Build Candidate
+# GEAR-SONIC whole-body control
 
-Status: **IMPLEMENTED / END-TO-END UNVERIFIED**. The recipe now includes fixed-source acquisition, Python 3.10 dependency installation, PhysX SDK/GPU/PVD and Warp builds, omni cp310 bindings, Kit staging, official model/data acquisition and a real host/container training launcher. The entry layout is Dockerfile → docker run → docker exec setup → host-side train. These newly integrated steps have not passed a fresh Docker/runtime/training acceptance run; do not treat this candidate as an accepted release or substitute historical binaries.
+**PPO continuation works in a prepared environment. The clean Docker build remains unverified.** M890 and baseline each completed 2,000 updates from the official checkpoint. The [single-card results](#single-card-results) cover training, checkpoint reload, G1 tracking and three control modes. The continued policies both scored below the official policy on the native G1 panel.
 
-This task is real PPO continuation training, not the older SceneE single-box environment-fingerprint probe. The two historical runs below each completed 2000 additional iterations. Their cross-card judgement is a separate **FAIL**, and they do not certify this candidate's build, runtime, normal shutdown, or learning quality.
+The setup builds PhysX and Warp from pinned sources and stages the Python 3.10 Kit runtime. The measured environment used an additional rigid-body compatibility build because the pinned OpenUSD headers lack the TetMesh schema required by PhysX. Review the [remaining build requirements](#release-blockers-and-acceptance-scope) before provisioning a fresh machine.
 
 ## Components and Changes
 
@@ -10,17 +10,17 @@ This task is real PPO continuation training, not the older SceneE single-box env
 | --- | --- |
 | GR00T-WholeBodyControl | `1e1ec4f5f27e6c3e03048f693bd7c60cce04afda`; `gear_sonic`, Hydra, TRL PPO and Accelerate |
 | IsaacLab | v2.3.2, `37ddf626871758333d6ed89cf64ad702aef127d0` |
-| Isaac Sim / Kit host | pip Isaac Sim `4.5.0.0`, Kit `106.5.0.162521`; not the isolated Kit 110.3 stack used by the Humanoid-AMP recipe |
-| Python / Torch | Python 3.10, PPU Torch 2.7.0 cp310; do not inherit the Humanoid-AMP recipe's Python 3.12 / Torch 2.10 semantics |
+| Isaac Sim / Kit host | pip Isaac Sim `4.5.0.0`, Kit `106.5.0.162521` |
+| Python / Torch | Python 3.10, PPU Torch 2.7.0 cp310, installed in a dedicated environment |
 | PhysX | tag `107.3-omni-and-physx-5.6.1`, commit `09ff24f3279b735e672ff27b155cbf49f6296f4d`; GPU solver, Kit plugins and matching cp310 bindings require a fresh PPU build |
 | PhysX patch | CUDA 13 / CCCL paths, strict single-device headless CUDA, cp310/pybind compatibility, Fabric/replicator guards and tendon setter; assembly adds the USD gravity workaround without replacing the paired tensor binding |
 | Warp | v1.5.0, `75544dfa34d46262e05900c13fa66d91f35e63dd`; source rebuild, `sm_89`, dynamic PPU cudart/NVRTC, MathDx disabled, CUDA 13 and CUB iterator compatibility |
 | WBC motion-loader patch | Drain producer queues before joining workers to avoid the historical producer/consumer lifecycle blockage; bounded worker cleanup |
 | WBC gradient checks | Optional batched nonfinite detection with per-parameter fallback. Disabled by default. |
-| Runtime dependencies | Recorded inventory and overlays, supplemented by explicit Isaac Sim 4.5 training/asset components and their official metadata dependencies (including osqp, qdldl and pyperclip); TRL 0.28.0 remains pinned; not a complete hash-locked install closure |
+| Runtime dependencies | Exact versions for the Isaac Sim 4.5 components and IsaacLab dependencies, including test tools, video support, TensorBoard and Numba. The source packages install offline without dependency resolution. General PyPI downloads receive hashes at acquisition. |
 | Training adapter | Parameterized source/venv/staging paths, Kit-before-heavy-import ordering and PPU operator shims; removes historical forced exits and releases visualization and replication callbacks, tensor views, the environment and Kit in that order |
 | Adapter deviations | Historical glob acceleration and memory-probe instrumentation are not included. Startup timing and cleanup equivalence to the historical adapter have not been established |
-| CUDA ELF helpers | Explicit fresh local library directory and new audit output required; equal-length SONAME replacement and GNU version-hash repair, not proof of ABI compatibility |
+| CUDA ELF helpers | Retarget CUDA runtime dependencies in the fresh Torch and TorchVision wheels, including the image extension. Repair GNU version hashes and record per-library changes. Binary compatibility still requires runtime tests. |
 | Device helper / launcher | Explicit non-negative idle host index, exactly one card mapped to container index 0, host/container UUID checks and rechecks before training; no default or fixed excluded host card |
 
 Repository files:
@@ -42,11 +42,25 @@ Platform inputs are the selected base image's PPU SDK/compiler/system libraries 
 
 `download-sha256.json`, `wheel-sha256.json`, `assembly.json` and `setup-status.json` record acquisition/build identities. General PyPI versions are pinned, but their hashes are recorded at first acquisition (TOFU), not supplied as a published all-wheel lock. Registry archive identities and a clean install remain release checks. `setup-status.json ready=true` means the build/structural assembly completed, not that Kit or PPO was accepted. The launcher rehashes the complete executable closure (including Python and workspace-local USD/Packman link targets), checks file-set changes and hashes drivers rather than trusting `release_ready`.
 
+### Why the dependency pins matter
+
+IsaacLab requires `flatdict==4.0.1` and its RL package requires `packaging<24`. The recipe uses `packaging==23.2` with `wheel==0.45.1`. The flatdict source build also imports `pkg_resources`, supplied by `setuptools==80.9.0`. The offline test checks the list before a build. Keep the runtime `pip check` and the separate Kit and training checks enabled when refreshing any package.
+
+### Checkpoint loading
+
+The checkpoint reader imports TRL, Transformers and TorchVision. If TorchVision cannot load its native extension, the error may surface as a missing `PreTrainedModel` or `torchvision::nms`. The setup records separate library audits for Torch and TorchVision. Check the native operators and load the verified release checkpoint before training. Successful CPU loading alone does not establish device compatibility.
+
+### Native extension build
+
+The pinned PhysX source declares two USD link lists. The headless build updates both and rejects an unexpected match count. OpenUSD uses the Python 3.10 headers and library from the selected interpreter, Boost.Python from the host and the TBB component from Packman. The foundation build target prepares the local cache and key-value store extensions before the parallel build. The runtime uses the Isaac Sim foundation. The offline checks cover source edits and input selection. An actual build and a Kit launch remain necessary.
+
 ## Prerequisites and Storage
 
 Supply an accessible Ubuntu/apt-compatible PPU base image explicitly, preferably by immutable image digest. It must contain `/usr/local/PPU_SDK/CUDA_SDK/bin/nvcc` and a compatible driver/runtime stack; Docker build checks this. The image also needs Python 3.10 or newer for build orchestration; setup obtains a separate Python 3.10 training interpreter. An arbitrary newer SAIL image is not automatically compatible. No base-image identity has been accepted for this candidate.
 
 A preliminary no-network, no-device check of `pkg.flytiger-eco.com/docker_release/ppu@sha256:dc2b8b1e77e3ac3d12c634816d170e8357c88dc3b944f9bca664d157d2a442f3` found PPU nvcc CUDA 13.0, Python 3.12.3, apt and glibc 2.39. This is a traceable base-image candidate, not proof of this recipe's build, cp310 dependency closure, Kit loading or training compatibility.
+
+The setup builds SMPL-X and SMPLSim. Check the [SMPL-X terms](https://github.com/vchoutas/smplx/blob/main/LICENSE) and [SMPLSim license](https://github.com/ZhengyiLuo/SMPLSim/blob/b5c08720503ad5fff64050c4d289c42d947fcf8d/LICENSE) before acquiring or installing those dependencies. Use only assets and packages authorized for your intended purpose. The Kit license and gated dataset access are separate.
 
 Read the [Isaac Sim installation/license guidance](https://docs.isaacsim.omniverse.nvidia.com/4.5.0/installation/install_python.html) before explicitly supplying `ACCEPT_ISAAC_EULA=yes`. This recipe never accepts the license for you. Network access is needed to GitHub/LFS, official Packman/Kit registries, PyPI/NVIDIA PyPI, the pinned PPU wheel service and Hugging Face. BONES-SEED is gated: obtain authorized access to [bones-studio/seed](https://huggingface.co/datasets/bones-studio/seed) and configure `HF_TOKEN` locally if required. Do not paste tokens into commands saved in logs or the repository.
 
@@ -84,7 +98,7 @@ Select and check an idle card before exposing it. The launcher later validates t
 : "${WORK_BASE:?Set an existing workspace parent outside the checkout}"
 export PPU=  # Explicit idle host card index
 : "${PPU:?Set PPU}"
-python3 -B "dockers/embodied_ai/$NAME/device_guard.py" --index "$PPU"
+python3 -B "dockers/embodied_ai/$NAME/device_guard.py" --index "$PPU" || exit 1
 STAMP=$(date +%Y%m%dT%H%M%S)
 export ROOT="$WORK_BASE/gear_sonic_$STAMP"
 export CONTAINER=gear-sonic-$STAMP
@@ -174,6 +188,78 @@ The contract preserves `+exp=manager/universal_token/all_modes/sonic_release`, 4
 
 A successful training receipt requires actual PPO end step 43550, freshly assembled GPU/tensor libraries observed in process mappings, environment/application cleanup, process exit 0 and a separate `last.pt` reload at step 43540 (`save_last_frequency=20`). No forced exit substitutes for cleanup. These checks do not prove improved policy quality or cross-card equivalence; no such current-recipe receipt exists yet.
 
+## Single-card results
+
+### Runtime requirements for the diagnostic
+
+The published build still needs a clean installation test. The pinned OpenUSD revision lacks the tetrahedral mesh schema expected by the PhysX plugin. The measured M890 environment used a separate compatibility build for this rigid-body workload. It also used additional system libraries, a writable Kit copy per run, native TorchVision operators and an SDK runtime compiler mapping. This recipe does not ship that environment or support tetrahedral meshes through that adaptation.
+
+Before timing the longer run, a separate 20-update continuation on M890 reached step 41,570, shut down normally and reloaded its checkpoint in a fresh process. All 27 checked policy matrices and all seven checked value matrices changed. Repeat these checks after a device move. Record the software versions, input hashes and sampled motion keys before comparing results. The short check confirms that the optimizer updated weights. It cannot establish motion quality.
+
+### Training throughput
+
+Both systems resumed the official policy at step 41,550 with seed 1337, plane terrain, 4,096 environments and 24 steps per environment per update. Both reached 43,550. Each independently reloaded the last periodic checkpoint at **43,540**, which reflects 1,990 updates. The save interval was 20 updates.
+
+| System | First update (s) | Logged time for updates 2–2,000 (s) | Environment steps/s |
+| --- | ---: | ---: | ---: |
+| baseline | 6.10 | 5,414.06 | 36,296 |
+| M890 | 399.48 | 8,292.87 | 23,696 |
+
+M890 reached **65.29%** of baseline throughput. Divide `1,999 × 4,096 × 24` by the sum of the logged iteration times after the first update, including pauses recorded by the trainer. Each system used its own framework build. The historical chart below uses a different averaging method.
+
+All 129,785 robot motion files matched by key and content. Only one key occupied the same index in both directory traversals. Both trainers skipped incompatible adaptive sampler statistics. The first ten logged motion keys differed at every corresponding position. The policies trained on different samples despite the shared seed.
+
+### G1 on each native system
+
+Each system evaluated the official checkpoint and its own continued policy on the same 128 motions. Both continued policies finished fewer motions and had higher global error than the initial policy. Mean per-joint position error (MPJPE) weights motions by frame count. Local error removes root translation. Global error retains world coordinates.
+
+| Policy | Evaluator | Completed / 128 | Mean progress | Local MPJPE (mm) | Global MPJPE (mm) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Official | baseline | 125 | 98.22% | 27.64 | 142.25 |
+| Official | M890 | 126 | 98.79% | 27.64 | 142.65 |
+| baseline | baseline | 122 | 98.05% | 29.86 | 166.63 |
+| M890 | M890 | 120 | 96.29% | 29.43 | 176.14 |
+
+### Three control modes on one M890 host
+
+A second M890 host evaluated both saved policies on the same physical device within each mode. Here the labels identify **where the policy was trained**. The M890 policy completed all three modes on 115 motions and the baseline policy on 114. They shared 107 such successes.
+
+| Mode | Trained on | Completed / 128 | Mean progress | Local MPJPE (mm) | Global MPJPE (mm) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| G1 | baseline | 123 | 98.00% | 29.99 | 183.75 |
+| G1 | M890 | 120 | 96.29% | 29.43 | 176.14 |
+| Teleop | baseline | 119 | 96.45% | 32.69 | 148.11 |
+| Teleop | M890 | 120 | 96.81% | 31.67 | 168.17 |
+| SMPL | baseline | 122 | 97.81% | 30.31 | 196.27 |
+| SMPL | M890 | 122 | 96.88% | 29.98 | 204.40 |
+
+![Shared and policy-specific completions across three control modes](reports/control-modes.png)
+
+The [paired outcomes](reports/control-modes.csv) count each motion once per row. All 128 G1 records for the M890 policy matched across M890 hosts on completion, progress and both position errors. Repeating the six evaluations with termination logging reproduced all 768 records. The 200 mm ankle position limit triggered 20 of 22 M890 early stops and 18 of 20 baseline early stops. The remaining events involved wrist or anchor height. These triggers identify the stopping rule. They do not isolate a hardware cause.
+
+### G1 repeatability on a common evaluator
+
+The same two policies at step 43,540 repeated the G1 panel with evaluation seeds 1337, 42 and 2026. Each seed used a single M890 for both policies. The last pair ran on a different card. Initialization was randomized. These are repeated evaluations of the same 128 training-library motions and the same weights.
+
+| Trained on | Completed / 384 | Finished for all seeds / 128 | Local MPJPE (mm) | Global MPJPE (mm) |
+| --- | ---: | ---: | ---: | ---: |
+| baseline | 362 | 114 | 29.812 | 170.147 |
+| M890 | 366 | 116 | 29.117 | 175.809 |
+
+The M890 policy completed four more trials, with 5.66 mm higher mean global error. The difference changed sign across seeds. Errors give each seed the same weight. See the [panel metrics](reports/g1-seeds.csv) and [outcomes by motion](reports/g1-seeds-motions.csv). Use the protocol below with each evaluation seed. Keep the 200 mm ankle threshold and the same ordered motion keys.
+
+### Runtime portability check
+
+For each frozen policy, a 24-step G1 replay across 128 environments matched the restored environment on all [294,912 compared elements](reports/fresh-pairs.csv). The check compares each checkpoint against itself across runtimes. It covers actions, rewards, terminations, joints and root poses. This isolated environment reused SDK and Kit caches and the rigid-body compatibility build. It omitted the SMPL-X and SMPLSim installations. Kit reported DynamicControl and IPhysxFabric startup errors. A full clean build and a complete rollout in that environment remain outstanding.
+
+### Evaluation protocol
+
+1. Sort robot motion filename stems by SHA-256 of the UTF-8 stem, excluding metadata. Select the first 128 and verify both robot and SMPL file digests. Pass the ordered keys to `manager_env.commands.motion.filter_motion_keys` and set `motion_lib_cfg.max_unique_motions=128` under that command.
+2. Run the upstream `im_eval` callback once per policy and mode with 128 environments, seed 1337, plane terrain, frame zero, startup randomization enabled, `run_eval_loop=False` and an explicit `eval_output_dir`. Merge `tracking/eval` with the checkpoint configuration and retain the foot-position rule. SMPL can also activate G1 internally.
+3. Check motion order, failed identities, completion totals and finite errors in `metrics_eval.json`. Verify normal shutdown separately. The prepared runtime logged Kit component initialization errors with Fabric disabled.
+
+The three modes reuse 128 motions from the training library. One pair of continuations cannot establish accuracy on unseen motions or cross-system equivalence. The historical cross-card decision remains unchanged.
+
 ## Historical Training Results
 
 These figures are generated solely from the four gzip-compressed historical CSV files. Each seed has all 2000 contiguous iterations, 41551–43550. The [result snapshot](./reports/training-results.json.gz) records identities, first-100 / last-100 / all-2000 means and the independent cross-card judgement. They are not current-recipe results.
@@ -234,7 +320,7 @@ The [source lock](../../../dockers/embodied_ai/EmbodiedAI.GEAR-SONIC-NVlabs/sour
 | Blocker | Required before a runnable release |
 | --- | --- |
 | `usd2211_sdk` | Validate the implemented pinned USD 22.11 header build and ABI=0 Boost/TBB/host-library closure |
-| `usd_schema_tools_v022` | Compile/load the implemented pinned-source v0_22 physicsSchemaTools adaptation; no preseeded library |
+| `usd_schema_tools_v022` | Compile and load the pinned schema helper and resolve the missing TetMesh schema in the PhysX build |
 | `registry_extensions_1073` | Execute official precache and retain exact archive identities/checksums for localcache/kvdb 107.3 |
 | `urdf_headless_extension` | Verify the staged 2.3.10+106.4.0 importer, native converter and loaded binding identity on a clean build |
 | `training_tensors_pair` | Execute the implemented USD gravity workaround with actual matching binding/plugin identities |
@@ -252,7 +338,7 @@ python3 -B "best_practice/embodied_ai/$NAME/verify_offline.py" --scratch-parent 
 
 Use Python 3.11 or newer for dependency-free TOML parsing in the offline checker; Python 3.10 requires the pinned `toml==0.10.2` package. Checks cover English payload and PNG metadata, personal-path removal, links/COPY closure, historical records, shell/Python syntax, complete runtime receipts/link targets, official asset locks, motion file sets, container isolation/shadow mounts, safe archives, source/device mocks and ELF helpers. Optional `--patch-source NAME=/path/to/upstream-git` inputs test each patch against pinned Git objects in isolated scratch trees, without modifying the source checkout. This is not full Git/LFS acquisition or runtime acceptance.
 
-The included [offline receipt](./reports/offline-validation.json) covers 31 checks including the three patch round trips. The checker writes its results outside the checkout. Without exact upstream mappings it skips the corresponding patch tests.
+The included [offline receipt](./reports/offline-validation.json) covers 43 checks including the three patch round trips. The checker writes its results outside the checkout. Without exact upstream mappings it skips the corresponding patch tests.
 
 Fresh Docker build, clean dependency closure, SDK/omni compilation, Kit loading, short/full PPO, checkpoint save/reload and normal shutdown remain outstanding. Base-image selection and an explicit license decision are required before those executions. Offline checks do not close the end-to-end task.
 

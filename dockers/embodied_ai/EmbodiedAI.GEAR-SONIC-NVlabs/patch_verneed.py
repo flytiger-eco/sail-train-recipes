@@ -9,7 +9,7 @@ import struct
 # Compatibility workaround; see the recipe change table.
 RETARGETED = [
     "libcudart.so.13", "libcublas.so.13", "libcublasLt.so.13",
-    "libcufft.so.12", "libnvrtc.so.13", "libcupti.so.13", "libcusolver.so.12",
+    "libnvjpeg.so.13", "libcufft.so.12", "libnvrtc.so.13", "libcupti.so.13", "libcusolver.so.12",
 ]
 
 
@@ -112,7 +112,7 @@ def patch(path: Path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("libdir", type=Path, help="Fresh local wheel's torch/lib directory")
+    parser.add_argument("libdir", type=Path, help="Fresh local wheel library directory")
     parser.add_argument("--output", required=True, type=Path, help="New audit file outside the image drivers")
     args = parser.parse_args()
     if not args.libdir.is_dir() or args.libdir.resolve() != args.libdir.absolute():

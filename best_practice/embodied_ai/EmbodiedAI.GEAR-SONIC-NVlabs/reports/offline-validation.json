@@ -2,7 +2,7 @@
   "schema_version": 1,
   "recipe": "EmbodiedAI.GEAR-SONIC-NVlabs",
   "scope": "Integrated candidate offline delivery checks",
-  "tests_run": 31,
+  "tests_run": 43,
   "failures": 0,
   "errors": 0,
   "skipped": 0,
