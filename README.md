@@ -1,4 +1,7 @@
 # SAIL Training Recipes
+| Recipe family | Single-card training | Vision |
+|---|---|---|
+| [Embodied AI on M890](best_practice/embodied_ai/README.md) | [G1 Rough](best_practice/embodied_ai/EmbodiedAI.Isaac-Velocity-Rough-G1/README.md) · [SuperMimic](best_practice/embodied_ai/EmbodiedAI.SuperMimic-HybridRobotics/README.md) · [Humanoid AMP-Walk](best_practice/embodied_ai/EmbodiedAI.Humanoid-AMP-isaac-sim/README.md) · [GEAR-SONIC](best_practice/embodied_ai/EmbodiedAI.GEAR-SONIC-NVlabs/README.md) | [USD Camera](best_practice/embodied_ai/EmbodiedAI.USD-Camera-IsaacLab/README.md) (experimental) · [Gaussian Splats](best_practice/embodied_ai/EmbodiedAI.Gaussian-Splats/README.md) (experimental) |
 
 Train and benchmark models on Zhenwu accelerators with Docker images, launch scripts and measured results.
 

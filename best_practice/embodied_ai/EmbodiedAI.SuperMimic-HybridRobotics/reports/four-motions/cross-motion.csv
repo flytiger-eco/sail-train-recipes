@@ -1,0 +1,6 @@
+motion,seed,status,velocity,next_state,rewards,physical_values
+jump,43,complete,0,0,0,equal
+turn,43,complete,0,0,0,equal
+stand,43,complete,0,0,0,equal
+walk,44,complete,0,0,0,equal
+walk,45,complete,0,0,0,equal

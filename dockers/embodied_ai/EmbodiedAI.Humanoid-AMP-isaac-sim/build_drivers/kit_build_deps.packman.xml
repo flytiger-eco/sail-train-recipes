@@ -1,0 +1,31 @@
+<project toolsVersion="6.11">
+  <!-- Pin dependencies to the local 110.3 source and ovruntime_deps manifest; build CUDA/PhysX components from local source. -->
+  <dependency name="carb_sdk_plugins" linkPath="kit_target_deps/carb_sdk_plugins">
+    <package name="carb_sdk+plugins.manylinux_2_35_x86_64" version="210.1.5+release.12978.b22b555f.gl" />
+  </dependency>
+  <dependency name="usd-release" linkPath="kit_target_deps/usd/release">
+    <package name="usd.py312.manylinux_2_35_x86_64.stock.release" version="0.25.11.kit.2-gl.19811" />
+  </dependency>
+  <dependency name="python" linkPath="kit_target_deps/python">
+    <package name="python" version="3.12.13+nv1-manylinux_2_35_x86_64" />
+  </dependency>
+  <dependency name="pybind11" linkPath="kit_target_deps/pybind11">
+    <package name="pybind11" version="2.11.1-0" />
+  </dependency>
+  <dependency name="imgui" linkPath="kit_target_deps/imgui">
+    <package name="imgui" version="1.77_WIP-277297b1" />
+  </dependency>
+  <dependency name="gsl" linkPath="kit_target_deps/gsl">
+    <package name="gsl" version="3.1.0.1" />
+  </dependency>
+  <!-- OVRUNTIME_ENABLE_TESTS=OFF for this build; omit doctest/cxxopts used only by unit tests. -->
+  <dependency name="usd_ext_physics_release" linkPath="kit_target_deps/usd_ext_physics/release">
+    <package name="usd_ext_physics" version="25.11+feature.78482.ea68db0a.gl.manylinux_2_35_x86_64.release" />
+  </dependency>
+  <dependency name="omni_client_library" linkPath="kit_target_deps/client-library">
+    <package name="omni_client_library.manylinux_2_35_x86_64" version="2.73.1" />
+  </dependency>
+  <dependency name="kit_sdk_release" linkPath="kit_target_deps/kit_sdk_release">
+    <package name="kit-kernel" version="110.3.0+feature.manylinux_2_35_x86_64.release" />
+  </dependency>
+</project>

@@ -1,0 +1,4 @@
+# Install only simulation backends; use pinned mjlab research sources, not the same-named PyPI wheel.
+# Use --no-deps to preserve tested versions and prevent metadata-driven Torch reinstallation.
+mujoco-core==4.0.1
+mujoco-warp==4.0.1

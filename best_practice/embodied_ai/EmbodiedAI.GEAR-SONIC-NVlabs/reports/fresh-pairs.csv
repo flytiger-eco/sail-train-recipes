@@ -1,0 +1,15 @@
+policy_trained_on,field,values,dtype,bitwise_different_elements,first_different_step,max_abs,rmse
+M890,actions,89088,float32,0,,0.0,0.0
+M890,rewards,3072,float32,0,,0.0,0.0
+M890,dones,3072,int64,0,,0.0,0.0
+M890,joint_pos,89088,float32,0,,0.0,0.0
+M890,joint_vel,89088,float32,0,,0.0,0.0
+M890,root_pos,9216,float32,0,,0.0,0.0
+M890,root_quat,12288,float32,0,,0.0,0.0
+baseline,actions,89088,float32,0,,0.0,0.0
+baseline,rewards,3072,float32,0,,0.0,0.0
+baseline,dones,3072,int64,0,,0.0,0.0
+baseline,joint_pos,89088,float32,0,,0.0,0.0
+baseline,joint_vel,89088,float32,0,,0.0,0.0
+baseline,root_pos,9216,float32,0,,0.0,0.0
+baseline,root_quat,12288,float32,0,,0.0,0.0

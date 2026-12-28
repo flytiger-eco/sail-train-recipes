@@ -1,0 +1,7 @@
+loader,seed,initial_state_equal,all_actions_equal,first_state_change_step,first_reward_change_step,first_done_change_step,max_abs_state_change_step_one,reset_before_qacc,reset_before_constraint,reset_after_qacc,reset_after_constraint,cleared_after_qacc,cleared_after_constraint
+direct,42,True,True,1,1,,2.861023e-05,0,0.1062012,0.349287,0.07958984,0.1010818,0.0925293
+direct,1337,True,True,1,1,,1.192093e-05,0,0.07958984,0.2655716,0.1535645,0.2556458,0.2416992
+direct,2026,True,True,1,1,119,9.155273e-05,0,0.1535645,0.2535248,0.4858398,0.1726913,0.2558594
+cache,42,True,True,1,1,,4.440546e-05,0,0.1794434,0.1285706,0.1188965,0.1322517,0.08642578
+cache,1337,True,True,1,1,127,1.168251e-05,0,0.1188965,0.2036018,0.2265625,0.1737976,0.08520508
+cache,2026,True,True,1,1,119,8.487701e-05,0,0.2265625,0.3376312,0.1923828,0.4783478,0.07080078

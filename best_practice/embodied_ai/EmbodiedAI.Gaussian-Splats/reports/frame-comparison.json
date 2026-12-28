@@ -1,0 +1,30 @@
+{
+  "scene": "Gaussian Splats, static front view, 768 x 512, first validation frame, BVH variant 3",
+  "reference": "Native OVRTX RTPT",
+  "software_sha256": "c2465b1e9ac1f0e3260bf31b19bcad919e845a970667e2b22cd9e961df0f926d",
+  "native_rgbd_sha256": "c93910bf12240b8dd353441950d41345a16390dad75c18e9d6f1b1ee091751a3",
+  "native_rgb_sha256": "c826475a05b201cefaa15d9d161124b10ec553a2c76204f93122227f21fd5368",
+  "flip_version": "1.7",
+  "rgb_only_reference": {
+    "ssim": 0.9118353114481511,
+    "flip_mean": 0.22312326729297638,
+    "flip_p95": 0.40258628129959106
+  },
+  "rgbd_reference": {
+    "ssim": 0.8976292782524642,
+    "flip_mean": 0.212040975689888,
+    "flip_p95": 0.4035504460334778
+  },
+  "geometry": {
+    "paired": 210065,
+    "validity_mismatch": 131,
+    "z_p95_mm": 1.686859130859364,
+    "xyz_p95_mm": 1.6939193035811126,
+    "xyz_gt10mm": 2152,
+    "xyz_gt1m": 114
+  },
+  "separate_native_run": {
+    "frames": 800,
+    "fps": 71.85305401179626
+  }
+}

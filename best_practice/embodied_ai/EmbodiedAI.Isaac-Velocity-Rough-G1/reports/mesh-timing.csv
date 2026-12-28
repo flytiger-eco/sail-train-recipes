@@ -1,0 +1,4 @@
+step,candidates,same_sorted_triples,original_bvh_ms,tuned_bvh_ms,original_collide_ms,query_only_collide_ms,tuned_collide_ms
+3,52527,True,3.78359,0.53790,8.68130,5.41342,3.37986
+22,60606,True,3.91313,0.54203,9.28335,5.91679,3.69455
+48,49668,True,3.59203,0.54661,7.75012,4.63857,2.87984

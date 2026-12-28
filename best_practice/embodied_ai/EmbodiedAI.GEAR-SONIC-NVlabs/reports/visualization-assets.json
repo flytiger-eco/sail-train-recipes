@@ -1,0 +1,54 @@
+{
+  "schema_version": 1,
+  "historical_only": true,
+  "generator": "plot_training_results.py",
+  "samples_per_seed": 2000,
+  "smoothing": "Trailing mean, up to 100 iterations; raw samples also shown",
+  "sources": [
+    {
+      "file": "training-results.json.gz",
+      "sha256": "da7393a48bd8b96866b5c0c1be989f8032051d7be0e52b9edffbb63ee068f6f0"
+    },
+    {
+      "file": "plot_training_results.py",
+      "sha256": "d27e0e15d687e3d5082f6c7cdbc0db39fdef0a049501aaa290bbc6d9328bd315"
+    },
+    {
+      "file": "seed-1337-metrics.csv.gz",
+      "sha256": "85b34eeaf043811a9274b953c2af8896cc2d767eb3fc8bd03ac71d2884adeb8e",
+      "bytes": 34399
+    },
+    {
+      "file": "seed-1337-perf.csv.gz",
+      "sha256": "2ea3bb6db0853296a6153f53b2ba7d477216e21954f11a2be55dda79889d0368",
+      "bytes": 17558
+    },
+    {
+      "file": "seed-2026-metrics.csv.gz",
+      "sha256": "b7f93f1b817a32cfc4e65c0e70d10a8115e8a218561c64ab96821b9d97d68991",
+      "bytes": 34596
+    },
+    {
+      "file": "seed-2026-perf.csv.gz",
+      "sha256": "2e9e1ec20f67767f056556a2ea129002f81ccbbf4283fb5df250aab3ac53d4f7",
+      "bytes": 17847
+    }
+  ],
+  "assets": [
+    {
+      "file": "training-metrics.png",
+      "sha256": "052c191fc1093d54967b64da45d36177879b53d393c32df3385e0f76986ed077",
+      "bytes": 647316
+    },
+    {
+      "file": "training-performance.png",
+      "sha256": "e67f59ef36b225fd2b64bdf3b06762dd258781e7aee118b2fae1dc739b0464a4",
+      "bytes": 407746
+    }
+  ],
+  "limitations": [
+    "No robot screenshots or trajectories were recorded in these CSVs",
+    "Not a held-out motion evaluation or evidence of convergence",
+    "Performance columns are logged measurements, not end-to-end speedup"
+  ]
+}

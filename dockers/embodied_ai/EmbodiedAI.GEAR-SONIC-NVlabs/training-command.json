@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "executable": "<fresh-venv310>/bin/python",
+  "script": "train_agent.py",
+  "working_directory": "<fresh-source-root>/gr00t_wbc",
+  "arguments": [
+    "+exp=manager/universal_token/all_modes/sonic_release",
+    "checkpoint=<unique-model-run>/sonic_release_last.pt",
+    "+resume=True",
+    "seed=1337",
+    "num_envs=4096",
+    "headless=True",
+    "use_wandb=False",
+    "experiment_dir=<unique-model-run>",
+    "base_dir=<workspace-run>/logs_rl",
+    "output_dir=<workspace-run>/output",
+    "hydra.run.dir=<workspace-run>/hydra",
+    "++algo.config.num_learning_iterations=43550",
+    "++manager_env.config.terrain_type=plane",
+    "++callbacks.model_save.save_last_frequency=20",
+    "++callbacks.model_save.save_frequency=2000"
+  ],
+  "ready_to_execute": true,
+  "runtime_receipt_required": true,
+  "fresh_training_accepted": false,
+  "notes": [
+    "launch_train.py implements this contract, requiring a verified fresh setup receipt and exact official model/data identities. It is not a bypass for setup or a claim of runtime acceptance.",
+    "Official terrain is trimesh. Plane is a disclosed historical deviation, not paper reproduction.",
+    "Copy a SHA-verified official checkpoint into a unique directory under /cpfs/models; never train against the source checkpoint in place.",
+    "Use a separate unique model-run for seed 2026; do not overwrite another run.",
+    "Logs and outputs belong under the selected workspace; datasets remain under /cpfs/datasets.",
+    "Target 43550 is an absolute iteration: 2000 additional iterations from checkpoint step 41550. last.pt lands at 43540 with save_last_frequency=20.",
+    "No from-scratch training, changed rewards, cross-card equivalence or current-recipe acceptance is claimed."
+  ]
+}

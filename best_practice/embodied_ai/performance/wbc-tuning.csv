@@ -1,0 +1,8 @@
+device,order,affinity,gradient_check,events,wall_s,peak_mib,kit_error_lines,collection_ms,learning_ms,last_15_s,steps_per_s,matching_policy_tensors,matching_value_tensors,preload_id_differences,initial_draw_differences,training_draw_differences
+A,1,default,per tensor,off,264,14876,46,2477.2,1703.47,62.71,23513.95,,,0,0,0
+A,2,local,per tensor,off,248,14876,48,2430.6,1685.73,61.76,23875.65,55,17,0,0,0
+A,3,local,per tensor,on,227,14708,42,2425.8,1684.73,61.66,23914.37,55,17,0,0,0
+A,4,default,per tensor,on,213,14708,43,2445.27,1698.27,62.15,23725.82,55,17,1,169,0
+A,5,local,batched,off,223,14688,44,2423.33,1652.67,61.14,24117.76,55,17,2,134,0
+A,6,local,per tensor,off,224,14852,43,2425.93,1676.4,61.52,23968.79,55,17,0,0,0
+B,1,local,batched,off,224,14708,43,2422.8,1649.93,61.1,24133.55,55,17,0,0,0

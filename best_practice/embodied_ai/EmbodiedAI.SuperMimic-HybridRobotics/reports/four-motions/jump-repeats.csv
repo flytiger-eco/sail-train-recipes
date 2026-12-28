@@ -1,0 +1,6 @@
+trial,training_seed,evaluator,starts,M890,baseline,M890_only,baseline_only,M890_height_failures,M890_final_second_failures,M890_anchor_m,M890_steps_per_s,M890_train_s,M890_sample_s,M890_learning_s,baseline_height_failures,baseline_final_second_failures,baseline_anchor_m,baseline_steps_per_s,baseline_train_s,baseline_sample_s,baseline_learning_s
+original,42,M890,192,156,179,10,33,36,19,1.29046,,,,,13,2,0.85408,,,,
+reverse,42,baseline,192,158,179,9,30,34,16,1.29281,,,,,13,1,0.85898,,,,
+same_weights,42,M890,192,154,178,9,33,38,17,1.28606,,,,,14,2,0.85487,,,,
+retrained_M890,42,M890,192,174,176,11,13,18,5,1.35714,5668.12,1098.39,0.22,6.31,16,4,0.8421,,,,
+new_seed,43,M890,192,159,188,0,29,33,0,1.1865,5580.84,1114.4,0.2,6.53,4,0,0.89464,6263.9,1096.32,0.15,6.46

@@ -1,0 +1,9 @@
+device,training_mode,training_seed,solver_limit,line_search_limit,starts,A,B,flips,different_lengths,solver_warning_lines,line_search_warning_lines
+6,direct,44,10,20,192,109,99,64,116,76,547
+6,direct,44,20,20,192,85,100,65,127,0,624
+6,direct,44,10,40,192,97,94,69,128,82,0
+6,direct,44,20,40,192,92,81,59,131,0,0
+7,compiled,43,10,20,192,145,143,44,62,50,976
+7,compiled,43,20,20,192,144,143,31,50,0,948
+7,compiled,43,10,40,192,143,143,44,63,47,0
+7,compiled,43,20,40,192,150,152,36,51,0,0

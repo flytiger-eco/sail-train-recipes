@@ -1,0 +1,54 @@
+# syntax=docker/dockerfile:1.6
+# EmbodiedAI.SuperMimic-HybridRobotics training workflow for Zhenwu M890.
+# Upstream training task: SuperMimic-GenCoord-G1.
+ARG BASE_IMAGE=pkg.flytiger-eco.com/docker_release/pytorch:sdk2.2.0-2.10.0-ubuntu24.04-cuda13.0-py312-20261001
+FROM ${BASE_IMAGE}
+
+ARG WARP_REPO=https://github.com/NVIDIA/warp.git
+ARG WARP_REF=f4c57f26f1e3936a89afd283e39fcabf6d548dc7
+ARG MJLAB_REPO=https://github.com/HybridRobotics/mjlab_research.git
+ARG MJLAB_REF=6ea3e574b08605b79a290a6d464a812a26acd6fd
+ARG SUPERMIMIC_REPO=https://github.com/HybridRobotics/supermimic.git
+ARG SUPERMIMIC_REF=698ea39bc901d8fe733b3c8621df3199d241f7e4
+ARG GIT_MIRROR_BASE=
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    GIT_MIRROR_BASE=${GIT_MIRROR_BASE} \
+    GIT_FETCH_TIMEOUT=900 \
+    GIT_LFS_SKIP_SMUDGE=1
+SHELL ["/bin/bash", "-lc"]
+
+RUN sed -i -E 's|^URIs:.*|URIs: https://mirrors.aliyun.com/ubuntu/|' \
+        /etc/apt/sources.list.d/ubuntu.sources \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends git git-lfs ca-certificates \
+    && apt-get clean
+
+# Verify the base image versions; inherit image Torch instead of reinstalling it.
+RUN /usr/local/bin/python3 -c "import sys, torch; assert sys.version_info[:2] == (3, 12); assert torch.__version__ == '2.10.0'"
+COPY dockers/embodied_ai/git_fetch_pinned.sh /usr/local/bin/git_fetch_pinned.sh
+RUN chmod +x /usr/local/bin/git_fetch_pinned.sh
+COPY dockers/patches/embodied_ai/EmbodiedAI.SuperMimic-HybridRobotics.warp117.patch /tmp/EmbodiedAI.SuperMimic-HybridRobotics.warp117.patch
+RUN git_fetch_pinned.sh /opt/EmbodiedAI.SuperMimic-HybridRobotics/warp117_src "${WARP_REPO}" "${WARP_REF}" \
+    && git -C /opt/EmbodiedAI.SuperMimic-HybridRobotics/warp117_src apply --check /tmp/EmbodiedAI.SuperMimic-HybridRobotics.warp117.patch \
+    && git -C /opt/EmbodiedAI.SuperMimic-HybridRobotics/warp117_src apply /tmp/EmbodiedAI.SuperMimic-HybridRobotics.warp117.patch
+RUN git_fetch_pinned.sh /opt/EmbodiedAI.SuperMimic-HybridRobotics/mjlab_research "${MJLAB_REPO}" "${MJLAB_REF}" \
+    && test -z "$(git -C /opt/EmbodiedAI.SuperMimic-HybridRobotics/mjlab_research status --porcelain)" \
+    && git_fetch_pinned.sh /opt/EmbodiedAI.SuperMimic-HybridRobotics/supermimic "${SUPERMIMIC_REPO}" "${SUPERMIMIC_REF}" \
+    && test -z "$(git -C /opt/EmbodiedAI.SuperMimic-HybridRobotics/supermimic status --porcelain)"
+
+COPY dockers/requirements/embodied_ai/EmbodiedAI.SuperMimic-HybridRobotics.runtime.txt \
+     dockers/requirements/embodied_ai/EmbodiedAI.SuperMimic-HybridRobotics.overlays.txt /opt/EmbodiedAI.SuperMimic-HybridRobotics/requirements/
+COPY dockers/embodied_ai/build_warp_m890.py \
+     dockers/embodied_ai/download_wheels.py /opt/EmbodiedAI.SuperMimic-HybridRobotics/
+COPY best_practice/embodied_ai/EmbodiedAI.SuperMimic-HybridRobotics/assets/ /opt/EmbodiedAI.SuperMimic-HybridRobotics/assets/
+COPY best_practice/embodied_ai/EmbodiedAI.SuperMimic-HybridRobotics/setup_EmbodiedAI.SuperMimic-HybridRobotics.sh /opt/EmbodiedAI.SuperMimic-HybridRobotics/setup_EmbodiedAI.SuperMimic-HybridRobotics.sh
+RUN chmod +x /opt/EmbodiedAI.SuperMimic-HybridRobotics/setup_EmbodiedAI.SuperMimic-HybridRobotics.sh \
+    && bash -n /opt/EmbodiedAI.SuperMimic-HybridRobotics/setup_EmbodiedAI.SuperMimic-HybridRobotics.sh \
+    && cd /opt/EmbodiedAI.SuperMimic-HybridRobotics/assets && sha256sum -c SHA256SUMS
+
+WORKDIR /opt/EmbodiedAI.SuperMimic-HybridRobotics
+CMD ["/bin/bash"]

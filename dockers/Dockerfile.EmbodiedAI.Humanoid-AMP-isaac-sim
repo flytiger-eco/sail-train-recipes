@@ -1,0 +1,47 @@
+# Official Humanoid AMP-Walk / PhysxCfg; image build neither accepts the Kit EULA nor trains.
+# Supply an accessible SAIL SDK 2.2.0 / Torch 2.10.0 base image at build time.
+ARG BASE_IMAGE
+FROM ${BASE_IMAGE}
+ARG PHYSX_REPO=https://github.com/NVIDIA-Omniverse/PhysX.git
+ARG PHYSX_REF=4f5f47733d72bc0966af6b1e469eb76acbae7d69
+ARG ISAACLAB_REPO=https://github.com/isaac-sim/IsaacLab.git
+ARG ISAACLAB_REF=e3f7d9ff1f5d7f8280de3ece9000b7117f66bcf4
+ARG WARP_REPO=https://github.com/NVIDIA/warp.git
+ARG WARP_REF=f4c57f26f1e3936a89afd283e39fcabf6d548dc7
+ARG GIT_MIRROR_BASE=
+ENV DEBIAN_FRONTEND=noninteractive PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    GIT_MIRROR_BASE=${GIT_MIRROR_BASE} GIT_FETCH_TIMEOUT=900 GIT_LFS_SKIP_SMUDGE=1
+SHELL ["/bin/bash", "-lc"]
+RUN sed -i -E 's|^URIs:.*|URIs: https://mirrors.aliyun.com/ubuntu/|' /etc/apt/sources.list.d/ubuntu.sources \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends git git-lfs curl ca-certificates cmake build-essential ninja-build pkg-config
+COPY dockers/embodied_ai/fetch_pinned_archive.py /usr/local/bin/fetch_pinned_archive.py
+RUN python3 -c "import sys,torch; assert sys.version_info[:2] == (3,12); assert torch.__version__ == '2.10.0'; print(torch.__file__)"
+WORKDIR /opt/EmbodiedAI.Humanoid-AMP-isaac-sim
+COPY dockers/patches/embodied_ai/EmbodiedAI.Humanoid-AMP-isaac-sim.physx591.patch dockers/patches/embodied_ai/EmbodiedAI.Humanoid-AMP-isaac-sim.warp117.patch ./patches/
+# Fetch complete pinned source trees; do not COPY historical sources, caches, or binaries.
+RUN (python3 /usr/local/bin/fetch_pinned_archive.py PhysX-5.9.1 "${PHYSX_REPO}" "${PHYSX_REF}" --raw \
+     || python3 /usr/local/bin/fetch_pinned_archive.py PhysX-5.9.1 "${PHYSX_REPO}" "${PHYSX_REF}" --raw --resume) \
+    && test "$(git -C PhysX-5.9.1 rev-parse HEAD)" = "${PHYSX_REF}" \
+    && git -C PhysX-5.9.1 apply --check ../patches/EmbodiedAI.Humanoid-AMP-isaac-sim.physx591.patch \
+    && git -C PhysX-5.9.1 apply ../patches/EmbodiedAI.Humanoid-AMP-isaac-sim.physx591.patch \
+    && git -C PhysX-5.9.1 apply --reverse --check ../patches/EmbodiedAI.Humanoid-AMP-isaac-sim.physx591.patch
+ENV GIT_NO_LAZY_FETCH=1
+RUN (python3 /usr/local/bin/fetch_pinned_archive.py IsaacLab "${ISAACLAB_REPO}" "${ISAACLAB_REF}" --raw \
+     || python3 /usr/local/bin/fetch_pinned_archive.py IsaacLab "${ISAACLAB_REPO}" "${ISAACLAB_REF}" --raw --resume) \
+    && test "$(git -C IsaacLab rev-parse HEAD)" = "${ISAACLAB_REF}" \
+    && test -z "$(git -C IsaacLab status --porcelain)"
+RUN (python3 /usr/local/bin/fetch_pinned_archive.py warp117_src "${WARP_REPO}" "${WARP_REF}" --raw \
+     || python3 /usr/local/bin/fetch_pinned_archive.py warp117_src "${WARP_REPO}" "${WARP_REF}" --raw --resume) \
+    && test "$(git -C warp117_src rev-parse HEAD)" = "${WARP_REF}" \
+    && git -C warp117_src apply --check ../patches/EmbodiedAI.Humanoid-AMP-isaac-sim.warp117.patch \
+    && git -C warp117_src apply ../patches/EmbodiedAI.Humanoid-AMP-isaac-sim.warp117.patch \
+    && git -C warp117_src apply --reverse --check ../patches/EmbodiedAI.Humanoid-AMP-isaac-sim.warp117.patch
+COPY dockers/requirements/embodied_ai/EmbodiedAI.Humanoid-AMP-isaac-sim.runtime.txt ./requirements/
+COPY dockers/embodied_ai/EmbodiedAI.Humanoid-AMP-isaac-sim/ ./
+COPY best_practice/embodied_ai/EmbodiedAI.Humanoid-AMP-isaac-sim/setup_EmbodiedAI.Humanoid-AMP-isaac-sim.sh ./
+RUN bash -n setup_EmbodiedAI.Humanoid-AMP-isaac-sim.sh \
+    && python3 -c "import ast,pathlib; [ast.parse(p.read_text()) for p in pathlib.Path('.').glob('*.py')]" \
+    && cd build_drivers && sha256sum -c SHA256SUMS
+CMD ["/bin/bash"]

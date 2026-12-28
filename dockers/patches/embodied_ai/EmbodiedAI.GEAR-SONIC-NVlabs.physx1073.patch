@@ -1,0 +1,1134 @@
+diff --git a/omni/extensions/pch/UsdPCH.h b/omni/extensions/pch/UsdPCH.h
+--- a/omni/extensions/pch/UsdPCH.h
++++ b/omni/extensions/pch/UsdPCH.h
+@@ -61,27 +61,6 @@
+ #include <pxr/base/vt/value.h>
+ #include <pxr/base/work/loops.h>
+ #include <pxr/base/work/threadLimits.h>
+-#include <pxr/imaging/hd/camera.h>
+-#include <pxr/imaging/hd/engine.h>
+-#include <pxr/imaging/hd/extComputation.h>
+-#include <pxr/imaging/hd/flatNormals.h>
+-#include <pxr/imaging/hd/instancer.h>
+-#include <pxr/imaging/hd/light.h>
+-#include <pxr/imaging/hd/material.h>
+-#include <pxr/imaging/hd/mesh.h>
+-#include <pxr/imaging/hd/meshUtil.h>
+-#include <pxr/imaging/hd/renderBuffer.h>
+-#include <pxr/imaging/hd/renderIndex.h>
+-#include <pxr/imaging/hd/renderPass.h>
+-#include <pxr/imaging/hd/renderPassState.h>
+-#include <pxr/imaging/hd/rendererPluginRegistry.h>
+-#include <pxr/imaging/hd/resourceRegistry.h>
+-#include <pxr/imaging/hd/rprim.h>
+-#include <pxr/imaging/hd/smoothNormals.h>
+-#include <pxr/imaging/hd/sprim.h>
+-#include <pxr/imaging/hd/vertexAdjacency.h>
+-#include <pxr/imaging/hdx/tokens.h>
+-#include <pxr/imaging/pxOsd/tokens.h>
+ #include <pxr/usd/ar/resolver.h>
+ #include <pxr/usd/ar/resolverContext.h>
+ #include <pxr/usd/ar/resolverContextBinder.h>
+@@ -112,12 +91,15 @@
+ #include <pxr/usd/usdGeom/mesh.h>
+ #include <pxr/usd/usdGeom/metrics.h>
+ #include <pxr/usd/usdGeom/plane.h>
++#include <pxr/usd/usdGeom/pointInstancer.h>
++#include <pxr/usd/usdGeom/bboxCache.h>
++#include <pxr/usd/usdGeom/tetMesh.h>
+ #include <pxr/usd/usdGeom/primvarsAPI.h>
+ #include <pxr/usd/usdGeom/scope.h>
+ #include <pxr/usd/usdGeom/sphere.h>
+ #include <pxr/usd/usdGeom/subset.h>
+-#include <pxr/usd/usdGeom/tetMesh.h>
+ #include <pxr/usd/usdGeom/xform.h>
++#include <pxr/usd/usdGeom/xformCache.h>
+ #include <pxr/usd/usdGeom/xformCommonAPI.h>
+ #include <pxr/usd/usdGeom/points.h>
+ #include <pxr/usd/usdLux/cylinderLight.h>
+@@ -127,24 +109,15 @@
+ #include <pxr/usd/usdLux/rectLight.h>
+ #include <pxr/usd/usdLux/sphereLight.h>
+ #include <pxr/usd/usdLux/tokens.h>
++#include <pxr/usd/usdShade/materialBindingAPI.h>
+ #include <pxr/usd/usdShade/tokens.h>
+ #include <pxr/usd/usdSkel/animation.h>
+ #include <pxr/usd/usdSkel/tokens.h>
+ #include <pxr/usd/usdUtils/stageCache.h>
+-#include <pxr/usdImaging/usdImaging/delegate.h>
+ 
+ 
+ // -- Hydra
+ 
+-#include <pxr/imaging/hd/renderDelegate.h>
+-#include <pxr/imaging/hd/renderIndex.h>
+-#include <pxr/imaging/hd/rendererPlugin.h>
+-#include <pxr/imaging/hd/sceneDelegate.h>
+-#include <pxr/imaging/hd/tokens.h>
+-#include <pxr/imaging/hdx/taskController.h>
+-#include <pxr/usdImaging/usdImaging/gprimAdapter.h>
+-#include <pxr/usdImaging/usdImaging/indexProxy.h>
+-#include <pxr/usdImaging/usdImaging/tokens.h>
+ 
+ // physics
+ #include <pxr/usd/usdPhysics/articulationRootAPI.h>
+diff --git a/omni/extensions/runtime/source/omni.physics.tensors/python/api.py b/omni/extensions/runtime/source/omni.physics.tensors/python/api.py
+--- a/omni/extensions/runtime/source/omni.physics.tensors/python/api.py
++++ b/omni/extensions/runtime/source/omni.physics.tensors/python/api.py
+@@ -696,7 +696,18 @@
+         """
+             The maximum number of spatial tendons in all the view's articulations.
+         """
++        # staging compat (PPU e-line): IsaacLab's Isaac Sim < 5.0 shim assigns
++        # view.max_spatial_tendons = 0 to disable spatial tendons. The host 106.5
++        # view class had no such property, so plain instance assignment worked;
++        # here it is a read-only property. Honor an instance-level override with
++        # identical semantics.
++        if hasattr(self, "_max_spatial_tendons_override"):
++            return self._max_spatial_tendons_override
+         return self._backend.max_spatial_tendons
++
++    @max_spatial_tendons.setter
++    def max_spatial_tendons(self, value):
++        self._max_spatial_tendons_override = value
+ 
+     @property
+     def is_homogeneous(self):
+diff --git a/omni/extensions/runtime/source/omni.physx.tensors/plugins/base/BaseSimulationView.cpp b/omni/extensions/runtime/source/omni.physx.tensors/plugins/base/BaseSimulationView.cpp
+--- a/omni/extensions/runtime/source/omni.physx.tensors/plugins/base/BaseSimulationView.cpp
++++ b/omni/extensions/runtime/source/omni.physx.tensors/plugins/base/BaseSimulationView.cpp
+@@ -25,6 +25,7 @@
+ #include "../SimulationBackend.h"
+ 
+ #include <carb/logging/Log.h>
++#include <stdexcept>
+ #include <private/omni/physx/IPhysxPrivate.h>
+ 
+ #include <PxPhysicsAPI.h>
+@@ -53,6 +54,25 @@
+ using namespace physx;
+ using namespace omni::fabric;
+ using namespace carb;
++
++// USD 22.11 backport: UsdPrim::HasAPI(const TfToken&, const TfToken&) was added in USD 23.05.
++static bool hasAppliedAPIUSD22(const UsdPrim& prim, const TfToken& apiSchemaName, const TfToken& instanceName = TfToken())
++{
++    const std::string prefix = apiSchemaName.GetString() + ":";
++    for (const TfToken& applied : prim.GetAppliedSchemas())
++    {
++        if (applied == apiSchemaName)
++        {
++            return instanceName.IsEmpty();
++        }
++        const std::string appliedStr = applied.GetString();
++        if (appliedStr.size() > prefix.size() && appliedStr.compare(0, prefix.size(), prefix) == 0)
++        {
++            return instanceName.IsEmpty() || appliedStr.substr(prefix.size()) == instanceName.GetString();
++        }
++    }
++    return false;
++}
+ using omni::physics::tensors::ObjectType;
+ const omni::fabric::IToken* omni::fabric::Token::iToken = nullptr;
+ const omni::fabric::IPath* omni::fabric::Path::iPath = nullptr;
+@@ -275,9 +295,28 @@
+     }
+  
+  
++    // Fabric is not required without kinematic bodies; dynamic bodies still use the PhysX GPU solver.
++    bool hasKinematicBodies = false;
++    for (const auto& prim : mStage->Traverse())
++    {
++        UsdPhysicsRigidBodyAPI body(prim);
++        bool kinematic = false;
++        if (body && body.GetKinematicEnabledAttr().Get(&kinematic) && kinematic)
++        {
++            hasKinematicBodies = true;
++            break;
++        }
++    }
++    if (!hasKinematicBodies)
++    {
++        fabricKinematicsInitialized = true;
++        return;
++    }
+     IStageReaderWriter* iSip = carb::getCachedInterface<IStageReaderWriter>();
++    if (!iSip)
++        throw std::runtime_error("Kinematic bodies require a compatible Fabric IStageReaderWriter");
+     long stageID = omni::usd::UsdContext::getContext()->getStageId();
+-    StageReaderWriter stageRW = iSip->get(stageID);    
++    StageReaderWriter stageRW = iSip->get(stageID);
+ 
+     omni::fabric::Type double3Type = omni::fabric::Type(
+         omni::fabric::BaseDataType::eDouble, 3, 0, omni::fabric::AttributeRole::eNone);
+@@ -1550,7 +1589,7 @@
+ 
+                 if (jointPrim)
+                 {
+-                    if (jointPrim.HasAPI(PhysxAdditionAPITokens->DrivePerformanceEnvelopeAPI, UsdPhysicsTokens->angular))
++                    if (hasAppliedAPIUSD22(jointPrim, PhysxAdditionAPITokens->DrivePerformanceEnvelopeAPI, UsdPhysicsTokens->angular))
+                         drive = 1;
+                 }
+                 else
+@@ -1573,7 +1612,7 @@
+                 jointDesc.dofs.emplace_back(jointName, DofType::eTranslation);
+                 if (jointPrim)
+                 {
+-                    if (jointPrim.HasAPI(PhysxAdditionAPITokens->DrivePerformanceEnvelopeAPI, UsdPhysicsTokens->linear))
++                    if (hasAppliedAPIUSD22(jointPrim, PhysxAdditionAPITokens->DrivePerformanceEnvelopeAPI, UsdPhysicsTokens->linear))
+                         drive = 1;
+                 }
+                 else
+@@ -1616,7 +1655,7 @@
+                             dofName = jointName + ":0";
+                         }
+                         jointDesc.dofs.emplace_back(dofName, DofType::eRotation);
+-                        if (jointPrim.HasAPI(PhysxAdditionAPITokens->DrivePerformanceEnvelopeAPI, UsdPhysicsTokens->rotX))
++                        if (hasAppliedAPIUSD22(jointPrim, PhysxAdditionAPITokens->DrivePerformanceEnvelopeAPI, UsdPhysicsTokens->rotX))
+                             drive = 1;
+                     }
+                     else
+@@ -1666,7 +1705,7 @@
+                             dofName = jointName + ":1";
+                         }
+                         jointDesc.dofs.emplace_back(dofName, DofType::eRotation);
+-                        if (jointPrim.HasAPI(PhysxAdditionAPITokens->DrivePerformanceEnvelopeAPI, UsdPhysicsTokens->rotY))
++                        if (hasAppliedAPIUSD22(jointPrim, PhysxAdditionAPITokens->DrivePerformanceEnvelopeAPI, UsdPhysicsTokens->rotY))
+                             drive = 1;
+                     }
+                     else
+@@ -1715,7 +1754,7 @@
+                             dofName = jointName + ":2";
+                         }
+                         jointDesc.dofs.emplace_back(dofName, DofType::eRotation);
+-                        if (jointPrim.HasAPI(PhysxAdditionAPITokens->DrivePerformanceEnvelopeAPI, UsdPhysicsTokens->rotZ))
++                        if (hasAppliedAPIUSD22(jointPrim, PhysxAdditionAPITokens->DrivePerformanceEnvelopeAPI, UsdPhysicsTokens->rotZ))
+                             drive = 1;
+                     }
+                     else
+diff --git a/omni/extensions/runtime/source/omni.physx/plugins/ChangeRegister.cpp b/omni/extensions/runtime/source/omni.physx/plugins/ChangeRegister.cpp
+--- a/omni/extensions/runtime/source/omni.physx/plugins/ChangeRegister.cpp
++++ b/omni/extensions/runtime/source/omni.physx/plugins/ChangeRegister.cpp
+@@ -999,7 +999,7 @@
+     REGISTER_CHANGE(changeParams, OmniPhysicsDeformableAttrTokens->filterEnabled, emptyRequirementCheck, nullptr)
+     REGISTER_CHANGE_EXT(changeParams, UsdGeomTokens->faceVertexCounts, emptyRequirementCheck, physicsDeformableBodyHierarchyResyncCheck, nullptr)
+     REGISTER_CHANGE_EXT(changeParams, UsdGeomTokens->faceVertexIndices, emptyRequirementCheck, physicsDeformableBodyHierarchyResyncCheck, nullptr)
+-    REGISTER_CHANGE_EXT(changeParams, UsdGeomTokens->tetVertexIndices, emptyRequirementCheck, physicsDeformableBodyHierarchyResyncCheck, nullptr)
++    REGISTER_CHANGE_EXT(changeParams, TfToken("tetVertexIndices"), emptyRequirementCheck, physicsDeformableBodyHierarchyResyncCheck, nullptr)
+     REGISTER_CHANGE(changeParams, UsdGeomTokens.Get()->points, physicsDeformableSimRequirementCheck, updateDeformableBody)
+     REGISTER_CHANGE(changeParams, UsdGeomTokens.Get()->velocities, physicsDeformableSimRequirementCheck, updateDeformableBody)
+     REGISTER_CHANGE_EXT(changeParams, OmniPhysicsDeformableAttrTokens->restTetVtxIndices, emptyRequirementCheck, physicsDeformableBodyHierarchyResyncCheck, nullptr)
+diff --git a/omni/extensions/runtime/source/omni.physx/plugins/PhysXReplicator.cpp b/omni/extensions/runtime/source/omni.physx/plugins/PhysXReplicator.cpp
+--- a/omni/extensions/runtime/source/omni.physx/plugins/PhysXReplicator.cpp
++++ b/omni/extensions/runtime/source/omni.physx/plugins/PhysXReplicator.cpp
+@@ -270,9 +270,19 @@
+                 return false;
+             }
+             
++            // staging compat (PPU e-line): this plugin is built against kit 107.3 fabric
++            // headers (IStageReaderWriter v0.14) but the Isaac Sim 4.5 host provides only
++            // v0.12. The unconditional getCachedInterface()->get() below spins forever
++            // (vtable/ABI mismatch) even when fabric replication is off. stageRw is read
++            // only in the useFabricReplicate branch (omni:fabric:worldMatrix fetch), so
++            // acquire it lazily only when fabric replication is actually requested.
++            omni::fabric::StageReaderWriter stageRw;
++            if (useFabricReplicate)
++            {
+             omni::fabric::IStageReaderWriter* iStageReaderWriter = carb::getCachedInterface<omni::fabric::IStageReaderWriter>();
+             omni::fabric::StageReaderWriterId stageInProgress = iStageReaderWriter->get(attachedStage->getStageId());                
+-            omni::fabric::StageReaderWriter stageRw(stageInProgress);
++            stageRw = omni::fabric::StageReaderWriter(stageInProgress);
++            }
+ 
+             OmniPhysX& omniPhysX = OmniPhysX::getInstance();
+             pxr::UsdStageWeakPtr stage = attachedStage->getStage();
+diff --git a/omni/extensions/runtime/source/omni.physx/plugins/PhysXScene.cpp b/omni/extensions/runtime/source/omni.physx/plugins/PhysXScene.cpp
+--- a/omni/extensions/runtime/source/omni.physx/plugins/PhysXScene.cpp
++++ b/omni/extensions/runtime/source/omni.physx/plugins/PhysXScene.cpp
+@@ -28,6 +28,7 @@
+ 
+ #include <carb/profiler/Profile.h>
+ #include <common/utilities/MemoryMacros.h>
++#include <cstdlib>
+ 
+ #include <deformables/PhysXDeformablePost.h>
+ 
+@@ -1477,8 +1478,15 @@
+     sceneDesc.simulationEventCallback = reportCallback;
+     sceneDesc.contactModifyCallback = reportCallback;
+ 
++    const bool strictHeadlessGpu = iSettings->getAsBool("/physics/ppuHeadlessCuda") &&
++        sceneDesc.flags.isSet(PxSceneFlag::eENABLE_GPU_DYNAMICS);
+     if (!sceneDesc.isValid())
+     {
++        if (strictHeadlessGpu)
++        {
++            CARB_LOG_ERROR("[PPU-HEADLESS] invalid GPU scene descriptor; refusing CPU defaults");
++            std::abort();
++        }
+         // A.B. this is an edge case we should guard for the paramters in the parsing
+         CARB_LOG_ERROR("PhysicsScene does have invalid parameters, falling back to default parameters.");
+         sceneDesc = PxSceneDesc(tolerances);
+@@ -1488,6 +1496,21 @@
+     }
+ 
+     physxScene = physxSetup.getPhysics()->createScene(sceneDesc);
++
++#if USE_PHYSX_GPU
++    if (strictHeadlessGpu)
++    {
++        auto* manager = physxScene ? physxScene->getCudaContextManager() : nullptr;
++        if (!manager || !manager->contextIsValid() || !manager->supportsArchSM30() ||
++            !physxScene->getFlags().isSet(PxSceneFlag::eENABLE_GPU_DYNAMICS) ||
++            physxScene->getBroadPhaseType() != PxBroadPhaseType::eGPU)
++        {
++            CARB_LOG_ERROR("[PPU-HEADLESS] GPU scene creation failed; refusing CPU fallback");
++            std::abort();
++        }
++        CARB_LOG_WARN("[PPU-HEADLESS] GPU_SCENE_VALID dynamics=1 broadphase=GPU device=%s", manager->getDeviceName());
++    }
++#endif
+ 
+     if (!physxScene)
+     {
+diff --git a/omni/extensions/runtime/source/omni.physx/plugins/Setup.cpp b/omni/extensions/runtime/source/omni.physx/plugins/Setup.cpp
+--- a/omni/extensions/runtime/source/omni.physx/plugins/Setup.cpp
++++ b/omni/extensions/runtime/source/omni.physx/plugins/Setup.cpp
+@@ -9,6 +9,8 @@
+ #include "Setup.h"
+ #include <common/utilities/PhysXErrorCallback.h>
+ #include <common/utilities/MemoryMacros.h>
++#include <cstdlib>
++#include <cudamanager/PxCudaContext.h>
+ 
+ #include "omnipvd/PxOmniPvd.h"
+ #if !CARB_AARCH64
+@@ -330,6 +332,18 @@
+                 }
+             }
+             mCudaContextManagers.clear();
++#if USE_PHYSX_GPU
++            if (mHeadlessCudaDevice >= 0)
++            {
++                const CUresult status = cuDevicePrimaryCtxRelease(mHeadlessCudaDevice);
++                if (status != CUDA_SUCCESS)
++                {
++                    CARB_LOG_ERROR("[PPU-HEADLESS] primary context release failed: %d", int(status));
++                    std::abort();
++                }
++                mHeadlessCudaDevice = -1;
++            }
++#endif
+         }
+ 
+         void PhysXSetup::clearCudaContextManagersAndRefillWithNull(int numToFill)
+@@ -340,6 +354,76 @@
+             {
+                 mCudaContextManagers.push_back(nullptr);
+             }        
++        }
++
++        void PhysXSetup::setupHeadlessGPU(bool synchronous, int multiGPUMode)
++        {
++#if USE_PHYSX_GPU
++            // Explicit single-device path without graphics interop; do not call new slots on the older Kit foundation interface.
++            // Abort on failure; never count a software fallback as successful GPU execution.
++            auto check = [](CUresult status, const char* operation) {
++                if (status != CUDA_SUCCESS)
++                {
++                    CARB_LOG_ERROR("[PPU-HEADLESS] %s failed: %d", operation, int(status));
++                    std::abort();
++                }
++            };
++            if (multiGPUMode != int(SceneMultiGPUMode::eDisabled))
++            {
++                CARB_LOG_ERROR("[PPU-HEADLESS] only single-device mode is supported");
++                std::abort();
++            }
++            check(cuInit(0), "cuInit");
++            int count = 0;
++            check(cuDeviceGetCount(&count), "cuDeviceGetCount");
++            const int ordinal = mISettings->getAsInt("/physics/ppuHeadlessDevice");
++            if (ordinal < 0 || ordinal >= count)
++            {
++                CARB_LOG_ERROR("[PPU-HEADLESS] invalid visible device %d (count=%d)", ordinal, count);
++                std::abort();
++            }
++            CUdevice device;
++            check(cuDeviceGet(&device, ordinal), "cuDeviceGet");
++            auto* manager = mCudaContextManagers.empty() ? nullptr : mCudaContextManagers[0];
++            if (manager && mHeadlessCudaDevice == device && mCudaLaunchSynchronous == synchronous &&
++                manager->contextIsValid() && !manager->getCudaContext()->isInAbortMode() &&
++                !manager->getCudaContext()->getLastError())
++            {
++                mErrorCallback->setCudaContextManager(manager);
++                return;
++            }
++            clearCudaContextManagersAndRefillWithNull(1);
++            mCudaLaunchSynchronous = synchronous;
++            mSceneMultiGPUMode = multiGPUMode;
++            CUcontext context = nullptr;
++            check(cuDevicePrimaryCtxRetain(&context, device), "cuDevicePrimaryCtxRetain");
++            mHeadlessCudaDevice = device;
++            const CUresult pushStatus = cuCtxPushCurrent(context);
++            if (pushStatus != CUDA_SUCCESS)
++            {
++                clearCudaContextManagers();
++                check(pushStatus, "cuCtxPushCurrent");
++            }
++            PxCudaContextManagerDesc desc;
++            desc.ctx = &context;
++            desc.deviceOrdinal = ordinal;
++            mCudaContextManagers[0] = PxCreateCudaContextManager(*mFoundation, desc, nullptr, synchronous);
++            CUcontext popped = nullptr;
++            const CUresult popStatus = cuCtxPopCurrent(&popped);
++            manager = mCudaContextManagers[0];
++            if (popStatus != CUDA_SUCCESS || popped != context || !manager || !manager->contextIsValid() ||
++                manager->getCudaContext()->getLastError())
++            {
++                CARB_LOG_ERROR("[PPU-HEADLESS] manager creation failed (manager=%p, pop=%d, context_match=%d)",
++                               manager, int(popStatus), int(popped == context));
++                clearCudaContextManagers();
++                std::abort();
++            }
++            mISettings->setInt(kSettingCudaDevice, ordinal);
++            mErrorCallback->setCudaContextManager(manager);
++            CARB_LOG_WARN("[PPU-HEADLESS] CUDA_MANAGER_VALID visible_device=%d name=%s context=%p",
++                          ordinal, manager->getDeviceName(), context);
++#endif
+         }
+ 
+         void PhysXSetup::setupGPU()
+@@ -351,6 +435,14 @@
+             mNextCudaContextManagerId = 0;
+             const bool enableSynchronousKernelLaunches = OmniPhysX::getInstance().getCachedSettings().enableSynchronousKernelLaunches;
+             const int multiGPUMode = OmniPhysX::getInstance().getISettings()->getAsInt(kSettingSceneMultiGPUMode);
++
++            if (mISettings->getAsBool("/physics/ppuHeadlessCuda"))
++            {
++                setupHeadlessGPU(enableSynchronousKernelLaunches, multiGPUMode);
++                return;
++            }
++            if (mHeadlessCudaDevice >= 0)
++                clearCudaContextManagersAndRefillWithNull(1);
+ 
+             if ((mCudaLaunchSynchronous != enableSynchronousKernelLaunches) || (mSceneMultiGPUMode != multiGPUMode))
+             {
+@@ -524,7 +616,16 @@
+ 
+ #if USE_PHYSX_GPU
+             // initialize only when delay-loaded CUDA lib is present
+-            if (omniPhysX.isCudaLibPresent())
++            if (iSettings->getAsBool("/physics/ppuHeadlessCuda"))
++            {
++                if (!omniPhysX.isCudaLibPresent())
++                {
++                    CARB_LOG_ERROR("[PPU-HEADLESS] CUDA library unavailable");
++                    std::abort();
++                }
++                setupGPU();
++            }
++            else if (omniPhysX.isCudaLibPresent())
+             {
+                 // check for at least one suitable device to prevent crashing
+                 if (!mPhysxFoundation->cudaDeviceCheck())
+diff --git a/omni/extensions/runtime/source/omni.physx/plugins/Setup.h b/omni/extensions/runtime/source/omni.physx/plugins/Setup.h
+--- a/omni/extensions/runtime/source/omni.physx/plugins/Setup.h
++++ b/omni/extensions/runtime/source/omni.physx/plugins/Setup.h
+@@ -263,10 +263,13 @@
+     void releaseVehiclePvdRegistrationHandles();
+     void clearCudaContextManagers();
+     void clearCudaContextManagersAndRefillWithNull(int numToFill);
++    void setupHeadlessGPU(bool synchronous, int multiGPUMode);
+ 
+     ::physx::PxFoundation* mFoundation{ nullptr };
+     ::physx::PxPhysics* mPhysics{ nullptr };
+     std::vector<::physx::PxCudaContextManager*> mCudaContextManagers;
++    // Own only the primary-context reference retained by this instance; release the manager before returning that reference.
++    int mHeadlessCudaDevice{ -1 };
+     size_t mNextCudaContextManagerId{ 0 };
+     int mSceneMultiGPUMode{ (int)SceneMultiGPUMode::eDisabled };
+     ::physx::PxSerializationRegistry* mSerializationRegistry{ nullptr };
+diff --git a/omni/extensions/runtime/source/omni.physx/plugins/particles/FabricParticles.cpp b/omni/extensions/runtime/source/omni.physx/plugins/particles/FabricParticles.cpp
+--- a/omni/extensions/runtime/source/omni.physx/plugins/particles/FabricParticles.cpp
++++ b/omni/extensions/runtime/source/omni.physx/plugins/particles/FabricParticles.cpp
+@@ -101,6 +101,9 @@
+ 
+ void FabricParticles::reset()
+ {
++    // Without Fabric particles there are no attributes to clear and no Fabric interface is required.
++    if (mParticleSets.empty())
++        return;
+     omni::fabric::StageReaderWriterId sipId = mIStageReaderWriter->get(mStageId);
+ 
+     for (auto particleSet : mParticleSets)
+diff --git a/omni/extensions/runtime/source/omni.physx/plugins/propertiesUpdate/PhysXJointsPropertiesUpdate.cpp b/omni/extensions/runtime/source/omni.physx/plugins/propertiesUpdate/PhysXJointsPropertiesUpdate.cpp
+--- a/omni/extensions/runtime/source/omni.physx/plugins/propertiesUpdate/PhysXJointsPropertiesUpdate.cpp
++++ b/omni/extensions/runtime/source/omni.physx/plugins/propertiesUpdate/PhysXJointsPropertiesUpdate.cpp
+@@ -28,6 +28,25 @@
+ using namespace omni::physx;
+ using namespace omni::physx::usdparser;
+ using namespace omni::physx::internal;
++
++// USD 22.11 backport: UsdPrim::HasAPI(const TfToken&, const TfToken&) was added in USD 23.05.
++static bool hasAppliedAPIUSD22(const UsdPrim& prim, const TfToken& apiSchemaName, const TfToken& instanceName = TfToken())
++{
++    const std::string prefix = apiSchemaName.GetString() + ":";
++    for (const TfToken& applied : prim.GetAppliedSchemas())
++    {
++        if (applied == apiSchemaName)
++        {
++            return instanceName.IsEmpty();
++        }
++        const std::string appliedStr = applied.GetString();
++        if (appliedStr.size() > prefix.size() && appliedStr.compare(0, prefix.size(), prefix) == 0)
++        {
++            return instanceName.IsEmpty() || appliedStr.substr(prefix.size()) == instanceName.GetString();
++        }
++    }
++    return false;
++}
+ 
+ 
+ ////////////////////////////////////////////////////////////////////////////////////////////////////////
+@@ -451,7 +470,7 @@
+             case PxArticulationJointType::eREVOLUTE:
+             case PxArticulationJointType::eREVOLUTE_UNWRAPPED:
+             {
+-                if (prim.IsA<UsdPhysicsJoint>() && prim.HasAPI(PhysxAdditionAPITokens->DrivePerformanceEnvelopeAPI, UsdPhysicsTokens->angular))
++                if (prim.IsA<UsdPhysicsJoint>() && hasAppliedAPIUSD22(prim, PhysxAdditionAPITokens->DrivePerformanceEnvelopeAPI, UsdPhysicsTokens->angular))
+                     intJoint->mJointDrive.isEnvelopeUsed = true;
+                 intJoint->mJointDrive.forceLimit = isfinite(data) ? data : FLT_MAX;
+                 updateArticulationJointDrive(intJoint->mJointDrive, joint, ::physx::PxArticulationAxis::eTWIST);
+@@ -459,7 +478,7 @@
+             break;
+             case PxArticulationJointType::ePRISMATIC:
+             {
+-                if (prim.IsA<UsdPhysicsJoint>() && prim.HasAPI(PhysxAdditionAPITokens->DrivePerformanceEnvelopeAPI, UsdPhysicsTokens->linear))
++                if (prim.IsA<UsdPhysicsJoint>() && hasAppliedAPIUSD22(prim, PhysxAdditionAPITokens->DrivePerformanceEnvelopeAPI, UsdPhysicsTokens->linear))
+                     intJoint->mJointDrive.isEnvelopeUsed = true;
+                 intJoint->mJointDrive.forceLimit = isfinite(data) ? data : FLT_MAX;
+                 updateArticulationJointDrive(intJoint->mJointDrive, joint, ::physx::PxArticulationAxis::eX);
+@@ -475,7 +494,7 @@
+                     if (validAxis)
+                     {
+                         mapAxisToToken(axis, token);
+-                        if (prim.IsA<UsdPhysicsJoint>() && prim.HasAPI(PhysxAdditionAPITokens->DrivePerformanceEnvelopeAPI, token))
++                        if (prim.IsA<UsdPhysicsJoint>() && hasAppliedAPIUSD22(prim, PhysxAdditionAPITokens->DrivePerformanceEnvelopeAPI, token))
+                             intJoint->mJointDrive.isEnvelopeUsed = true;
+                         intJoint->mJointDrives[axis].forceLimit = isfinite(data) ? data : FLT_MAX;
+                         updateArticulationJointDrive(intJoint->mJointDrives[axis], joint, axis);
+@@ -572,7 +591,7 @@
+             case PxArticulationJointType::eREVOLUTE:
+             case PxArticulationJointType::eREVOLUTE_UNWRAPPED:
+             {
+-                if (prim.IsA<UsdPhysicsJoint>() && prim.HasAPI(PhysxAdditionAPITokens->DrivePerformanceEnvelopeAPI, UsdPhysicsTokens->angular))
++                if (prim.IsA<UsdPhysicsJoint>() && hasAppliedAPIUSD22(prim, PhysxAdditionAPITokens->DrivePerformanceEnvelopeAPI, UsdPhysicsTokens->angular))
+                 {       
+                     intJoint->mJointDrive.isEnvelopeUsed = true;
+                     intJoint->mJointDrive.maxActuatorVelocity = isfinite(data) ? degToRad(data) : FLT_MAX;
+@@ -582,7 +601,7 @@
+             break;
+             case PxArticulationJointType::ePRISMATIC:
+             {
+-                if (prim.IsA<UsdPhysicsJoint>() && prim.HasAPI(PhysxAdditionAPITokens->DrivePerformanceEnvelopeAPI, UsdPhysicsTokens->linear))
++                if (prim.IsA<UsdPhysicsJoint>() && hasAppliedAPIUSD22(prim, PhysxAdditionAPITokens->DrivePerformanceEnvelopeAPI, UsdPhysicsTokens->linear))
+                 {       
+                     intJoint->mJointDrive.isEnvelopeUsed = true;
+                     intJoint->mJointDrive.maxActuatorVelocity = isfinite(data) ? data : FLT_MAX;
+@@ -600,7 +619,7 @@
+                     if (validAxis)
+                     {
+                         mapAxisToToken(axis, token);
+-                        if (prim.IsA<UsdPhysicsJoint>() && prim.HasAPI(PhysxAdditionAPITokens->DrivePerformanceEnvelopeAPI, token))
++                        if (prim.IsA<UsdPhysicsJoint>() && hasAppliedAPIUSD22(prim, PhysxAdditionAPITokens->DrivePerformanceEnvelopeAPI, token))
+                         {
+                             intJoint->mJointDrives[axis].isEnvelopeUsed = true;
+                             intJoint->mJointDrives[axis].maxActuatorVelocity = isfinite(data) ? degToRad(data) : FLT_MAX;
+@@ -643,7 +662,7 @@
+             case PxArticulationJointType::eREVOLUTE:
+             case PxArticulationJointType::eREVOLUTE_UNWRAPPED:
+             {
+-                if (prim.IsA<UsdPhysicsJoint>() && prim.HasAPI(PhysxAdditionAPITokens->DrivePerformanceEnvelopeAPI, UsdPhysicsTokens->angular))
++                if (prim.IsA<UsdPhysicsJoint>() && hasAppliedAPIUSD22(prim, PhysxAdditionAPITokens->DrivePerformanceEnvelopeAPI, UsdPhysicsTokens->angular))
+                 {       
+                     intJoint->mJointDrive.isEnvelopeUsed = true;
+                     intJoint->mJointDrive.velocityDependentResistance = isfinite(data) ? radToDeg(data) : FLT_MAX; //torque * second / degrees                       
+@@ -653,7 +672,7 @@
+             break;
+             case PxArticulationJointType::ePRISMATIC:
+             {
+-                if (prim.IsA<UsdPhysicsJoint>() && prim.HasAPI(PhysxAdditionAPITokens->DrivePerformanceEnvelopeAPI, UsdPhysicsTokens->linear))
++                if (prim.IsA<UsdPhysicsJoint>() && hasAppliedAPIUSD22(prim, PhysxAdditionAPITokens->DrivePerformanceEnvelopeAPI, UsdPhysicsTokens->linear))
+                 {       
+                     intJoint->mJointDrive.isEnvelopeUsed = true;
+                     intJoint->mJointDrive.velocityDependentResistance = isfinite(data) ? data : FLT_MAX;
+@@ -671,7 +690,7 @@
+                     if (validAxis)
+                     {
+                         mapAxisToToken(axis, token);
+-                        if (prim.IsA<UsdPhysicsJoint>() && prim.HasAPI(PhysxAdditionAPITokens->DrivePerformanceEnvelopeAPI, token))
++                        if (prim.IsA<UsdPhysicsJoint>() && hasAppliedAPIUSD22(prim, PhysxAdditionAPITokens->DrivePerformanceEnvelopeAPI, token))
+                         {
+                             intJoint->mJointDrives[axis].isEnvelopeUsed = true;
+                             intJoint->mJointDrives[axis].velocityDependentResistance = isfinite(data) ? radToDeg(data) : FLT_MAX; //torque * second / degrees
+@@ -714,7 +733,7 @@
+             case PxArticulationJointType::eREVOLUTE:
+             case PxArticulationJointType::eREVOLUTE_UNWRAPPED:
+             {
+-                if (prim.IsA<UsdPhysicsJoint>() && prim.HasAPI(PhysxAdditionAPITokens->DrivePerformanceEnvelopeAPI, UsdPhysicsTokens->angular))
++                if (prim.IsA<UsdPhysicsJoint>() && hasAppliedAPIUSD22(prim, PhysxAdditionAPITokens->DrivePerformanceEnvelopeAPI, UsdPhysicsTokens->angular))
+                 {       
+                     intJoint->mJointDrive.isEnvelopeUsed = true;
+                     intJoint->mJointDrive.speedEffortGradient = isfinite(data) ? degToRad(data) : FLT_MAX;
+@@ -724,7 +743,7 @@
+             break;
+             case PxArticulationJointType::ePRISMATIC:
+             {
+-                if (prim.IsA<UsdPhysicsJoint>() && prim.HasAPI(PhysxAdditionAPITokens->DrivePerformanceEnvelopeAPI, UsdPhysicsTokens->linear))
++                if (prim.IsA<UsdPhysicsJoint>() && hasAppliedAPIUSD22(prim, PhysxAdditionAPITokens->DrivePerformanceEnvelopeAPI, UsdPhysicsTokens->linear))
+                 {       
+                     intJoint->mJointDrive.isEnvelopeUsed = true;
+                     intJoint->mJointDrive.speedEffortGradient = isfinite(data) ? data : FLT_MAX;
+@@ -742,7 +761,7 @@
+                     if (validAxis)
+                     {
+                         mapAxisToToken(axis, token);
+-                        if (prim.IsA<UsdPhysicsJoint>() && prim.HasAPI(PhysxAdditionAPITokens->DrivePerformanceEnvelopeAPI, token))
++                        if (prim.IsA<UsdPhysicsJoint>() && hasAppliedAPIUSD22(prim, PhysxAdditionAPITokens->DrivePerformanceEnvelopeAPI, token))
+                         {
+                             intJoint->mJointDrives[axis].isEnvelopeUsed = true;
+                             intJoint->mJointDrives[axis].speedEffortGradient = isfinite(data) ? degToRad(data) : FLT_MAX;
+@@ -2391,7 +2410,7 @@
+             case PxArticulationJointType::eREVOLUTE:
+             case PxArticulationJointType::eREVOLUTE_UNWRAPPED:
+             {
+-                if (prim.IsA<UsdPhysicsJoint>() && prim.HasAPI(PhysxAdditionAPITokens->PhysxJointAxisAPI, UsdPhysicsTokens->angular))
++                if (prim.IsA<UsdPhysicsJoint>() && hasAppliedAPIUSD22(prim, PhysxAdditionAPITokens->PhysxJointAxisAPI, UsdPhysicsTokens->angular))
+                 {
+                     data =  isfinite(data) ? degToRad(data) : FLT_MAX;
+                     joint->setMaxJointVelocity(PxArticulationAxis::eTWIST, data);
+@@ -2400,7 +2419,7 @@
+             break;
+             case PxArticulationJointType::ePRISMATIC:
+             {
+-                if (prim.IsA<UsdPhysicsJoint>() && prim.HasAPI(PhysxAdditionAPITokens->PhysxJointAxisAPI, UsdPhysicsTokens->linear))
++                if (prim.IsA<UsdPhysicsJoint>() && hasAppliedAPIUSD22(prim, PhysxAdditionAPITokens->PhysxJointAxisAPI, UsdPhysicsTokens->linear))
+                 {
+                     data = isfinite(data) ? data : FLT_MAX;
+                     joint->setMaxJointVelocity(PxArticulationAxis::eX, data);
+@@ -2415,7 +2434,7 @@
+                 if (validAxis)
+                 {
+                     mapAxisToToken(axis, token);
+-                    if (prim.IsA<UsdPhysicsJoint>() && prim.HasAPI(PhysxAdditionAPITokens->PhysxJointAxisAPI, token))
++                    if (prim.IsA<UsdPhysicsJoint>() && hasAppliedAPIUSD22(prim, PhysxAdditionAPITokens->PhysxJointAxisAPI, token))
+                     {
+                         data = isfinite(data) ? degToRad(data) : FLT_MAX;
+                         joint->setMaxJointVelocity(axis, data);
+@@ -2540,7 +2559,7 @@
+             case PxArticulationJointType::eREVOLUTE:
+             case PxArticulationJointType::eREVOLUTE_UNWRAPPED:
+             {
+-                if (prim.IsA<UsdPhysicsJoint>() && prim.HasAPI(PhysxAdditionAPITokens->PhysxJointAxisAPI, UsdPhysicsTokens->angular))
++                if (prim.IsA<UsdPhysicsJoint>() && hasAppliedAPIUSD22(prim, PhysxAdditionAPITokens->PhysxJointAxisAPI, UsdPhysicsTokens->angular))
+                 {
+                     data = isfinite(data) ? data : FLT_MAX;
+                     joint->setArmature(PxArticulationAxis::eTWIST, data);
+@@ -2549,7 +2568,7 @@
+             break;
+             case PxArticulationJointType::ePRISMATIC:
+             {
+-                if (prim.IsA<UsdPhysicsJoint>() && prim.HasAPI(PhysxAdditionAPITokens->PhysxJointAxisAPI, UsdPhysicsTokens->linear))
++                if (prim.IsA<UsdPhysicsJoint>() && hasAppliedAPIUSD22(prim, PhysxAdditionAPITokens->PhysxJointAxisAPI, UsdPhysicsTokens->linear))
+                 {
+                     data = isfinite(data) ? data : FLT_MAX;
+                     joint->setArmature(PxArticulationAxis::eX, data);
+@@ -2564,7 +2583,7 @@
+                 if (validAxis)
+                 {
+                     mapAxisToToken(axis, token);
+-                    if (prim.IsA<UsdPhysicsJoint>() && prim.HasAPI(PhysxAdditionAPITokens->PhysxJointAxisAPI, token))
++                    if (prim.IsA<UsdPhysicsJoint>() && hasAppliedAPIUSD22(prim, PhysxAdditionAPITokens->PhysxJointAxisAPI, token))
+                     {
+                         data = isfinite(data) ? data : FLT_MAX;
+                         joint->setArmature(axis, data);
+@@ -2611,7 +2630,7 @@
+             case PxArticulationJointType::eREVOLUTE:
+             case PxArticulationJointType::eREVOLUTE_UNWRAPPED:
+             {
+-                if (prim.IsA<UsdPhysicsJoint>() && prim.HasAPI(PhysxAdditionAPITokens->PhysxJointAxisAPI, UsdPhysicsTokens->angular))
++                if (prim.IsA<UsdPhysicsJoint>() && hasAppliedAPIUSD22(prim, PhysxAdditionAPITokens->PhysxJointAxisAPI, UsdPhysicsTokens->angular))
+                 {
+                     PxJointFrictionParams params = joint->getFrictionParams(PxArticulationAxis::eTWIST);
+                     params.staticFrictionEffort = isfinite(data) ? data : FLT_MAX;
+@@ -2621,7 +2640,7 @@
+             break;
+             case PxArticulationJointType::ePRISMATIC:
+             {
+-                if (prim.IsA<UsdPhysicsJoint>() && prim.HasAPI(PhysxAdditionAPITokens->PhysxJointAxisAPI, UsdPhysicsTokens->linear))
++                if (prim.IsA<UsdPhysicsJoint>() && hasAppliedAPIUSD22(prim, PhysxAdditionAPITokens->PhysxJointAxisAPI, UsdPhysicsTokens->linear))
+                 {
+                     PxJointFrictionParams params = joint->getFrictionParams(PxArticulationAxis::eX);
+                     params.staticFrictionEffort = isfinite(data) ? data : FLT_MAX;
+@@ -2637,7 +2656,7 @@
+                 if (validAxis)
+                     {
+                         mapAxisToToken(axis, token);
+-                        if (prim.IsA<UsdPhysicsJoint>() && prim.HasAPI(PhysxAdditionAPITokens->PhysxJointAxisAPI, token))
++                        if (prim.IsA<UsdPhysicsJoint>() && hasAppliedAPIUSD22(prim, PhysxAdditionAPITokens->PhysxJointAxisAPI, token))
+                         {
+                             PxJointFrictionParams params = joint->getFrictionParams(axis);
+                             params.staticFrictionEffort = isfinite(data) ? data : FLT_MAX;
+@@ -2686,7 +2705,7 @@
+             case PxArticulationJointType::eREVOLUTE:
+             case PxArticulationJointType::eREVOLUTE_UNWRAPPED:
+             {
+-                if (prim.IsA<UsdPhysicsJoint>() && prim.HasAPI(PhysxAdditionAPITokens->PhysxJointAxisAPI, UsdPhysicsTokens->angular))
++                if (prim.IsA<UsdPhysicsJoint>() && hasAppliedAPIUSD22(prim, PhysxAdditionAPITokens->PhysxJointAxisAPI, UsdPhysicsTokens->angular))
+                 {
+                     PxJointFrictionParams params = joint->getFrictionParams(PxArticulationAxis::eTWIST);
+                     params.dynamicFrictionEffort = isfinite(data) ? data : FLT_MAX;
+@@ -2696,7 +2715,7 @@
+             break;
+             case PxArticulationJointType::ePRISMATIC:
+             {
+-                if (prim.IsA<UsdPhysicsJoint>() && prim.HasAPI(PhysxAdditionAPITokens->PhysxJointAxisAPI, UsdPhysicsTokens->linear))
++                if (prim.IsA<UsdPhysicsJoint>() && hasAppliedAPIUSD22(prim, PhysxAdditionAPITokens->PhysxJointAxisAPI, UsdPhysicsTokens->linear))
+                 {
+                     PxJointFrictionParams params = joint->getFrictionParams(PxArticulationAxis::eX);
+                     params.dynamicFrictionEffort = isfinite(data) ? data : FLT_MAX;
+@@ -2712,7 +2731,7 @@
+                 if (validAxis)
+                     {
+                         mapAxisToToken(axis, token);
+-                        if (prim.IsA<UsdPhysicsJoint>() && prim.HasAPI(PhysxAdditionAPITokens->PhysxJointAxisAPI, token))
++                        if (prim.IsA<UsdPhysicsJoint>() && hasAppliedAPIUSD22(prim, PhysxAdditionAPITokens->PhysxJointAxisAPI, token))
+                         {
+                             PxJointFrictionParams params = joint->getFrictionParams(axis);
+                             params.dynamicFrictionEffort = isfinite(data) ? data : FLT_MAX;
+@@ -2761,7 +2780,7 @@
+             case PxArticulationJointType::eREVOLUTE:
+             case PxArticulationJointType::eREVOLUTE_UNWRAPPED:
+             {
+-                if (prim.IsA<UsdPhysicsJoint>() && prim.HasAPI(PhysxAdditionAPITokens->PhysxJointAxisAPI, UsdPhysicsTokens->angular))
++                if (prim.IsA<UsdPhysicsJoint>() && hasAppliedAPIUSD22(prim, PhysxAdditionAPITokens->PhysxJointAxisAPI, UsdPhysicsTokens->angular))
+                 {
+                     PxJointFrictionParams params = joint->getFrictionParams(PxArticulationAxis::eTWIST);
+                     params.viscousFrictionCoefficient = isfinite(data) ? radToDeg(data) : FLT_MAX; // torque * second / degrees
+@@ -2771,7 +2790,7 @@
+             break;
+             case PxArticulationJointType::ePRISMATIC:
+             {
+-                if (prim.IsA<UsdPhysicsJoint>() && prim.HasAPI(PhysxAdditionAPITokens->PhysxJointAxisAPI, UsdPhysicsTokens->linear))
++                if (prim.IsA<UsdPhysicsJoint>() && hasAppliedAPIUSD22(prim, PhysxAdditionAPITokens->PhysxJointAxisAPI, UsdPhysicsTokens->linear))
+                 {
+                     PxJointFrictionParams params = joint->getFrictionParams(PxArticulationAxis::eX);
+                     params.viscousFrictionCoefficient = isfinite(data) ? data : FLT_MAX;;
+@@ -2787,7 +2806,7 @@
+                 if (validAxis)
+                     {
+                         mapAxisToToken(axis, token);
+-                        if (prim.IsA<UsdPhysicsJoint>() && prim.HasAPI(PhysxAdditionAPITokens->PhysxJointAxisAPI, token))
++                        if (prim.IsA<UsdPhysicsJoint>() && hasAppliedAPIUSD22(prim, PhysxAdditionAPITokens->PhysxJointAxisAPI, token))
+                         {
+                             PxJointFrictionParams params = joint->getFrictionParams(axis);
+                             params.viscousFrictionCoefficient = isfinite(data) ? radToDeg(data) : FLT_MAX; // torque * second / degrees
+diff --git a/omni/extensions/runtime/source/omni.physx/plugins/usdInterface/UsdInterface.cpp b/omni/extensions/runtime/source/omni.physx/plugins/usdInterface/UsdInterface.cpp
+--- a/omni/extensions/runtime/source/omni.physx/plugins/usdInterface/UsdInterface.cpp
++++ b/omni/extensions/runtime/source/omni.physx/plugins/usdInterface/UsdInterface.cpp
+@@ -60,6 +60,31 @@
+ using namespace omni::physx::usdparser;
+ using namespace omni::physx::internal;
+ using namespace cookingdataasync;
++
++// USD 22.11 backport: UsdPrim::HasAPI(const TfToken&, const TfToken&) was added in USD 23.05.
++static bool hasAppliedAPIUSD22(const UsdPrim& prim, const TfToken& apiSchemaName, const TfToken& instanceName = TfToken())
++{
++    const std::string prefix = apiSchemaName.GetString() + ":";
++    for (const TfToken& applied : prim.GetAppliedSchemas())
++    {
++        if (applied == apiSchemaName)
++        {
++            return instanceName.IsEmpty();
++        }
++        const std::string appliedStr = applied.GetString();
++        if (appliedStr.size() > prefix.size() && appliedStr.compare(0, prefix.size(), prefix) == 0)
++        {
++            return instanceName.IsEmpty() || appliedStr.substr(prefix.size()) == instanceName.GetString();
++        }
++    }
++    return false;
++}
++// USD 22.11 backport: token-based UsdPrim::RemoveAPI was added in USD 23.05.
++static bool removeAppliedAPIUSD22(const UsdPrim& prim, const TfToken& apiSchemaName, const TfToken& instanceName)
++{
++    const TfType apiType = UsdSchemaRegistry::GetAPITypeFromSchemaTypeName(apiSchemaName);
++    return prim.RemoveAPI(apiType, instanceName);
++}
+ 
+ 
+ OMNI_LOG_DECLARE_CHANNEL(kRoboticsLogChannel)
+@@ -3556,9 +3581,9 @@
+         else
+             pj->setMotion(PxD6Axis::eTWIST, PxD6Motion::eFREE);
+ 
+-        if (usdPrim.HasAPI(PhysxAdditionAPITokens->PhysxJointAxisAPI, UsdPhysicsTokens->angular))
+-        {
+-            usdPrim.RemoveAPI(PhysxAdditionAPITokens->PhysxJointAxisAPI, UsdPhysicsTokens->angular);
++        if (hasAppliedAPIUSD22(usdPrim, PhysxAdditionAPITokens->PhysxJointAxisAPI, UsdPhysicsTokens->angular))
++        {
++            removeAppliedAPIUSD22(usdPrim, PhysxAdditionAPITokens->PhysxJointAxisAPI, UsdPhysicsTokens->angular);
+             CARB_LOG_WARN("PhysxJointAxisAPI is supported only for joints that are part of an articulation. Properties from PhysxJointAxisAPI will be ignored for joint: %s", path.GetText());
+         }
+ 
+@@ -3570,7 +3595,7 @@
+             pj->setDrive(PxD6Drive::eTWIST, drive);
+             if(driveData.isEnvelopeUsed)
+             {
+-                usdPrim.RemoveAPI(PhysxAdditionAPITokens->DrivePerformanceEnvelopeAPI, UsdPhysicsTokens->angular);
++                removeAppliedAPIUSD22(usdPrim, PhysxAdditionAPITokens->DrivePerformanceEnvelopeAPI, UsdPhysicsTokens->angular);
+                 CARB_LOG_WARN("Performance envelope is supported only for joints that are part of an articulation. Envelope will be ignored for joint: %s", path.GetText());
+             }
+ 
+@@ -3629,9 +3654,9 @@
+         else
+             pj->setMotion(d6Axis, PxD6Motion::eFREE);
+ 
+-        if (usdPrim.HasAPI(PhysxAdditionAPITokens->PhysxJointAxisAPI, UsdPhysicsTokens->linear))
+-        {
+-            usdPrim.RemoveAPI(PhysxAdditionAPITokens->PhysxJointAxisAPI, UsdPhysicsTokens->linear);
++        if (hasAppliedAPIUSD22(usdPrim, PhysxAdditionAPITokens->PhysxJointAxisAPI, UsdPhysicsTokens->linear))
++        {
++            removeAppliedAPIUSD22(usdPrim, PhysxAdditionAPITokens->PhysxJointAxisAPI, UsdPhysicsTokens->linear);
+             CARB_LOG_WARN("PhysxJointAxisAPI is supported only for joints that are part of an articulation. Properties from PhysxJointAxisAPI will be ignored for joint: %s", path.GetText());
+         }
+         const usdparser::PhysxJointDrive& driveData = jointDesc.drive;
+@@ -3653,7 +3678,7 @@
+             pj->setDrivePosition(PxTransform(drivePos));
+             if(driveData.isEnvelopeUsed)
+             {
+-                usdPrim.RemoveAPI(PhysxAdditionAPITokens->DrivePerformanceEnvelopeAPI, UsdPhysicsTokens->linear);
++                removeAppliedAPIUSD22(usdPrim, PhysxAdditionAPITokens->DrivePerformanceEnvelopeAPI, UsdPhysicsTokens->linear);
+                 CARB_LOG_WARN("Performance envelope is supported only for joints that are part of an articulation. Envelope will be ignored for joint: %s", path.GetText());
+             }
+         }
+@@ -3702,23 +3727,23 @@
+                 case eDistance:
+                     break;
+                 case eRotX:
+-                    if (usdPrim.HasAPI(PhysxAdditionAPITokens->PhysxJointAxisAPI, UsdPhysicsTokens->rotX))
++                    if (hasAppliedAPIUSD22(usdPrim, PhysxAdditionAPITokens->PhysxJointAxisAPI, UsdPhysicsTokens->rotX))
+                     {
+-                        usdPrim.RemoveAPI(PhysxAdditionAPITokens->PhysxJointAxisAPI, UsdPhysicsTokens->rotX);
++                        removeAppliedAPIUSD22(usdPrim, PhysxAdditionAPITokens->PhysxJointAxisAPI, UsdPhysicsTokens->rotX);
+                         CARB_LOG_WARN("PhysxJointAxisAPI is supported only for joints that are part of an articulation. Properties from PhysxJointAxisAPI will be ignored for joint: %s", path.GetText());
+                     }
+                     break;
+                 case eRotY:
+-                    if (usdPrim.HasAPI(PhysxAdditionAPITokens->PhysxJointAxisAPI, UsdPhysicsTokens->rotY))
++                    if (hasAppliedAPIUSD22(usdPrim, PhysxAdditionAPITokens->PhysxJointAxisAPI, UsdPhysicsTokens->rotY))
+                     {
+-                        usdPrim.RemoveAPI(PhysxAdditionAPITokens->PhysxJointAxisAPI, UsdPhysicsTokens->rotY);
++                        removeAppliedAPIUSD22(usdPrim, PhysxAdditionAPITokens->PhysxJointAxisAPI, UsdPhysicsTokens->rotY);
+                         CARB_LOG_WARN("PhysxJointAxisAPI is supported only for joints that are part of an articulation. Properties from PhysxJointAxisAPI will be ignored for joint: %s", path.GetText());
+                     }
+                     break;
+                 case eRotZ:
+-                    if (usdPrim.HasAPI(PhysxAdditionAPITokens->PhysxJointAxisAPI, UsdPhysicsTokens->rotZ))
++                    if (hasAppliedAPIUSD22(usdPrim, PhysxAdditionAPITokens->PhysxJointAxisAPI, UsdPhysicsTokens->rotZ))
+                     {
+-                        usdPrim.RemoveAPI(PhysxAdditionAPITokens->PhysxJointAxisAPI, UsdPhysicsTokens->rotZ);
++                        removeAppliedAPIUSD22(usdPrim, PhysxAdditionAPITokens->PhysxJointAxisAPI, UsdPhysicsTokens->rotZ);
+                         CARB_LOG_WARN("PhysxJointAxisAPI is supported only for joints that are part of an articulation. Properties from PhysxJointAxisAPI will be ignored for joint: %s", path.GetText());
+                     }
+                     break;
+@@ -4031,23 +4056,23 @@
+                 case eDistance:
+                     break;
+                 case eRotX:
+-                    if (usdPrim.HasAPI(PhysxAdditionAPITokens->PhysxJointAxisAPI, UsdPhysicsTokens->rotX))
++                    if (hasAppliedAPIUSD22(usdPrim, PhysxAdditionAPITokens->PhysxJointAxisAPI, UsdPhysicsTokens->rotX))
+                     {
+-                        usdPrim.RemoveAPI(PhysxAdditionAPITokens->PhysxJointAxisAPI, UsdPhysicsTokens->rotX);
++                        removeAppliedAPIUSD22(usdPrim, PhysxAdditionAPITokens->PhysxJointAxisAPI, UsdPhysicsTokens->rotX);
+                         CARB_LOG_WARN("PhysxJointAxisAPI is supported only for joints that are part of an articulation. Properties from PhysxJointAxisAPI will be ignored for joint: %s", path.GetText());
+                     }
+                     break;
+                 case eRotY:
+-                    if (usdPrim.HasAPI(PhysxAdditionAPITokens->PhysxJointAxisAPI, UsdPhysicsTokens->rotY))
++                    if (hasAppliedAPIUSD22(usdPrim, PhysxAdditionAPITokens->PhysxJointAxisAPI, UsdPhysicsTokens->rotY))
+                     {
+-                        usdPrim.RemoveAPI(PhysxAdditionAPITokens->PhysxJointAxisAPI, UsdPhysicsTokens->rotY);
++                        removeAppliedAPIUSD22(usdPrim, PhysxAdditionAPITokens->PhysxJointAxisAPI, UsdPhysicsTokens->rotY);
+                         CARB_LOG_WARN("PhysxJointAxisAPI is supported only for joints that are part of an articulation. Properties from PhysxJointAxisAPI will be ignored for joint: %s", path.GetText());
+                     }
+                     break;
+                 case eRotZ:
+-                    if (usdPrim.HasAPI(PhysxAdditionAPITokens->PhysxJointAxisAPI, UsdPhysicsTokens->rotZ))
++                    if (hasAppliedAPIUSD22(usdPrim, PhysxAdditionAPITokens->PhysxJointAxisAPI, UsdPhysicsTokens->rotZ))
+                     {
+-                        usdPrim.RemoveAPI(PhysxAdditionAPITokens->PhysxJointAxisAPI, UsdPhysicsTokens->rotZ);
++                        removeAppliedAPIUSD22(usdPrim, PhysxAdditionAPITokens->PhysxJointAxisAPI, UsdPhysicsTokens->rotZ);
+                         CARB_LOG_WARN("PhysxJointAxisAPI is supported only for joints that are part of an articulation. Properties from PhysxJointAxisAPI will be ignored for joint: %s", path.GetText());
+                     }
+                     break;
+@@ -4070,7 +4095,7 @@
+                 posDrive.x = driveData.targetPosition;
+                 if(driveData.isEnvelopeUsed)
+                 {
+-                    usdPrim.RemoveAPI(PhysxAdditionAPITokens->DrivePerformanceEnvelopeAPI,  UsdPhysicsTokens->transX);
++                    removeAppliedAPIUSD22(usdPrim, PhysxAdditionAPITokens->DrivePerformanceEnvelopeAPI,  UsdPhysicsTokens->transX);
+                     CARB_LOG_WARN("Performance envelope is supported only for joints that are part of an articulation. Envelope will be ignored for joint: %s", path.GetText());
+                 }
+                 break;
+@@ -4082,7 +4107,7 @@
+                 posDrive.y = driveData.targetPosition;
+                 if(driveData.isEnvelopeUsed)
+                 {
+-                    usdPrim.RemoveAPI(PhysxAdditionAPITokens->DrivePerformanceEnvelopeAPI, UsdPhysicsTokens->transY);
++                    removeAppliedAPIUSD22(usdPrim, PhysxAdditionAPITokens->DrivePerformanceEnvelopeAPI, UsdPhysicsTokens->transY);
+                     CARB_LOG_WARN("Performance envelope is supported only for joints that are part of an articulations. Envelope will be ignored for joint: %s", path.GetText());
+                 }
+                 break;
+@@ -4094,7 +4119,7 @@
+                 posDrive.z = driveData.targetPosition;
+                 if(driveData.isEnvelopeUsed)
+                 {
+-                    usdPrim.RemoveAPI(PhysxAdditionAPITokens->DrivePerformanceEnvelopeAPI,  UsdPhysicsTokens->transZ);
++                    removeAppliedAPIUSD22(usdPrim, PhysxAdditionAPITokens->DrivePerformanceEnvelopeAPI,  UsdPhysicsTokens->transZ);
+                     CARB_LOG_WARN("Performance envelope is supported only for joints that are part of an articulation. Envelope will be ignored for joint: %s", path.GetText());
+                 }
+                 break;
+@@ -4108,7 +4133,7 @@
+                 angDrive.x = driveData.targetPosition;
+                 if(driveData.isEnvelopeUsed)
+                 {
+-                    usdPrim.RemoveAPI(PhysxAdditionAPITokens->DrivePerformanceEnvelopeAPI,  UsdPhysicsTokens->rotX);
++                    removeAppliedAPIUSD22(usdPrim, PhysxAdditionAPITokens->DrivePerformanceEnvelopeAPI,  UsdPhysicsTokens->rotX);
+                     CARB_LOG_WARN("Performance envelope is supported only for joints that are part of an articulation. Envelope will be ignored for joint: %s", path.GetText());
+                 }
+                 break;
+@@ -4122,7 +4147,7 @@
+                 angDrive.y = driveData.targetPosition;
+                 if(driveData.isEnvelopeUsed)
+                 {
+-                    usdPrim.RemoveAPI(PhysxAdditionAPITokens->DrivePerformanceEnvelopeAPI,  UsdPhysicsTokens->rotY);
++                    removeAppliedAPIUSD22(usdPrim, PhysxAdditionAPITokens->DrivePerformanceEnvelopeAPI,  UsdPhysicsTokens->rotY);
+                     CARB_LOG_WARN("Performance envelope is supported only for joints that are part of an articulation. Envelope will be ignored for joint: %s", path.GetText());
+                 }
+                 break;
+@@ -4136,7 +4161,7 @@
+                 angDrive.z = driveData.targetPosition;
+                 if(driveData.isEnvelopeUsed)
+                 {
+-                    usdPrim.RemoveAPI(PhysxAdditionAPITokens->DrivePerformanceEnvelopeAPI,  UsdPhysicsTokens->rotZ);
++                    removeAppliedAPIUSD22(usdPrim, PhysxAdditionAPITokens->DrivePerformanceEnvelopeAPI,  UsdPhysicsTokens->rotZ);
+                     CARB_LOG_WARN("Performance envelope is supported only for joints that are part of an articulation. Envelope will be ignored for joint: %s", path.GetText());
+                 }
+                 break;
+@@ -5580,7 +5605,7 @@
+         }
+         else if (!removed)
+         {        
+-            usdPrim.RemoveAPI(PhysxAdditionAPITokens->DrivePerformanceEnvelopeAPI, usdPhysicsToken);
++            removeAppliedAPIUSD22(usdPrim, PhysxAdditionAPITokens->DrivePerformanceEnvelopeAPI, usdPhysicsToken);
+             CARB_LOG_WARN("Please ensure that the joint is part of an articulation. Performance envelope will be ignored for joint: %s", path.GetText());
+         }
+     }
+@@ -5647,7 +5672,7 @@
+     else if (!removed)
+     {        
+         const UsdPrim& usdPrim = attachedStage.getStage()->GetPrimAtPath(path);
+-        usdPrim.RemoveAPI(PhysxAdditionAPITokens->PhysxJointAxisAPI, usdPhysicsToken);
++        removeAppliedAPIUSD22(usdPrim, PhysxAdditionAPITokens->PhysxJointAxisAPI, usdPhysicsToken);
+         CARB_LOG_WARN("Please ensure that the joint is part of an articulation. Properties from PhysxJointAxisAPI will be ignored for joint: %s", path.GetText());
+     }
+ }
+diff --git a/omni/extensions/runtime/source/omni.physx/plugins/usdLoad/PhysicsBody.cpp b/omni/extensions/runtime/source/omni.physx/plugins/usdLoad/PhysicsBody.cpp
+--- a/omni/extensions/runtime/source/omni.physx/plugins/usdLoad/PhysicsBody.cpp
++++ b/omni/extensions/runtime/source/omni.physx/plugins/usdLoad/PhysicsBody.cpp
+@@ -33,6 +33,25 @@
+ 
+ using namespace pxr;
+ using namespace carb;
++
++// USD 22.11 backport: UsdPrim::HasAPI(const TfToken&, const TfToken&) was added in USD 23.05.
++static bool hasAppliedAPIUSD22(const UsdPrim& prim, const TfToken& apiSchemaName, const TfToken& instanceName = TfToken())
++{
++    const std::string prefix = apiSchemaName.GetString() + ":";
++    for (const TfToken& applied : prim.GetAppliedSchemas())
++    {
++        if (applied == apiSchemaName)
++        {
++            return instanceName.IsEmpty();
++        }
++        const std::string appliedStr = applied.GetString();
++        if (appliedStr.size() > prefix.size() && appliedStr.compare(0, prefix.size(), prefix) == 0)
++        {
++            return instanceName.IsEmpty() || appliedStr.substr(prefix.size()) == instanceName.GetString();
++        }
++    }
++    return false;
++}
+ 
+ namespace
+ {
+@@ -766,7 +785,7 @@
+     if (inDesc.type == omni::physics::schema::ObjectType::eSurfaceDeformableBody)
+     {
+         const UsdPrim simMeshPrim = attachedStage.getStage()->GetPrimAtPath(inDesc.simMeshPath);
+-        if (simMeshPrim && simMeshPrim.HasAPI(OmniPhysicsDeformableAPITokens->SurfaceDeformableSimAPI))
++        if (simMeshPrim && hasAppliedAPIUSD22(simMeshPrim, OmniPhysicsDeformableAPITokens->SurfaceDeformableSimAPI))
+         {
+             UsdAttribute restBendAnglesDefaultAttr = simMeshPrim.GetAttribute(OmniPhysicsDeformableAttrTokens->restBendAnglesDefault);
+             if (restBendAnglesDefaultAttr)
+diff --git a/omni/extensions/runtime/source/omni.physx/premake5.lua b/omni/extensions/runtime/source/omni.physx/premake5.lua
+--- a/omni/extensions/runtime/source/omni.physx/premake5.lua
++++ b/omni/extensions/runtime/source/omni.physx/premake5.lua
+@@ -93,4 +93,8 @@
+     }
+     targetdir (targetDir.."/"..ext_dir.."/omni/physx/bindings")
+     link_boost_for_windows_wdefault()
++    -- Match Kit 106.5 _carb pybind11 internals for cross-module Subscription conversion.
++    filter { "system:linux", "toolset:gcc" }
++        buildoptions { "-fabi-version=11" }
++    filter {}
+ 
+diff --git a/omni/include/private/omni/physx/IPhysxCookingServicePrivate.h b/omni/include/private/omni/physx/IPhysxCookingServicePrivate.h
+--- a/omni/include/private/omni/physx/IPhysxCookingServicePrivate.h
++++ b/omni/include/private/omni/physx/IPhysxCookingServicePrivate.h
+@@ -269,7 +269,7 @@
+ ///
+ struct IPhysxCookingServicePrivate
+ {
+-    CARB_PLUGIN_INTERFACE("omni::physx::IPhysxCookingServicePrivate", 13, 0)
++    CARB_PLUGIN_INTERFACE("omni::physx::IPhysxCookingServicePrivate", 11, 0)
+ 
+     /// Mirrors of corresponding functions in IPhysxCooking
+     uint32_t(CARB_ABI* getActiveTaskCount)(PhysxCookingAsyncContext context);
+diff --git a/omni/premake5-public.lua b/omni/premake5-public.lua
+--- a/omni/premake5-public.lua
++++ b/omni/premake5-public.lua
+@@ -1,6 +1,7 @@
+ PHYSX_LIBS_DEFAULT = "checked"
+ BOOST_LIB = "boost_python311"
+-PYTHON_LIB = "python3.11"
++-- PPU: the host uses Python 3.10; pin the 107.3 build to Python 3.10 for cp310 bindings.
++PYTHON_LIB = "python3.10"
+ 
+ function extension_physxsdk_deps(targetDepsDirIn, physxVersionIn, physxLibsIn)    
+     local physxLibs = get_param_or_global_or_default(physxLibsIn, physxLibs, PHYSX_LIBS_DEFAULT)
+@@ -238,21 +239,10 @@
+ 
+     -- Note: This is mostly copy'n'pasted from the rendering premake5.lua
+     -- Create pre-compiled SASS for all architectures that are supported by CUDA 11.5 (Maxwell to Ampere)
+-    local sass = "-gencode=arch=compute_52,code=sm_52 ".. -- Maxwell
+-                 "-gencode=arch=compute_53,code=sm_53 "..
+-                 "-gencode=arch=compute_60,code=sm_60 ".. -- Pascal
+-                 "-gencode=arch=compute_61,code=sm_61 "..
+-                 "-gencode=arch=compute_62,code=sm_62 "..
+-                 "-gencode=arch=compute_70,code=sm_70 ".. -- Volta
+-                 "-gencode=arch=compute_72,code=sm_72 "..
+-                 "-gencode=arch=compute_75,code=sm_75 ".. -- Turing
+-                 "-gencode=arch=compute_80,code=sm_80 ".. -- Ampere
+-                 "-gencode=arch=compute_86,code=sm_86 "..
+-                 "-gencode=arch=compute_87,code=sm_87 "..
+-                 "-gencode=arch=compute_89,code=sm_89 ".. -- Ada
+-                 "-gencode=arch=compute_90,code=sm_90 "   -- Hopper
+-    -- For forward compatibility with future architectures we also include a Hopper-based PTX that can be JIT compiled at runtime
+-    local ptx = "-gencode=arch=compute_90,code=compute_90 "
++    -- PPU: build only supported architecture 89, matching the SDK cmakegpu build.
++    local sass = "-gencode=arch=compute_89,code=sm_89 "
++    -- For forward compatibility we also include PTX that can be JIT compiled at runtime
++    local ptx = "-gencode=arch=compute_89,code=compute_89 "
+ 
+     filter { "files:**.cu", "system:windows", "configurations:debug" }
+         make_nvcc_command(nvccPath, nvccHostCompilerVS, "/MDd", sass..ptx.."-g -G")
+@@ -268,6 +258,8 @@
+ function add_cuda_dirs()
+     includedirs {
+         root.."/_build/target-deps/cuda/include",
++        -- PPU patch: SDK thrust headers are under targets/x86_64-linux/include/cccl.
++        root.."/_build/target-deps/cuda/targets/x86_64-linux/include/cccl",
+     }
+     filter { "system:windows" }
+         libdirs {
+@@ -284,6 +276,8 @@
+ function add_cuda_deps(targetDepsDirIn)
+     includedirs {
+         targetDepsDirIn.."/cuda/include",
++        -- PPU patch: SDK thrust headers are under targets/x86_64-linux/include/cccl.
++        targetDepsDirIn.."/cuda/targets/x86_64-linux/include/cccl",
+     }
+ 
+     filter { "system:windows" }
+@@ -699,7 +693,9 @@
+     }
+ 
+     local python_folder = root.."/_build/target-deps/python"
+-    repo_build.define_bindings_python(name, python_folder, "3.11")
++    -- PPU patch: the host uses Python 3.10; the default Python 3.11 binding and include paths are incompatible.
++    -- Pin cpython-310, python3.10 includes and -lpython3.10; target-deps/python is 3.10.18-nv1.
++    repo_build.define_bindings_python(name, python_folder, "3.10")
+ end
+ 
+ function workspace_defaults(currentAbsPath, hostDepsDir, targetDepsDir)
+diff --git a/physx/source/cudamanager/src/CudaContextManager.cpp b/physx/source/cudamanager/src/CudaContextManager.cpp
+--- a/physx/source/cudamanager/src/CudaContextManager.cpp
++++ b/physx/source/cudamanager/src/CudaContextManager.cpp
+@@ -574,7 +574,13 @@
+ 				return;
+ 			}
+ 			
++#if CUDA_VERSION >= 13000
++			// CUDA 13 uses the four-argument v4 API without execution affinity or graphics interop.
++			CUctxCreateParams ctxCreateParams = {};
++			status = cuCtxCreate(&mCtx, &ctxCreateParams, (unsigned int)flags, mDevHandle);
++#else
+ 			status = cuCtxCreate(&mCtx, (unsigned int)flags, mDevHandle);
++#endif
+ 			if (CUDA_SUCCESS != status)
+ 			{
+ 				const size_t bufferSize = 128;
+diff --git a/physx/source/cudamanager/src/CudaKernelWrangler.cpp b/physx/source/cudamanager/src/CudaKernelWrangler.cpp
+--- a/physx/source/cudamanager/src/CudaKernelWrangler.cpp
++++ b/physx/source/cudamanager/src/CudaKernelWrangler.cpp
+@@ -148,6 +148,11 @@
+ struct uint3;
+ struct dim3;
+ 
++#if PX_LINUX
++// Keep registration hooks in this library to prevent an earlier cudart from interposing the private PhysX registry.
++#pragma GCC visibility push(hidden)
++#endif
++
+ extern "C"
+ void** CUDARTAPI __cudaRegisterFatBinary(void* fatBin)
+ {
+@@ -229,4 +234,8 @@
+   void         *)
+ {
+ 	return cudaSuccess;
+-}
+\ No newline at end of file
++}
++
++#if PX_LINUX
++#pragma GCC visibility pop
++#endif
+\ No newline at end of file
+diff --git a/omni/extensions/runtime/source/omni.physx/bindings/BindingsPhysXReplicator.cpp b/omni/extensions/runtime/source/omni.physx/bindings/BindingsPhysXReplicator.cpp
+--- a/omni/extensions/runtime/source/omni.physx/bindings/BindingsPhysXReplicator.cpp
++++ b/omni/extensions/runtime/source/omni.physx/bindings/BindingsPhysXReplicator.cpp
+@@ -85,7 +85,9 @@
+     const CallbackInfo* cbInfo = gMarshalCallbacks.getCallbackInfo((size_t)userData);
+     if (cbInfo && cbInfo->replicatorAttachFn)
+     {
+-        static py::list excludeList = cbInfo->replicatorAttachFn(stageId);
++        // Return only native path storage. Release the Python list before Kit shuts down.
++        py::gil_scoped_acquire gil;
++        py::list excludeList = cbInfo->replicatorAttachFn(stageId);
+         static std::vector<uint64_t> pathsList;
+         pathsList.resize(excludeList.size());
+         for (size_t i = 0; i < excludeList.size(); i++)

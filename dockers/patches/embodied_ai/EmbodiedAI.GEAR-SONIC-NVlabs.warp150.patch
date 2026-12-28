@@ -1,0 +1,195 @@
+diff --git a/warp/build_dll.py b/warp/build_dll.py
+--- a/warp/build_dll.py
++++ b/warp/build_dll.py
+@@ -178,47 +178,15 @@
+ 
+         gencode_opts = []
+ 
+-        if args.quick:
+-            # minimum supported architectures (PTX)
+-            gencode_opts += ["-gencode=arch=compute_52,code=compute_52", "-gencode=arch=compute_75,code=compute_75"]
+-        else:
+-            # generate code for all supported architectures
+-            gencode_opts += [
+-                # SASS for supported desktop/datacenter architectures
+-                "-gencode=arch=compute_52,code=sm_52",  # Maxwell
+-                "-gencode=arch=compute_60,code=sm_60",  # Pascal
+-                "-gencode=arch=compute_61,code=sm_61",
+-                "-gencode=arch=compute_70,code=sm_70",  # Volta
+-                "-gencode=arch=compute_75,code=sm_75",  # Turing
+-                "-gencode=arch=compute_80,code=sm_80",  # Ampere
+-                "-gencode=arch=compute_86,code=sm_86",
+-            ]
+-            if arch == "aarch64" and sys.platform == "linux":
+-                gencode_opts += [
+-                    # SASS for supported mobile architectures (e.g. Tegra/Jetson)
+-                    "-gencode=arch=compute_53,code=sm_53",  # X1
+-                    "-gencode=arch=compute_62,code=sm_62",  # X2
+-                    "-gencode=arch=compute_72,code=sm_72",  # Xavier
+-                    "-gencode=arch=compute_87,code=sm_87",  # Orin
+-                ]
+-
+-            # support for Ada and Hopper is available with CUDA Toolkit 11.8+
+-            if ctk_version >= (11, 8):
+-                gencode_opts += [
+-                    "-gencode=arch=compute_89,code=sm_89",  # Ada
+-                    "-gencode=arch=compute_90,code=sm_90",  # Hopper
+-                    # PTX for future hardware
+-                    "-gencode=arch=compute_90,code=compute_90",
+-                ]
+-            else:
+-                gencode_opts += [
+-                    # PTX for future hardware
+-                    "-gencode=arch=compute_86,code=compute_86",
+-                ]
++        # PPU w4o: single target arch sm_89 (ZW-M890P), same as warp117 PPU build
++        gencode_opts += ["-gencode=arch=compute_89,code=sm_89"]
+ 
+         nvcc_opts = gencode_opts + [
+             "-t0",  # multithreaded compilation
+             "--extended-lambda",
++            # PPU w4o: shim first (trimmed SDK cub lacks generic iterators), then SDK cccl
++            f'-I"{warp_home}/native/ppu_cub_shim"',
++            f'-I"{cuda_home}/targets/x86_64-linux/include/cccl"',
+         ]
+ 
+         if args.fast_math:
+@@ -352,7 +320,7 @@
+ 
+                 ld_inputs.append(quote(cu_out))
+                 ld_inputs.append(
+-                    f'-L"{cuda_home}/lib64" -lcudart_static -lnvrtc_static -lnvrtc-builtins_static -lnvptxcompiler_static -lpthread -ldl -lrt'
++                    f'-L"{cuda_home}/lib64" -lcudart -lnvrtc -lnvrtc-builtins -lnvptxcompiler_static -lpthread -ldl -lrt'
+                 )
+ 
+                 if args.libmathdx_path:
+@@ -367,7 +335,7 @@
+ 
+         with ScopedTimer("link", active=args.verbose):
+             origin = "@loader_path" if (sys.platform == "darwin") else "$ORIGIN"
+-            link_cmd = f"g++ {version} -shared -Wl,-rpath,'{origin}' {opt_no_undefined} {opt_exclude_libs} -o '{dll_path}' {' '.join(ld_inputs + libs)}"
++            link_cmd = f"g++ {version} -shared -Wl,-rpath,'{origin}' -Wl,-rpath,'{cuda_home}/lib64' {opt_no_undefined} {opt_exclude_libs} -o '{dll_path}' {' '.join(ld_inputs + libs)}"
+             run_cmd(link_cmd)
+ 
+             # Strip symbols to reduce the binary size
+diff --git a/warp/native/cuda_util.cpp b/warp/native/cuda_util.cpp
+--- a/warp/native/cuda_util.cpp
++++ b/warp/native/cuda_util.cpp
+@@ -32,6 +32,11 @@
+ // check if the CUDA Toolkit is too old
+ #if CUDA_VERSION < WP_CUDA_TOOLKIT_VERSION
+ #error Building Warp requires CUDA Toolkit version 11.5 or higher
++#endif
++
++// PPU w4o: CUDA 13 cudaTypedefs.h dropped the unversioned PFN_cuGetProcAddress alias
++#if CUDA_VERSION >= 13000 && !defined(PFN_cuGetProcAddress)
++#define PFN_cuGetProcAddress PFN_cuGetProcAddress_v12000
+ #endif
+ 
+ // Avoid including <cudaGLTypedefs.h>, which requires OpenGL headers to be installed.
+@@ -306,7 +311,12 @@
+     for (cudaGraphNode_t node : nodes)
+     {
+         size_t dependent_count;
++#if CUDA_VERSION >= 13000
++        // PPU w4o: CUDA 13 added cudaGraphEdgeData* param; NULL keeps legacy semantics
++        if (!check_cuda(cudaGraphNodeGetDependentNodes(node, NULL, NULL, &dependent_count)))
++#else
+         if (!check_cuda(cudaGraphNodeGetDependentNodes(node, NULL, &dependent_count)))
++#endif
+             return false;
+ 
+         if (dependent_count == 0)
+diff --git a/warp/native/ppu_cub_shim/cub/iterator/transform_input_iterator.cuh b/warp/native/ppu_cub_shim/cub/iterator/transform_input_iterator.cuh
+new file mode 100644
+--- /dev/null
++++ b/warp/native/ppu_cub_shim/cub/iterator/transform_input_iterator.cuh
+@@ -0,0 +1,51 @@
++// PPU w4o: minimal cub::TransformInputIterator shim.
++// The PPU SDK ships a trimmed cub without generic iterator templates;
++// nanovdb PointsToGrid.cuh only needs the standard random-access interface.
++#pragma once
++
++#include <cub/config.cuh>
++#include <iterator>
++
++CUB_NAMESPACE_BEGIN
++
++template <typename ValueType, typename ConversionOp, typename InputIteratorT, typename OffsetT = std::ptrdiff_t>
++class TransformInputIterator
++{
++public:
++    typedef TransformInputIterator self_type;
++    typedef std::random_access_iterator_tag iterator_category;
++    typedef ValueType value_type;
++    typedef OffsetT difference_type;
++    typedef ValueType* pointer;
++    typedef ValueType reference;
++
++    InputIteratorT input_itr;
++    ConversionOp conversion_op;
++
++    __host__ __device__ __forceinline__
++    TransformInputIterator(InputIteratorT input_itr, ConversionOp conversion_op)
++        : input_itr(input_itr), conversion_op(conversion_op) {}
++
++    __host__ __device__ __forceinline__ reference operator*() const { return conversion_op(*input_itr); }
++    __host__ __device__ __forceinline__ reference operator[](difference_type n) const { return conversion_op(input_itr[n]); }
++
++    __host__ __device__ __forceinline__ self_type& operator++() { ++input_itr; return *this; }
++    __host__ __device__ __forceinline__ self_type operator++(int) { self_type t = *this; ++input_itr; return t; }
++    __host__ __device__ __forceinline__ self_type& operator--() { --input_itr; return *this; }
++    __host__ __device__ __forceinline__ self_type operator--(int) { self_type t = *this; --input_itr; return t; }
++
++    __host__ __device__ __forceinline__ self_type operator+(difference_type n) const { return self_type(input_itr + n, conversion_op); }
++    __host__ __device__ __forceinline__ self_type operator-(difference_type n) const { return self_type(input_itr - n, conversion_op); }
++    __host__ __device__ __forceinline__ self_type& operator+=(difference_type n) { input_itr += n; return *this; }
++    __host__ __device__ __forceinline__ self_type& operator-=(difference_type n) { input_itr -= n; return *this; }
++    __host__ __device__ __forceinline__ difference_type operator-(const self_type& other) const { return input_itr - other.input_itr; }
++
++    __host__ __device__ __forceinline__ bool operator==(const self_type& other) const { return input_itr == other.input_itr; }
++    __host__ __device__ __forceinline__ bool operator!=(const self_type& other) const { return input_itr != other.input_itr; }
++    __host__ __device__ __forceinline__ bool operator<(const self_type& other) const { return input_itr < other.input_itr; }
++    __host__ __device__ __forceinline__ bool operator>(const self_type& other) const { return input_itr > other.input_itr; }
++    __host__ __device__ __forceinline__ bool operator<=(const self_type& other) const { return input_itr <= other.input_itr; }
++    __host__ __device__ __forceinline__ bool operator>=(const self_type& other) const { return input_itr >= other.input_itr; }
++};
++
++CUB_NAMESPACE_END
+\ No newline at end of file
+diff --git a/warp/config.py b/warp/config.py
+--- a/warp/config.py
++++ b/warp/config.py
+@@ -51,7 +51,7 @@
+ cuda_output: Optional[str] = None
+ """Preferred CUDA output format for kernels (`"ptx"` or `"cubin"`), determined automatically if unspecified"""
+ 
+-ptx_target_arch: int = 75
++ptx_target_arch: int = 89
+ """Target architecture for PTX generation, defaults to the lowest architecture that supports all of Warp's features."""
+ 
+ enable_backward: bool = True
+diff --git a/warp/native/nanovdb/tools/cuda/PointsToGrid.cuh b/warp/native/nanovdb/tools/cuda/PointsToGrid.cuh
+index 3404d88..84e622b 100644
+--- a/warp/native/nanovdb/tools/cuda/PointsToGrid.cuh
++++ b/warp/native/nanovdb/tools/cuda/PointsToGrid.cuh
+@@ -16,6 +16,7 @@
+ #define NVIDIA_TOOLS_CUDA_POINTSTOGRID_CUH_HAS_BEEN_INCLUDED
+ 
+ #include <cub/cub.cuh>
++#include <cub/iterator/transform_input_iterator.cuh>
+ #include <cub/util_allocator.cuh>
+ #include <vector>
+ #include <tuple>
+diff --git a/warp/native/reduce.cu b/warp/native/reduce.cu
+index a6a69cd..5604aee 100644
+--- a/warp/native/reduce.cu
++++ b/warp/native/reduce.cu
+@@ -13,7 +13,6 @@
+ 
+ #define THRUST_IGNORE_CUB_VERSION_CHECK
+ #include <cub/device/device_reduce.cuh>
+-#include <cub/iterator/counting_input_iterator.cuh>
+ 
+ namespace
+ {

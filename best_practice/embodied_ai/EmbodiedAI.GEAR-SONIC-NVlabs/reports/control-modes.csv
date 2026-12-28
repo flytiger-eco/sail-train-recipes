@@ -1,0 +1,5 @@
+mode,motions,both,M890_only,baseline_only,neither
+G1,128,118,2,5,3
+Teleop,128,113,7,6,2
+SMPL,128,118,4,4,2
+All three,128,107,8,7,6

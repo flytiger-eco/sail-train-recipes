@@ -1,0 +1,34 @@
+training_envs,checkpoint,inference,trial,evaluation_seed,mean_reward,done_events,max_abs_action,initial_matches,actions_match,rewards_match,dones_match,states_match
+64,original,original,1,42,0.0467941,160,1.64109,True,True,True,True,True
+64,original,original,1,1337,0.0467834,154,1.68348,True,True,True,True,True
+64,original,original,1,2026,0.0464532,164,1.66053,True,True,True,True,True
+64,original,original,2,42,0.046775,160,1.63976,True,False,False,False,False
+64,original,original,2,1337,0.0466737,152,1.71281,True,False,False,False,False
+64,original,original,2,2026,0.0463254,167,1.66094,True,False,False,False,False
+64,original,cache,1,42,0.0468187,160,1.64097,True,False,False,False,False
+64,original,cache,1,1337,0.0468525,153,1.69942,True,False,False,False,False
+64,original,cache,1,2026,0.0462482,165,1.66543,True,False,False,False,False
+64,original,cache,2,42,0.0465689,159,1.65329,True,False,False,False,False
+64,original,cache,2,1337,0.0465995,154,1.74114,True,False,False,False,False
+64,original,cache,2,2026,0.0458841,170,1.66714,True,False,False,False,False
+64,control,original,1,42,0.0483361,153,1.79018,True,True,True,True,True
+64,control,original,1,1337,0.0481808,152,1.7841,True,True,True,True,True
+64,control,original,1,2026,0.0477058,169,1.75276,True,True,True,True,True
+64,cache,original,1,42,0.0474355,158,1.6551,True,False,False,False,False
+64,cache,original,1,1337,0.0473282,151,1.59155,True,False,False,False,False
+64,cache,original,1,2026,0.0470316,165,1.64969,True,False,False,False,False
+64,local CPUs,original,1,42,0.0477137,155,1.63856,True,False,False,False,False
+64,local CPUs,original,1,1337,0.0468967,147,1.57158,True,False,False,False,False
+64,local CPUs,original,1,2026,0.0468253,170,1.6349,True,False,False,False,False
+64,reuse arithmetic,original,1,42,0.047003,160,1.75648,True,False,False,False,False
+64,reuse arithmetic,original,1,1337,0.0474821,150,1.77059,True,False,False,False,False
+64,reuse arithmetic,original,1,2026,0.0468715,164,1.78505,True,False,False,False,False
+1024,original,original,1,42,0.0504576,148,1.6963,True,True,True,True,True
+1024,original,original,1,1337,0.0509,141,1.63208,True,True,True,True,True
+1024,original,original,1,2026,0.0503257,158,1.69095,True,True,True,True,True
+1024,cache,original,1,42,0.0491738,149,1.85768,True,False,False,False,False
+1024,cache,original,1,1337,0.0490039,142,1.80723,True,False,False,False,False
+1024,cache,original,1,2026,0.0478959,170,1.80005,True,False,False,False,False
+1024,cache,cache,1,42,0.0488184,155,1.84511,True,False,False,False,False
+1024,cache,cache,1,1337,0.0489181,146,1.7694,True,False,False,False,False
+1024,cache,cache,1,2026,0.0478456,168,1.84104,True,False,False,False,False
