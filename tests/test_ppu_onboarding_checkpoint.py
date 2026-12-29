@@ -1,0 +1,92 @@
+"""Exercise the offline checkpoint inventory with small synthetic files."""
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+SCRIPT = (Path(__file__).resolve().parents[1] / "skills" / "ppu-model-onboarding"
+          / "scripts" / "inspect_checkpoint.py")
+
+
+class CheckpointInventoryTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.index = self.root / "model.safetensors.index.json"
+
+    def inspect(self, *args, fails=False):
+        result = subprocess.run([sys.executable, str(SCRIPT), str(self.root), *args],
+                                capture_output=True, text=True)
+        if fails:
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(result.stdout, "")
+            self.assertNotIn("Traceback", result.stderr)
+            return result.stderr
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def shard(self, name, descriptors, size):
+        header = json.dumps(descriptors).encode()
+        header += b" " * (-len(header) % 8)
+        (self.root / name).write_bytes(len(header).to_bytes(8, "little") + header + bytes(size))
+
+    def test_index_only_routes_and_headers_supply_shapes(self):
+        mapping = {"a": "x.safetensors", "b": "y.safetensors"}
+        self.index.write_text("\n" + json.dumps({"weight_map": mapping}))
+        self.shard("x.safetensors", {"a": dict(dtype="BF16", shape=[2, 3], data_offsets=[0, 12]),
+                                     "__metadata__": {"example": "ignored"}}, 12)
+        self.shard("y.safetensors", {"b": dict(dtype="F32", shape=[], data_offsets=[0, 4])}, 4)
+        self.assertEqual(self.inspect(), dict(shards=2, tensor_count=2, payload_bytes=16,
+                                              dtype_counts={"BF16": 1, "F32": 1},
+                                              unchecked_dtypes=[]))
+        self.assertEqual(self.inspect("--tensors")["tensors"], {
+            "a": dict(shard="x.safetensors", dtype="BF16", shape=[2, 3]),
+            "b": dict(shard="y.safetensors", dtype="F32", shape=[])})
+
+    def test_single_file_and_unknown_packing(self):
+        self.shard("model.safetensors", {
+            "empty": dict(dtype="F32", shape=[0], data_offsets=[0, 0]),
+            "w": dict(dtype="CUSTOM", shape=[8], data_offsets=[0, 4])}, 4)
+        report = self.inspect()
+        self.assertEqual(report["unchecked_dtypes"], ["CUSTOM"])
+        self.assertEqual(report["tensor_count"], 2)
+
+    def test_partial_copy_or_wrong_keys_cannot_pass(self):
+        self.index.write_text('{"weight_map":{"w":"a.safetensors"}}')
+        self.assertIn("missing shard", self.inspect(fails=True))
+        tensor = dict(dtype="F16", shape=[2], data_offsets=[0, 4])
+        self.shard("a.safetensors", {"w": tensor}, 2)
+        self.assertIn("payload length", self.inspect(fails=True))
+        self.shard("a.safetensors", {"wrong": tensor}, 4)
+        self.assertIn("key mismatch", self.inspect(fails=True))
+
+    def test_bad_sizes_and_overlapping_spans(self):
+        tensor = dict(dtype="F32", shape=[2], data_offsets=[0, 4])
+        self.shard("model.safetensors", {"a": tensor}, 4)
+        self.assertIn("tensor size", self.inspect(fails=True))
+        tensor["shape"] = [1]
+        self.shard("model.safetensors", {"a": tensor, "b": tensor}, 8)
+        self.assertIn("overlapping", self.inspect(fails=True))
+
+    def test_reject_unsafe_or_ambiguous_index(self):
+        self.index.write_text('{"weight_map":{"a":"../x.safetensors"}}')
+        self.assertIn("filename", self.inspect(fails=True))
+        self.index.write_text('{"weight_map":{"a":"x.safetensors","a":"y.safetensors"}}')
+        self.assertIn("duplicate", self.inspect(fails=True))
+
+    def test_torn_or_oversized_header(self):
+        path = self.root / "model.safetensors"
+        path.write_bytes((32).to_bytes(8, "little") + b"{")
+        self.assertIn("short", self.inspect(fails=True))
+        path.write_bytes((2**64 - 1).to_bytes(8, "little"))
+        self.assertIn("header size", self.inspect(fails=True))
+
+    def test_empty_index_does_not_fall_back_to_single_file(self):
+        self.shard("model.safetensors", {
+            "w": dict(dtype="BF16", shape=[1], data_offsets=[0, 2])}, 2)
+        self.index.write_text('{"weight_map":{}}')
+        self.assertIn("weight_map", self.inspect(fails=True))

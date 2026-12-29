@@ -1,0 +1,127 @@
+"""Inventory a trusted local safetensors snapshot without loading tensor data."""
+
+import argparse
+import collections
+import json
+import math
+from pathlib import Path
+import sys
+
+
+MAX_JSON_BYTES = 100_000_000
+# Packed formats can be stored as integer tensors with separate scales.
+BITS = {
+    "BOOL": 8, "F4": 4, "F6_E2M3": 6, "F6_E3M2": 6,
+    "F8_E4M3": 8, "F8_E5M2": 8, "F8_E8M0": 8, "BF16": 16,
+    **{f"{kind}{n}": n for kind in ("I", "U") for n in (8, 16, 32, 64)},
+    **{f"F{n}": n for n in (16, 32, 64)},
+}
+
+
+def unique_object(items):
+    result = {}
+    for key, value in items:
+        if key in result:
+            raise ValueError("duplicate JSON key")
+        result[key] = value
+    return result
+
+
+def read_object(stream, size, *, index=False):
+    if not 0 < size <= MAX_JSON_BYTES:
+        raise ValueError("invalid index or header size")
+    data = stream.read(size)
+    if len(data) != size or not (data.lstrip() if index else data).startswith(b"{"):
+        raise ValueError("short or invalid JSON object")
+    return json.loads(data.decode("utf-8"), object_pairs_hook=unique_object)
+
+
+def read_shard(path):
+    if not path.is_file():
+        raise ValueError(f"missing shard {path.name!r}")
+    # Avoid buffered read-ahead into the tensor payload on large network files.
+    with path.open("rb", buffering=0) as stream:
+        size = int.from_bytes(stream.read(8), "little")
+        header = read_object(stream, size)
+    header.pop("__metadata__", None)
+    if not header:
+        raise ValueError("empty shard")
+    spans = []
+    for key, info in header.items():
+        if not isinstance(info, dict):
+            raise ValueError(f"invalid tensor descriptor for {key!r}")
+        shape, dtype, offsets = (info.get(k) for k in ("shape", "dtype", "data_offsets"))
+        if (not isinstance(shape, list) or not isinstance(dtype, str) or not dtype
+                or not isinstance(offsets, list) or len(offsets) != 2
+                or any(type(n) is not int or n < 0 for n in shape + offsets)):
+            raise ValueError(f"invalid tensor metadata for {key!r}")
+        start, end = offsets
+        if end < start or (dtype in BITS and math.prod(shape) * BITS[dtype] != (end - start) * 8):
+            raise ValueError(f"inconsistent tensor size for {key!r}")
+        spans.append((start, end))
+    cursor = 0
+    for start, end in sorted(spans):
+        if start != cursor:
+            raise ValueError("overlapping or non-contiguous tensor offsets")
+        cursor = end
+    if cursor != path.stat().st_size - 8 - size:
+        raise ValueError(f"payload length mismatch in {path.name!r}")
+    return header, cursor
+
+
+def inventory(snapshot, include_tensors=False):
+    if snapshot.is_dir():
+        index = snapshot / "model.safetensors.index.json"
+        snapshot = index if index.exists() else snapshot / "model.safetensors"
+    groups = collections.defaultdict(set)
+    if snapshot.name.endswith(".safetensors.index.json"):
+        with snapshot.open("rb") as stream:
+            mapping = read_object(stream, snapshot.stat().st_size, index=True).get("weight_map")
+        if not isinstance(mapping, dict) or not mapping:
+            raise ValueError("missing or empty weight_map")
+        for key, name in mapping.items():
+            if (not isinstance(name, str) or not name.endswith(".safetensors")
+                    or "/" in name or "\\" in name or ":" in name):
+                raise ValueError("expected a shard filename in the index directory")
+            groups[name].add(key)
+    elif snapshot.suffix == ".safetensors":
+        groups[snapshot.name] = None
+    else:
+        raise ValueError("expected a snapshot directory, safetensors index or single shard")
+
+    counts = collections.Counter()
+    total = 0
+    tensors = {}
+    for name, expected in sorted(groups.items()):
+        header, size = read_shard(snapshot.parent / name)
+        if expected is not None and header.keys() != expected:
+            raise ValueError(f"index/header key mismatch in {name!r}")
+        total += size
+        for key, info in header.items():
+            counts[info["dtype"]] += 1
+            if include_tensors:
+                tensors[key] = dict(shard=name, dtype=info["dtype"], shape=info["shape"])
+    report = dict(shards=len(groups), tensor_count=sum(counts.values()),
+                  dtype_counts=counts, payload_bytes=total,
+                  unchecked_dtypes=sorted(counts.keys() - BITS.keys()))
+    if include_tensors:
+        report["tensors"] = tensors
+    return report
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("snapshot", type=Path, help="directory, index or one .safetensors file")
+    parser.add_argument("--tensors", action="store_true", help="include local names and shapes")
+    args = parser.parse_args()
+    try:
+        report = inventory(args.snapshot, args.tensors)
+    except (OSError, ValueError, RecursionError) as error:
+        print(f"Cannot inventory checkpoint: {error}", file=sys.stderr)
+        return 1
+    print(json.dumps(report, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
