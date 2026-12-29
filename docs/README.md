@@ -1,12 +1,11 @@
 # Training guides
 
-[All recipes](../README.md) · [Qwen3.5-VL](../best_practice/qwen3.5/README.md)
+[All recipes](../README.md)
 
-## Qwen3.5-VL
-
-| Task | Guide |
-|---|---|
-| Fixed-length benchmarks | [Set up MCore](qwen3.5/setup.md#build-and-run) · [Configure a run](qwen3.5/tuning.md) · [Capture a trace](qwen3.5/profiling.md) |
-| Variable-length SFT | [Run 2B SFT](../best_practice/qwen3.5/sft/README.md#run-2b-sft) · [Two nodes](../best_practice/qwen3.5/sft/README.md#run-on-two-nodes) |
-| Fixed-length results | [4K and 8K results](qwen3.5/benchmarks.md#performance-results) · [CSV](qwen3.5/performance.csv) · [Long context](qwen3.5/long-context.md) · [122B FSDP](qwen3.5/122b.md#text-presets) |
-| Train with RL | [GoLongRL with slime or verl](qwen3.5/golongrl.md) |
+| Model | Benchmarks | Best practices |
+|---|---|---|
+| [Cosmos3](cosmos3/README.md) | [Nano and Super](../benchmark/cosmos_framework/cosmos3/README.md) | — |
+| [FastWAM](fastwam/README.md) | — | [LIBERO and RoboTwin](../best_practice/embodied/fastwam/README.md) |
+| [Qwen3-Omni](qwen3_omni/README.md) | — | [Thinker SFT](../best_practice/sft/qwen3_omni/README.md) |
+| [Qwen3.5](qwen3.5/README.md) | [MCore](../benchmark/mcore/qwen3.5/README.md) · [Results](../benchmark/mcore/qwen3.5/docs/benchmarks.md#performance-results) · [CSV](../benchmark/mcore/qwen3.5/docs/performance.csv) | [Bridge SFT](../best_practice/sft/qwen3.5/README.md) · GoLongRL with [slime](../best_practice/rl/qwen3.5_golongrl_slime/README.md) or [verl](../best_practice/rl/qwen3.5_golongrl_verl/README.md) |
+| [Wan 2.2](wan2.2/README.md) | [TI2V-5B](../benchmark/videox_fun/wan2.2/README.md) | — |

@@ -7,21 +7,20 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-RECIPES = ROOT / 'best_practice/qwen3.5'
-GUIDES = ROOT / 'docs/qwen3.5'
+BENCHMARK = ROOT / 'benchmark/mcore/qwen3.5'
+SFT = ROOT / 'best_practice/sft/qwen3.5'
 
 
 class Qwen35LayoutTests(unittest.TestCase):
     def test_local_links(self):
-        pages = [ROOT / 'README.md', ROOT / 'docs/README.md',
-                 *RECIPES.rglob('README.md'), *GUIDES.glob('*.md')]
+        pages = [ROOT / 'README.md', ROOT / 'CONTRIBUTING.md', ROOT / 'skills/README.md']
+        for directory in ('docs', 'benchmark', 'best_practice'):
+            pages.extend((ROOT / directory).rglob('*.md'))
         for page in pages:
             for target in re.findall(r'\]\(([^)#\s]+)', page.read_text()):
                 if '://' in target:
                     continue
-                if page.parent in (ROOT, ROOT / 'docs') and 'qwen3.5/' not in target:
-                    continue
-                with self.subTest(page=page.name, target=target):
+                with self.subTest(page=page.relative_to(ROOT), target=target):
                     self.assertTrue((page.parent / target).exists(), target)
 
     def test_sft_rejects_benchmark_preview(self):
@@ -34,9 +33,9 @@ class Qwen35LayoutTests(unittest.TestCase):
             for model in ('2b', '4b', '9b', '27b', '35b_a3b'):
                 with self.subTest(model=model):
                     name = f'tune_{model}.sh'
-                    self.assertTrue((RECIPES / 'benchmark' / name).is_file())
+                    self.assertTrue((BENCHMARK / name).is_file())
                     result = subprocess.run(
-                        ['bash', str(RECIPES / 'sft' / name)], cwd=tmp,
+                        ['bash', str(SFT / name)], cwd=tmp,
                         env=dict(PATH=tmp + os.pathsep + os.environ['PATH'], PPU_RECIPES_ROOT=tmp,
                                  TUNE_DRY_RUN='1', PRETRAINED_CHECKPOINT=tmp),
                         capture_output=True, text=True,

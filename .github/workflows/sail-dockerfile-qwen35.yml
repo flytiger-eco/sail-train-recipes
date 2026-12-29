@@ -113,8 +113,8 @@ jobs:
       - name: Build Qwen3.5 image
         uses: docker/build-push-action@v6
         with:
-          context: .
-          file: dockers/Dockerfile.Qwen35
+          context: benchmark/mcore/qwen3.5
+          file: benchmark/mcore/qwen3.5/Dockerfile
           platforms: linux/amd64
           load: ${{ steps.meta.outputs.push != 'true' }}
           push: ${{ steps.meta.outputs.push == 'true' }}
