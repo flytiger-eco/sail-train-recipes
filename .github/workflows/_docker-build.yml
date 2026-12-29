@@ -1,0 +1,157 @@
+name: Build one recipe image
+
+on:
+  workflow_call:
+    inputs:
+      case_path:
+        required: true
+        type: string
+      name:
+        required: true
+        type: string
+      build_args:
+        required: true
+        type: string
+      sha:
+        required: true
+        type: string
+      tag_suffix:
+        required: true
+        type: string
+      push:
+        required: true
+        type: boolean
+      cache:
+        required: true
+        type: boolean
+    secrets:
+      BASE_REGISTRY_USERNAME:
+        required: false
+      BASE_REGISTRY_PASSWORD:
+        required: false
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build:
+    name: ${{ inputs.case_path }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    concurrency:
+      group: image-${{ inputs.name }}-${{ github.event_name == 'push' && 'release' || github.run_id }}
+      # A rerun must not replace a newer release already waiting for this image.
+      queue: max
+      cancel-in-progress: false
+    env:
+      CASE_PATH: ${{ inputs.case_path }}
+      VERSION: ${{ inputs.sha }}
+      PREFIX: ${{ inputs.name }}
+    steps:
+      - name: Free disk space on the hosted runner
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Resolve versioned tags
+        id: meta
+        shell: bash
+        env:
+          SUFFIX: ${{ inputs.tag_suffix }}
+          BASE_USER: ${{ secrets.BASE_REGISTRY_USERNAME }}
+          BASE_PASSWORD: ${{ secrets.BASE_REGISTRY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]'):$PREFIX"
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            tags="$image-${VERSION:0:12},$image-$(date -u +%Y%m%d-%H%M%S)"
+          else
+            tags="$image-candidate-${VERSION:0:12}-${SUFFIX:-$GITHUB_RUN_ID}"
+          fi
+          echo "tags=$tags" >> "$GITHUB_OUTPUT"
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+          if [[ -n "$BASE_USER" && -n "$BASE_PASSWORD" ]]; then
+            echo 'login=true' >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: docker/login-action@v3
+        if: steps.meta.outputs.login == 'true'
+        with:
+          registry: pkg.flytiger-eco.com
+          username: ${{ secrets.BASE_REGISTRY_USERNAME }}
+          password: ${{ secrets.BASE_REGISTRY_PASSWORD }}
+      - uses: docker/login-action@v3
+        if: inputs.push
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build from the case directory
+        uses: docker/build-push-action@v6
+        id: docker
+        with:
+          context: ${{ inputs.case_path }}
+          file: ${{ inputs.case_path }}/Dockerfile
+          platforms: linux/amd64
+          build-args: ${{ inputs.build_args }}
+          tags: ${{ steps.meta.outputs.tags }}
+          push: ${{ inputs.push }}
+          load: ${{ !inputs.push }}
+          no-cache: ${{ !inputs.cache }}
+          cache-from: ${{ inputs.cache && format('type=gha,scope={0}-{1}', inputs.name, github.event_name) || '' }}
+          cache-to: ${{ inputs.cache && format('type=gha,scope={0}-{1},mode=max,ignore-error=true', inputs.name, github.event_name) || '' }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ inputs.sha }}
+
+      - name: Check out the latest master for the release check
+        if: github.event_name == 'push' && inputs.push
+        uses: actions/checkout@v4
+        with:
+          ref: master
+          path: release-tip
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check for a newer image definition
+        if: github.event_name == 'push' && inputs.push
+        id: release
+        working-directory: release-tip
+        env:
+          BASE_SHA: ${{ inputs.sha }}
+        run: ruby "$GITHUB_WORKSPACE/tools/ci/recipes.rb" promote
+      - name: Publish stable aliases after successful master builds
+        if: steps.release.outputs.current == 'true'
+        env:
+          IMAGE: ${{ steps.meta.outputs.image }}
+          DIGEST: ${{ steps.docker.outputs.digest }}
+        run: |
+          docker buildx imagetools create --tag "$IMAGE" --tag "$IMAGE-latest" "${IMAGE%:*}@$DIGEST"
+
+      - name: Report build provenance
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+          DIGEST: ${{ steps.docker.outputs.digest }}
+          PUSHED: ${{ inputs.push }}
+          CURRENT: ${{ steps.release.outputs.current }}
+          IMAGE: ${{ steps.meta.outputs.image }}
+        run: |
+          {
+            echo "### $CASE_PATH"
+            echo "- Dockerfile: $CASE_PATH/Dockerfile"
+            echo "- Commit: $VERSION"
+            echo "- Tags: $TAGS"
+            echo "- Digest: $DIGEST"
+            echo "- Published: $PUSHED"
+            if [[ "$CURRENT" == true ]]; then
+              echo "- Stable tags: $IMAGE, $IMAGE-latest"
+            elif [[ "$CURRENT" == false ]]; then
+              echo "- Stable tags unchanged because master has a newer definition or removed this case."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

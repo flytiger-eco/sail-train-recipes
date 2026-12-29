@@ -1,0 +1,97 @@
+name: Build recipe images
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+    inputs:
+      case_path:
+        description: 'Repository-relative case directory, e.g. benchmark/mcore/qwen3.5 or best_practice/sft/qwen3.5'
+        required: true
+        type: string
+      revision:
+        description: 'Reviewed repository branch or full commit SHA (defaults to master)'
+        type: string
+        default: master
+      tag_suffix:
+        description: 'Optional candidate tag suffix (up to 40 characters)'
+        type: string
+      build_args:
+        description: 'Non-secret Docker ARG overrides as a JSON object of strings'
+        type: string
+        default: '{}'
+      push:
+        description: Publish the candidate to GHCR
+        type: boolean
+        default: false
+      cache:
+        description: Use the build cache
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.plan.outputs.sha }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+      has_images: ${{ steps.plan.outputs.has_images }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Select affected images or one reviewed candidate
+        id: plan
+        env:
+          BASE_SHA: ${{ github.event.before }}
+          CASE_PATH: ${{ inputs.case_path }}
+          REVISION: ${{ inputs.revision }}
+          TAG_SUFFIX: ${{ inputs.tag_suffix }}
+          BUILD_ARGS: ${{ inputs.build_args }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha="$GITHUB_SHA"
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            ruby tools/ci/recipes.rb push
+          else
+            # Run the planner from master, never from the candidate checkout.
+            if [[ "$REVISION" =~ ^[0-9a-f]{40}$ ]]; then
+              sha=$(git rev-parse --verify "$REVISION^{commit}")
+              test -n "$(git for-each-ref --contains="$sha" --format='%(refname)' refs/remotes/origin/)"
+            else
+              git check-ref-format "refs/heads/$REVISION"
+              sha=$(git rev-parse --verify "refs/remotes/origin/$REVISION^{commit}")
+            fi
+            git worktree add --detach "$RUNNER_TEMP/candidate" "$sha"
+            cd "$RUNNER_TEMP/candidate"
+            ruby "$GITHUB_WORKSPACE/tools/ci/recipes.rb" manual
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.has_images == 'true'
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/_docker-build.yml
+    with:
+      case_path: ${{ matrix.id }}
+      name: ${{ matrix.name }}
+      build_args: ${{ matrix.args }}
+      sha: ${{ needs.plan.outputs.sha }}
+      tag_suffix: ${{ inputs.tag_suffix || '' }}
+      push: ${{ github.event_name == 'push' || inputs.push }}
+      cache: ${{ github.event_name == 'push' || inputs.cache }}
+    secrets:
+      BASE_REGISTRY_USERNAME: ${{ secrets.BASE_REGISTRY_USERNAME }}
+      BASE_REGISTRY_PASSWORD: ${{ secrets.BASE_REGISTRY_PASSWORD }}

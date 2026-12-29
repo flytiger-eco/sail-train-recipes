@@ -1,0 +1,2 @@
+build_args:
+  BASE_IMAGE: pkg.flytiger-eco.com/docker_release/vllm:0.33.0-pytorch2.13.0-ubuntu24.04-cuda13.0-py312-v2.2.2
