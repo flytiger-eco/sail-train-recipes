@@ -26,7 +26,7 @@ module Recipes
     file = "#{dir}/build.yaml"
     return {} unless File.file?(file)
 
-    data = YAML.safe_load(File.read(file))
+    data = YAML.safe_load(File.read(file, encoding: 'UTF-8'))
     abort "Invalid keys in #{file}" unless data.is_a?(Hash) && (data.keys - %w[name build_args watch]).empty?
     data
   end
@@ -65,7 +65,7 @@ module Recipes
     name = cfg.fetch('name', LEGACY.fetch(dir, dir.tr('/', '-')))
     # Leave room for "-candidate-<12 hex digits>-<40 character suffix>".
     abort "Invalid image name in #{dir}" unless name.is_a?(String) && name.match?(/\A[a-z0-9][a-z0-9_.-]{0,63}\z/)
-    dockerfile = File.read("#{dir}/Dockerfile")
+    dockerfile = File.read("#{dir}/Dockerfile", encoding: 'UTF-8')
     declared = dockerfile.scan(/^\s*ARG\s+(\w+)/i).flatten
     args = cfg.fetch('build_args', {})
     abort "Expected a build_args mapping in #{dir}" unless args.is_a?(Hash)
@@ -172,7 +172,8 @@ module Recipes
       File.open(ENV.fetch('GITHUB_OUTPUT'), 'a') { |file| file.puts "current=#{current}" }
       return
     elsif mode == 'pr'
-      body = JSON.parse(File.read(ENV.fetch('GITHUB_EVENT_PATH'))).dig('pull_request', 'body').to_s
+      event = JSON.parse(File.read(ENV.fetch('GITHUB_EVENT_PATH'), encoding: 'UTF-8'))
+      body = event.dig('pull_request', 'body').to_s
       check_report(body, reports)
     end
     puts "Images: #{images.map { |row| row[:id] }.join(', ')}"

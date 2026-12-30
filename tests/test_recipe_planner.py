@@ -1,5 +1,6 @@
 """Exercise the planner without a registry, Docker daemon or accelerators."""
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -39,8 +40,36 @@ class RecipePlannerTests(unittest.TestCase):
                     for p in (ROOT / root).rglob("Dockerfile")}
         self.assertEqual({row["id"] for row in images}, expected)
         self.assertEqual(len({row["name"] for row in images}), len(images))
-        self.assertEqual(plan([], BENCH)[0][0]["name"], "qwen35")
         self.assertIn("BASE_IMAGE=", plan([], FASTWAM)[0][0]["args"])
+
+    def test_utf8_case_files_in_c_locale(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            case = Path(tmp) / BENCH
+            case.mkdir(parents=True)
+            (case / "README.md").touch()
+            (case / "Dockerfile").write_text("# 构建镜像\nFROM scratch\n", encoding="utf-8")
+            (case / "build.yaml").write_text("# 镜像标签\nname: demo\n", encoding="utf-8")
+            result = subprocess.run(
+                ["ruby", str(PLANNER), "all"], cwd=tmp, env={"PATH": os.environ["PATH"], "LC_ALL": "C"},
+                text=True, capture_output=True, timeout=15,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(BENCH, result.stdout)
+
+    def test_existing_image_prefixes_survive_directory_changes(self):
+        names = {row["id"]: row["name"] for row in plan(None)[0]}
+        for case, prefix in {
+            BENCH: "qwen35",
+            SFT: "qwen3.5-sft_bridge",
+            FASTWAM: "fastwam-training",
+            "benchmark/cosmos_framework/cosmos3": "cosmos3",
+            "benchmark/videox_fun/wan2.2": "wan2.2",
+            "best_practice/sft/qwen3_omni": "qwen3omni",
+            "best_practice/rl/qwen3.5_golongrl_slime": "qwen3.5-rl_golongrl_slime",
+            "best_practice/rl/qwen3.5_golongrl_verl": "qwen3.5-rl_golongrl_verl",
+        }.items():
+            with self.subTest(case=case):
+                self.assertEqual(names[case], prefix)
 
     def test_package_mirror_defaults_and_overrides(self):
         for row in plan(None)[0]:
@@ -75,10 +104,36 @@ class RecipePlannerTests(unittest.TestCase):
                 self.assertCountEqual(candidate["args"].splitlines(),
                                       defaults + [f"{k}={v}" for k, v in overrides.items()])
 
+    def test_mcore_build_parallelism(self):
+        path = f"{BENCH}/Dockerfile"
+        dockerfile = (ROOT / path).read_text()
+        # Docker exports stage ARGs to RUN. A hard-coded assignment in the
+        # nested build shell would silently override the caller's choice.
+        stage = dockerfile.partition("\nFROM ")[2]
+        self.assertIn("ARG MAX_JOBS=4\n", stage)
+        self.assertLess(stage.index("ARG MAX_JOBS="), stage.index("cd /tmp/TransformerEngine"))
+        self.assertNotIn("MAX_JOBS=", stage.partition("ARG MAX_JOBS=4\n")[2])
+        automatic = plan([path])[0][0]
+        self.assertNotIn("MAX_JOBS=", automatic["args"])
+        manual = plan([], BENCH, {"MAX_JOBS": "8"})[0][0]
+        self.assertIn("MAX_JOBS=8", manual["args"].splitlines())
+
     def test_docs_and_mounted_scripts(self):
-        self.assertEqual(plan(["README.md", f"{BENCH}/README.md"]), [[], []])
+        self.assertEqual(plan(["README.md", "docs/qwen3.5/README.md", f"{BENCH}/README.md"]), [[], []])
         self.assertEqual(plan([f"{SFT}/tune_2b.sh"]), [[], [SFT]])
+        rl = "best_practice/rl/qwen3.5_golongrl_verl"
+        self.assertEqual(plan([f"{rl}/run.sh"]), [[], [rl]])
         self.assertEqual(plan(["best_practice/sft/deleted/Dockerfile"]), [[], []])
+
+    def test_same_model_in_different_workloads(self):
+        for case in (BENCH, SFT):
+            with self.subTest(case=case):
+                images, reports = plan([f"{case}/Dockerfile"])
+                self.assertEqual([r["id"] for r in images], [case])
+                self.assertEqual(reports, [case])
+                self.assertEqual(plan([], case), [images, []])
+        plan([], "qwen3.5", error="Unknown case")
+        plan([], "sft/qwen3.5", error="Unknown case")
 
     def test_changed_cases(self):
         images, reports = plan([

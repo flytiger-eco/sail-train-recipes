@@ -101,7 +101,9 @@ RUN export CAUSAL_CONV1D_FORCE_BUILD=TRUE \
 # built against the image's torch (the index has no torch 2.10 wheel). numpy is
 # pinned to 1.26 because TE's deps otherwise resolve numpy 2.
 ARG TE_REF="2.18+v0.2.0"
-RUN python -m pip uninstall -y transformer_engine \
+ARG MAX_JOBS=4
+RUN case "$MAX_JOBS" in ''|0*|*[!0-9]*) echo "MAX_JOBS must be a positive integer" >&2; exit 1 ;; esac \
+    && python -m pip uninstall -y transformer_engine \
     && python -m pip install \
         "numpy==1.26.4" \
         packaging==24.2 \
@@ -115,7 +117,7 @@ RUN python -m pip uninstall -y transformer_engine \
     && git clone --depth 1 --branch "$TE_REF" \
         https://github.com/flytiger-eco/TransformerEngine-for-sail.git /tmp/TransformerEngine \
     && git -C /tmp/TransformerEngine submodule update --init --recursive --depth 1 \
-    && bash -c 'set -eo pipefail; source /usr/local/pccl/envsetup.sh; export CPATH="${NCCL_HOME}/include${CPATH:+:$CPATH}"; cd /tmp/TransformerEngine; export NVTE_FRAMEWORK=pytorch NVTE_WITH_NCCL_EP=0 NVTE_CUDA_ARCHS=89 MAX_JOBS=32; python -m pip install -v --no-build-isolation --no-deps .' \
+    && bash -c 'set -eo pipefail; source /usr/local/pccl/envsetup.sh; export CPATH="${NCCL_HOME}/include${CPATH:+:$CPATH}"; cd /tmp/TransformerEngine; export NVTE_FRAMEWORK=pytorch NVTE_WITH_NCCL_EP=0 NVTE_CUDA_ARCHS=89; python -m pip install -v --no-build-isolation --no-deps .' \
     && rm -rf /tmp/TransformerEngine \
     && python -c "import numpy; assert numpy.__version__.startswith('1.26.'), numpy.__version__; import torch, transformer_engine, transformer_engine.pytorch, importlib.metadata as m; print('te', m.version('transformer-engine'), transformer_engine.__version__, 'numpy', numpy.__version__)"
 
