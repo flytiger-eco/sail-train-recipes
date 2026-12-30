@@ -28,6 +28,8 @@
 ARG VERL_IMAGE_TAG=pkg.flytiger-eco.com/docker_release/pytorch:sdk2.2.1-2.11.0-ubuntu24.04-cuda13.0-sglang-verl0.9.1-py312-20261113
 FROM ${VERL_IMAGE_TAG}
 
+ARG PYPI_INDEX_URL=https://pypi.org/simple/
+
 ARG TMS_COMMIT=bdab8c55f490a00a746ec34e301391617f5ca878
 ARG GIT_PROXY=""
 ARG GIT_SSL_VERIFY="false"
@@ -46,11 +48,9 @@ RUN git config --global http.postBuffer 524288000 && \
         git config --global https.proxy "$GIT_PROXY"; \
     fi
 
-ENV PIP_INDEX_URL="https://pkg.flytiger-eco.com/artifactory/api/pypi/pypi_index/simple"
+ENV PIP_INDEX_URL=${PYPI_INDEX_URL}
 ENV CUDA_HOME=/usr/local/PPU_SDK/CUDA_SDK
 ENV NVTE_CUDA_INCLUDE_DIR=/usr/local/PPU_SDK/CUDA_SDK/include
-
-RUN pip config set global.trusted-host "pkg.flytiger-eco.com flytiger-pkg-global.flytiger-eco.com files.pythonhosted.org pypi.org mirrors.aliyun.com"
 
 # =====================================================================
 # Step 1: torch_memory_saver -> zhuzilin bdab8c5 source build

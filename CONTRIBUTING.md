@@ -64,7 +64,10 @@ In Actions, choose **Build recipe images** and run the workflow from `master`.
 Enter a case ID and a reviewed branch in this repository or a full commit SHA
 reachable from one. Only request builds of trusted code. To override declared
 Docker arguments, supply a JSON object of strings such as
-`{"GIT_SSL_VERIFY":"true"}`. Never put secrets in these arguments.
+`{"PYPI_INDEX_URL":"https://mirrors.aliyun.com/pypi/simple/"}`.
+Leave the [package mirror arguments](README.md#choose-package-mirrors)
+unset in `build.yaml` so automatic builds use the Dockerfile defaults.
+Never put secrets in these arguments.
 
 By default the image stays on the ephemeral runner. Enable **push** to publish
 a candidate for testing. An optional tag suffix replaces the run ID. Candidates

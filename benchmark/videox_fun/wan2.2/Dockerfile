@@ -2,6 +2,8 @@
 ARG BASE_IMAGE=pkg.flytiger-eco.com/docker_release/pytorch:sdk2.2.0-2.10.0-ubuntu24.04-cuda13.0-py312-20261001
 FROM ${BASE_IMAGE}
 
+ARG PYPI_INDEX_URL=https://pypi.org/simple/
+
 ARG VIDEOX_FUN_REPO=https://github.com/aigc-apps/VideoX-Fun.git
 ARG VIDEOX_FUN_REF=67e3b4b8184ae8ff61ab3e3fbdb68bb817f41515
 
@@ -9,7 +11,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
-    PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple/ \
+    PIP_INDEX_URL=${PYPI_INDEX_URL} \
     PYTORCH_ENABLE_PPU_ELEMENTWISE_OPT=1 \
     VIDEOX_ATTENTION_TYPE=FLASH_ATTENTION \
     VIDEOX_FA_VERSION=3 \
@@ -17,8 +19,10 @@ ENV DEBIAN_FRONTEND=noninteractive \
 
 SHELL ["/bin/bash", "-lc"]
 
-RUN sed -i -E 's|^URIs:.*|URIs: https://mirrors.aliyun.com/ubuntu/|' \
-        /etc/apt/sources.list.d/ubuntu.sources \
+ARG APT_MIRROR=https://archive.ubuntu.com/ubuntu/
+RUN sources=/etc/apt/sources.list.d/ubuntu.sources \
+    && awk '/^URIs:/ { $0 = "URIs: " ENVIRON["APT_MIRROR"] } 1' "$sources" > "$sources.tmp" \
+    && mv "$sources.tmp" "$sources" \
     && apt-get update \
     && apt-get install -y --no-install-recommends \
         ffmpeg git git-lfs libgl1 libglib2.0-0 \

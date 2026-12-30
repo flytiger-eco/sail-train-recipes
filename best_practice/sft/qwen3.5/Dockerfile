@@ -5,6 +5,9 @@ ARG GIT_SSL_VERIFY="true"
 ARG BASE_IMAGE=pkg.flytiger-eco.com/docker_release/llm:sdk2.2.1-pytorch2.13.0-ubuntu24.04-cuda13.0-py312-20261116
 FROM ${BASE_IMAGE}
 
+ARG PYPI_INDEX_URL=https://pypi.org/simple/
+ARG PPU_INDEX_URL=https://pkg.flytiger-eco.com/artifactory/api/pypi/pypi_index/simple
+
 ARG GIT_PROXY
 ARG GIT_SSL_VERIFY
 ARG MEGATRON_BRIDGE_COMMIT=7bd66ba0001d39f04523c7317d61d342ff9dddd0
@@ -16,8 +19,8 @@ ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
-    PIP_INDEX_URL=https://mirrors.cloud.tencent.com/pypi/simple \
-    PIP_EXTRA_INDEX_URL=https://pkg.flytiger-eco.com/artifactory/api/pypi/pypi_index/simple
+    PIP_INDEX_URL=${PYPI_INDEX_URL} \
+    PIP_EXTRA_INDEX_URL=""
 
 WORKDIR /workspace
 
@@ -49,8 +52,8 @@ RUN git checkout "$MEGATRON_BRIDGE_COMMIT" \
 
 # Select the 2.21.0 distribution built for this base image's PPU SDK.
 RUN echo 'transformer_engine==2.21.0+v0.1.0.ppu2.2.1' > /tmp/te-sdk-constraint.txt \
-    && PIP_EXTRA_INDEX_URL= python -m pip install -c /tmp/te-sdk-constraint.txt --no-build-isolation transformer_engine==2.21.0 \
-        -i https://pkg.flytiger-eco.com/artifactory/api/pypi/pypi_index/simple
+    && python -m pip install -c /tmp/te-sdk-constraint.txt --no-build-isolation transformer_engine==2.21.0 \
+        -i "${PPU_INDEX_URL}"
 
 # Keep the remaining PPU stack from the base image.
 # Megatron-LM and Megatron-Bridge are installed with --no-deps so pip cannot
@@ -80,12 +83,12 @@ RUN python -m pip install --upgrade pip setuptools wheel \
 
 RUN python -m pip install --no-deps --no-build-isolation \
         flash_attn_3==3.0.0+v1.0.0.ppu2.2.1 \
-        -i https://pkg.flytiger-eco.com/artifactory/api/pypi/pypi_index/simple
+        -i "${PPU_INDEX_URL}"
 
 RUN python -m pip install --no-deps --no-build-isolation -c /tmp/ppu-constraints.txt \
         flash_linear_attention==0.4.1+v0.1.0.ppu2.2.0 \
         fla-core==0.4.1+v0.1.0.ppu2.2.0 \
-        -i https://pkg.flytiger-eco.com/artifactory/api/pypi/pypi_index/simple
+        -i "${PPU_INDEX_URL}"
 
 RUN python -m pip install -e ./3rdparty/Megatron-LM --no-deps \
     && python -m pip install -e . --no-deps --no-build-isolation

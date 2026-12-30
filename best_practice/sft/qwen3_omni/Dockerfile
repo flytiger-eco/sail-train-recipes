@@ -1,11 +1,13 @@
 FROM pkg.flytiger-eco.com/docker_release/llm:sdk2.2.0-pytorch2.10.0-ubuntu24.04-cuda13.0-py312-20261008
 
+ARG PYPI_INDEX_URL=https://pypi.org/simple/
+
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
-    PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple/
+    PIP_INDEX_URL=${PYPI_INDEX_URL}
 
 WORKDIR /workspace
 
@@ -29,7 +31,7 @@ RUN if [ -s /tmp/qwen3_omni.patch ]; then git apply /tmp/qwen3_omni.patch; fi \
     && git -C 3rdparty/Megatron-LM checkout c9b53d0a87cb926f47115259593ecfeb351ca29f
 
 # ── Dependency installation (uv + uv.lock, consistent with the working environment) ──
-RUN pip install uv -i https://mirrors.aliyun.com/pypi/simple/
+RUN pip install uv
 
 # From uv.lock generate wheels.txt (excluding packages already in PPU base image)
 RUN python3 - <<'PYEOF'
@@ -58,7 +60,7 @@ PYEOF
 # Batch install dependencies from wheels.txt
 RUN uv pip install --system -r /tmp/wheels.txt \
         --no-build-isolation --index-strategy unsafe-best-match \
-        --index https://mirrors.aliyun.com/pypi/simple/ \
+        --default-index "$PIP_INDEX_URL" \
     && rm /tmp/wheels.txt
 
 # Editable install + data pipeline + nvidia pure Python packages
@@ -66,10 +68,10 @@ RUN pip install pybind11 \
     && uv pip install --system -e 3rdparty/Megatron-LM --no-deps --no-build-isolation \
     && uv pip install --system -e . --no-deps --no-build-isolation \
     && uv pip install --system --index-strategy unsafe-best-match \
-        --index https://mirrors.aliyun.com/pypi/simple/ \
+        --default-index "$PIP_INDEX_URL" \
         'qwen-omni-utils[decord]' nvidia-modelopt nvidia-resiliency-ext \
     && uv --no-config pip install --system --no-deps \
-        --default-index https://mirrors.aliyun.com/pypi/simple/ av==13.1.0
+        --default-index "$PIP_INDEX_URL" av==13.1.0
 
 # Uninstall torchcodec (PPU incompatible) + decord patch
 RUN uv pip uninstall --system torchcodec 2>/dev/null; \

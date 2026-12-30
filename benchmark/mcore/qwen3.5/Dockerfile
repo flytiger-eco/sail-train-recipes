@@ -8,6 +8,9 @@ ARG GIT_SSL_VERIFY="true"
 
 FROM pkg.flytiger-eco.com/docker_release/llm:sdk2.2.0-pytorch2.10.0-ubuntu24.04-cuda13.0-py312-20261008
 
+ARG PYPI_INDEX_URL=https://pypi.org/simple/
+ARG PPU_INDEX_URL=https://pkg.flytiger-eco.com/artifactory/api/pypi/pypi_index/simple
+
 # Re-declare build args so they are available in this stage.
 ARG GIT_PROXY
 ARG GIT_SSL_VERIFY
@@ -17,7 +20,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
-    PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple/
+    PIP_INDEX_URL=${PYPI_INDEX_URL}
 
 WORKDIR /workspace
 
@@ -123,7 +126,7 @@ RUN SITE=$(python -c 'import site; print(site.getsitepackages()[0])') \
     && python -m pip uninstall -y flash_attn_3 \
     && rm -rf "$SITE/flash_attn_3" "$SITE/flash_attn_interface.py" \
     && python -m pip install --no-deps --no-build-isolation \
-        -i https://pkg.flytiger-eco.com/artifactory/api/pypi/pypi_index/simple \
+        -i "${PPU_INDEX_URL}" \
         "flash_attn_3==${FA3_REF}" \
     && python -c "import importlib.metadata as m, flash_attn_interface as f; from packaging.version import Version; v = m.version('flash_attn_3'); assert Version(v).major == 3, v; assert hasattr(f, 'flash_attn_varlen_func'); print('flash_attn_3', v, 'ok')" \
     && python -c "from transformer_engine.pytorch.attention.dot_product_attention.utils import FlashAttentionUtils as F; assert F.v3_is_installed and F.fa3_version.major == 3, (F.v3_is_installed, F.fa3_version); print('te selects flash-attn', F.fa3_version)"

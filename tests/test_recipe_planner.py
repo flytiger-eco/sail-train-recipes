@@ -42,6 +42,39 @@ class RecipePlannerTests(unittest.TestCase):
         self.assertEqual(plan([], BENCH)[0][0]["name"], "qwen35")
         self.assertIn("BASE_IMAGE=", plan([], FASTWAM)[0][0]["args"])
 
+    def test_package_mirror_defaults_and_overrides(self):
+        for row in plan(None)[0]:
+            case = row["id"]
+            with self.subTest(case=case):
+                dockerfile = (ROOT / case / "Dockerfile").read_text()
+                stage = dockerfile.partition("FROM ")[2]
+                self.assertNotIn("mirrors.aliyun.com", stage)
+                self.assertNotIn("mirrors.cloud.tencent.com", stage)
+                overrides = {}
+                if "pip install" in stage or "PIP_INDEX_URL" in stage:
+                    self.assertIn("ARG PYPI_INDEX_URL=https://pypi.org/simple/", stage)
+                    self.assertIn("PIP_INDEX_URL=${PYPI_INDEX_URL}", stage)
+                    overrides["PYPI_INDEX_URL"] = "https://mirror.example.org/simple/"
+                if "apt-get update" in stage:
+                    self.assertIn("ARG APT_MIRROR=https://archive.ubuntu.com/ubuntu/", stage)
+                    self.assertIn('ENVIRON["APT_MIRROR"]', stage)
+                    overrides["APT_MIRROR"] = "https://mirror.example.org/ubuntu/"
+                if "uv pip install" in stage:
+                    self.assertIn('--default-index "$PIP_INDEX_URL"', stage)
+                if case in (BENCH, SFT):
+                    self.assertIn('-i "${PPU_INDEX_URL}"', stage)
+                    overrides["PPU_INDEX_URL"] = "https://mirror.example.org/ppu/"
+                if case == FASTWAM:
+                    self.assertIn('os.environ["PYTORCH_CPU_INDEX_URL"]', stage)
+                    overrides["PYTORCH_CPU_INDEX_URL"] = "https://mirror.example.org/cpu/"
+                # Automatic CD leaves the Dockerfile defaults intact. A manual
+                # override must also preserve unrelated settings like BASE_IMAGE.
+                defaults = row["args"].splitlines()
+                self.assertFalse(set(overrides) & {arg.split("=")[0] for arg in defaults})
+                candidate = plan([], case, overrides)[0][0]
+                self.assertCountEqual(candidate["args"].splitlines(),
+                                      defaults + [f"{k}={v}" for k, v in overrides.items()])
+
     def test_docs_and_mounted_scripts(self):
         self.assertEqual(plan(["README.md", f"{BENCH}/README.md"]), [[], []])
         self.assertEqual(plan([f"{SFT}/tune_2b.sh"]), [[], [SFT]])
