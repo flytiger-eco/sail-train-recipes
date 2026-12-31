@@ -20,7 +20,7 @@ SCENES = Path('/assets/scenes')
 
 def assets():
     import yaml
-    from transformers import AutoProcessor
+    from transformers import AutoProcessor, GenerationConfig, PretrainedConfig
     verify(MODEL, SCENES)
     config = json.loads((MODEL / 'config.json').read_text())
     if config['model_type'] != 'alpamayo1_5':
@@ -42,6 +42,9 @@ def assets():
     AutoProcessor.from_pretrained(directory, local_files_only=True, trust_remote_code=False)
     bundle = BP / 'a15_sde_bundle'
     bundle.mkdir()
+    # The release has no generation_config.json. Materialize the same Transformers
+    # fallback locally so Cosmos-RL can export the checkpoint while offline.
+    GenerationConfig.from_model_config(PretrainedConfig.from_dict(config)).save_pretrained(bundle)
     for name in processor.HASHES:
         if name != 'config.json':
             (bundle / name).symlink_to(directory / name)

@@ -74,6 +74,12 @@ If startup fails, inspect `job/runner.log`, `job/host_guard.json`, `job/services
 
 ## Reference measurements and validation scope
 
+For a paired smoke test use the two-step command with seed 1234 on both systems. Compare the scene and processor checksums, session seeds, policy update count, simulator window and checkpoint settings before comparing rewards.
+
+The M890 replay used the existing image with ID prefix `0d0c59690a03`. Its launch.py, run.py, assets.json and runtime.lock.json hashes matched the original branch at `4d8e5b6`. The run passed closed-loop acceptance. Each of four policy ranks reached 80 optimizer updates. The session check recorded eight requested starts plus four extra starts. Both the controller steps and the step-2 checkpoint were verified. The two mean rewards were 0.374706 and 0.331245. This test did not measure full-load performance or driving quality.
+
+During the replay, checkpoint export retried loading a missing generation_config.json. The local Transformers default was generated from the release config while the exporter was retrying. The launcher now generates this file during preparation. Rebuild the runtime layer to include the change. The 305.08-second interval between controller reports includes this delay, so exclude it from throughput comparisons.
+
 The earlier M890 integration image (r17, SDK 2.2.0) completed ten consecutive training steps with seed 2345, the three listed scenes, four policy ranks, one rollout worker and one renderer. The median interval between consecutive controller reports was 313.179 seconds across nine intervals, equivalent to 0.0128 training trajectories/s. The mean reward was 0.3700445 and mean gradient norm was 0.0656083. All four optimizers reached 400 updates. The earlier image used a packaged training environment. These measurements describe that run only.
 
 The source recipe checks the same ten-step logs and checkpoint format. Report results from a fresh image separately, including its tag, seed, configuration and hardware. The checks establish completion and data integrity. They do not measure driving quality or numerical parity with another device.
