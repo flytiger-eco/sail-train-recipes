@@ -16,8 +16,8 @@ SUPER = FAMILY / "alpamayo2/Alpamayo2Super"
 BUILD = ROOT / "dockers/alpamayo/Alpamayo.AlpaGym"
 
 
-def load(name):
-    spec = importlib.util.spec_from_file_location(name, GYM / (name + ".py"))
+def load(name, directory=GYM):
+    spec = importlib.util.spec_from_file_location(name, directory / (name + ".py"))
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -29,6 +29,32 @@ guard = load("guard")
 
 
 class AlpamayoTest(unittest.TestCase):
+    def test_sft_launchers(self):
+        for recipe in ("alpamayo1/Alpamayo1SFT", "alpamayo1.5/Alpamayo1.5SFT",
+                       "alpamayo2/Alpamayo2Edge"):
+            entry = FAMILY / recipe / "train.sh"
+            subprocess.run(["bash", "-n", entry], check=True)
+            self.assertIn(recipe, (FAMILY / "README.md").read_text())
+        rl = FAMILY / "alpamayo1_x/OpenLoopRL/train.py"
+        compile(rl.read_text(), str(rl), "exec")
+
+    def test_sft_intervals(self):
+        metrics = load("sft_metrics", FAMILY)
+        state = {"global_step": 4, "log_history": [
+            {"step": step, "loss": 1. / step} for step in range(1, 5)
+        ]}
+        lines = [f"2026-01-01T00:00:{t:02}.123456789Z {{'{key}': 1}}"
+                 for t, key in [(1, "loss"), (3, "loss"), (10, "eval_loss"),
+                                (20, "loss"), (24, "loss")]]
+        result = metrics.summarize(state, lines, 6)
+        self.assertEqual(result["timed_intervals"], 2)
+        self.assertEqual(result["samples_per_second"], 2)
+        with self.assertRaises(ValueError):
+            metrics.summarize(state, lines[:-1], 6)
+        state["log_history"][1]["loss"] = float("nan")
+        with self.assertRaises(ValueError):
+            metrics.summarize(state, lines, 6)
+
     def test_source_locks(self):
         lock = json.loads((BUILD / "versions.lock.json").read_text())
         pin = lock["native_source_requirements"]["tiny-cuda-nn"]
