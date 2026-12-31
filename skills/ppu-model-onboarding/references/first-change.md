@@ -56,6 +56,51 @@ divergence. Keep the original variant as a regression test. If configuration
 cannot express the behavior, [choose a backend or port the missing component](new-architecture-pitfalls.md#find-the-smallest-implementation-change).
 Do not make an unsupported layer silently behave like the nearest one.
 
+### Check changed Python files
+
+Use the project's approved undefined-name check or run this offline
+fallback on the changed files. Substitute the actual filenames.
+
+```sh
+python3 "$SKILL_DIR/scripts/check_python.py" train.py model.py
+```
+
+Exit 1 lists possible missing globals by file and scope, with the scope's
+starting line. Importing a package in the launcher does not bind its name
+in a separate loader module. Review wildcard imports and dynamically supplied
+names manually. Exit 2 means a file could not be read or parsed. Exit 0
+means no such findings. The check does not import code, test dependencies
+or detect every failing branch. Exercise the loader on a small fixture next.
+
+The source checkout and the installed framework may be different revisions.
+In the actual worker, bind the arguments prepared by the candidate to the
+imported callable. For a keyword-only call site in Megatron, insert the
+following before construction, using the same `kwargs` as the builder.
+
+```python
+import inspect
+from megatron.core.transformer.transformer_config import TransformerConfig
+
+signature = inspect.signature(TransformerConfig)
+print(TransformerConfig.__module__, sorted(signature.parameters))
+signature.bind(**kwargs)
+```
+
+Repeat for the model and optimizer factories when their arguments change.
+For positional arguments, use `signature.bind(*args, **kwargs)`. A binding
+error may mean an option belongs to the model builder or launcher. Trace its
+consumer and verify the resulting behavior. Never drop unknown options
+automatically. If a wrapper accepts arbitrary keywords, follow the inner
+call. Binding cannot check runtime constraints or construct the model.
+
+For a custom Megatron Core entry point, trace the installed training
+initializer through device binding, process groups, parallel groups and
+random-number trackers. Follow its seed policy for tensor, expert and
+data parallelism before constructing the first layer. For example, locate
+`model_parallel_cuda_manual_seed` in the pinned source. A seeded data
+generator alone leaves model-parallel RNG streams uninitialized. Test a
+native sharded embedding and one block on the chosen topology first.
+
 ## 2. Compare configurations without assuming a model family
 
 1. Read the pinned config and the code that consumes it. Follow nested
@@ -63,6 +108,20 @@ Do not make an unsupported layer silently behave like the nearest one.
    text-only request still needs evidence that the text path can run alone.
    Preserve explicit head dimensions and custom fields. Inspect the reference
    before inferring missing defaults, window rules or expert routing.
+
+   Locate the fields the loader needs **before launching ranks**. For example,
+   with `SNAPSHOT` set to a local directory, run
+
+   ```sh
+   python3 "$SKILL_DIR/scripts/compare_config.py" "$SNAPSHOT/config.json" \
+     --locate hidden_size num_hidden_layers num_attention_heads
+   ```
+
+   The helper returns exact key paths without values. Exit 1 flags missing
+   or ambiguous fields. Inspect the relevant submodel even when all keys
+   are unique. A path like `["text_config", "hidden_size"]` requires that
+   nested lookup. Test the actual config parser on CPU with this same
+   file, including the names it derives after overrides.
 2. To discover changes, compare a released config with the nearest working
    variant. Classify each difference as behavior, metadata or unresolved.
    A new field is a lead. Trace it before deciding to ignore it or add a flag.

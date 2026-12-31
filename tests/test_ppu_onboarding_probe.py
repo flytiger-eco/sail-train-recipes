@@ -34,10 +34,10 @@ class DeviceProbeTests(unittest.TestCase):
             value.dtype = "bf16"
             value.tolist.return_value = [[2, 2], [2, 2]]
 
-    def run_probe(self, expected_code):
+    def run_probe(self, expected_code, *extra):
         out, err = StringIO(), StringIO()
         with patch.dict(sys.modules, {"torch": self.torch}), patch.object(
-                sys, "argv", [str(SCRIPT), "--device-index", "1", "--dtype", "bf16"]):
+                sys, "argv", [str(SCRIPT), "--device-index", "1", "--dtype", "bf16", *extra]):
             with redirect_stdout(out), redirect_stderr(err):
                 self.assertEqual(PROBE.main(), expected_code, err.getvalue())
         if expected_code:
@@ -78,6 +78,14 @@ class DeviceProbeTests(unittest.TestCase):
         self.product.device = "cuda:1"
         self.left.grad.dtype = "fp32"
         self.assertIn("left.grad", self.run_probe(1))
+
+    def test_hostname_check_is_optional_and_precedes_device_init(self):
+        with patch.object(PROBE.socket, "getaddrinfo", side_effect=OSError("lookup failed")):
+            self.assertIn("rendezvous", self.run_probe(1, "--check-hostname"))
+            self.torch.cuda.is_available.assert_not_called()
+            self.assertNotIn("hostname_lookup", self.run_probe(0))
+        with patch.object(PROBE.socket, "getaddrinfo", return_value=[object()]):
+            self.assertEqual(self.run_probe(0, "--check-hostname")["hostname_lookup"], "resolved")
 
     def test_wrong_output_or_gradient_cannot_pass(self):
         for name, value in (("product", self.product), ("left.grad", self.left.grad),

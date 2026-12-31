@@ -98,6 +98,17 @@ python3 "$SKILL_DIR/scripts/probe_torch.py" \
   --dtype "${PROBE_DTYPE:?Set the requested dtype}"
 ```
 
+For a standalone launcher that advertises the local hostname, add
+`--check-hostname` **before** launching the ranks, inside the same job
+environment. It checks name resolution without printing the hostname.
+It cannot prove connectivity. A `TCPStore` timeout before any worker
+starts can indicate an unresolvable container name. For one node in a
+single network namespace, use an approved resolvable local hostname or
+an explicit loopback rendezvous address supported by that launcher.
+Keep network isolation intact. Across network namespaces or nodes,
+use a reachable coordinator instead. Replay the same worker entry
+and distinguish failures before that entry from model failures.
+
 On a nonzero exit, inspect the failure before running the model. On success,
 check the reported device name and build against the allocation. The API
 name alone cannot identify the hardware. Continue immediately to a changed
@@ -135,6 +146,56 @@ A persistent cache must be compatible with the software, architecture and
 build options. Detect success from completed steps, expected parameter updates
 and all worker exits. A log line about an optional checkpoint being skipped
 does not establish that an optimizer update was skipped.
+
+### When a watchdog reports a device assertion
+
+An asynchronous fault can surface during a later event query. Preserve
+the first worker error and restart the failed job in fresh processes.
+For one diagnostic replay on a `torch.cuda` compatible build, place local
+markers around a suspect operation with **no outstanding communication**.
+
+```python
+def mark(phase):
+    print(rank, phase, "entered", flush=True)
+    torch.cuda.synchronize()
+    print(rank, phase, "complete", flush=True)
+
+mark("before routing")
+output = route(inputs)
+mark("after routing")
+```
+
+Substitute the bound rank and actual operation. Avoid barriers or device
+waits between matched sends and receives. Narrow the last failing interval
+and check index ranges against local table sizes, empty selections, shape,
+dtype and peer splits before dispatch. Compare with a small eager control.
+Remove synchronization for the target replay. Report the reproducer and
+remaining uncertainty before attributing the fault to a runtime component.
+
+### Sample large gradients safely
+
+Prefer a full comparison, streaming chunks if needed. When sampling is
+acceptable, predeclare the tensors, active rows, positions and thresholds.
+Match names, shard offsets and shapes on both sides. A missing gradient
+differs from a zero gradient. Verify expected inactive parameters separately.
+Compare both direction and magnitude for each role. A single global cosine
+can hide scaling errors or a broken small layer.
+
+On large tensors a floating-point grid can round the last index up to
+`numel` before an integer cast. With the skill's `scripts` directory on the
+Python path, use exact integer indices on a contiguous local gradient.
+
+```python
+from training_checks import sample_indices
+
+ids = sample_indices(grad.numel(), 64)
+index = torch.tensor(ids, dtype=torch.long, device=grad.device)
+sample = grad.detach().view(-1).index_select(0, index).float().cpu()
+```
+
+Report the sample size and coverage. Choose extra probes for sparse rows
+and experts that actually participated. A sample alone cannot establish
+agreement for the remaining elements.
 
 ### When a numerical check fails
 

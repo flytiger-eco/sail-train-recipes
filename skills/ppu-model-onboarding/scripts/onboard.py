@@ -131,7 +131,7 @@ def report(state, args):
             outcome = dict(gaps=["review later attempts and repeat training after changed or failed tests"])
         else:
             step = max((a.get("failed_step", 0) for a in attempts), default=0)
-            outcome = assess(parse_target(state["target"]), args.result, train, step)
+            outcome = assess(parse_target(state["target"]), args.result, train, step, state["framework"])
     issues = sorted(state["issues"], key=lambda i: ("high", "medium", "low").index(i["priority"]))
     # Do not copy private commands, evidence paths or logs into the feedback list.
     outcome["ppu_issues"] = [{k: v for k, v in i.items() if k != "evidence"} for i in issues]
@@ -177,6 +177,8 @@ def update(state, args):
             target = parse_target(raw)
             if not state.get("target") and "limits" not in target:
                 raise ValueError("pin output.* and gradient.* limits before the run, see assets/target.json")
+            if not state.get("target") and "reference" not in target:
+                raise ValueError("pin the reference before the run, see assets/target.json")
             if state.get("target") and any(compare(target, parse_target(state["target"]), [])):
                 raise ValueError("target changed, use a separate directory for the new goal")
             state.setdefault("target", raw)

@@ -1,8 +1,13 @@
 """Assess reported observations. These checks cannot authenticate a run."""
 
+import argparse
 from decimal import Decimal
+import json
+from pathlib import Path
+import sys
 
 from compare_config import compare, parse_config, read_config
+from training_checks import observed_path
 
 
 def positive(value):
@@ -39,6 +44,21 @@ def precision(value):
     return {"float32": "fp32", "float16": "fp16", "bfloat16": "bf16"}.get(name, name)
 
 
+def reference_gaps(target, parity):
+    reference = target.get("reference")
+    if not reference or reference["id"] != parity.get("reference"):
+        return ["use the reference pinned before comparison"]
+    if reference["kind"] != "custom":
+        return []
+    control = parity.get("control")
+    if isinstance(control, dict) and label(control.get("change")):
+        key, value = control.get("metric"), control.get("value")
+        rule = target.get("limits", {}).get(key) if label(key) else None
+        if rule and number(value) and check_limits({key: rule}, {key: value}):
+            return []
+    return ["show that a deliberate candidate change fails a pinned metric against the custom reference"]
+
+
 def check_parity(target, revision, parity, *, training=None):
     """Check the candidate against the pinned goal or a completed training run."""
     observed = target["config"] if training is None else training["config"]
@@ -58,25 +78,36 @@ def check_parity(target, revision, parity, *, training=None):
         if not precision(observed.get("dtype")) or precision(parity.get(field)) != precision(observed["dtype"]):
             gaps.append(f"verify {field} with the candidate running at training precision")
     gaps.extend(check_limits(target.get("limits"), parity.get("metrics")))
-    if parity.get("revision") != revision or not label(parity.get("reference")):
-        gaps.append("identify the independent reference and the tested revision")
+    gaps.extend(reference_gaps(target, parity))
+    after = parity.get("after_updates")
+    if (type(after) is not int or after < 0 or
+            (training is not None and positive(training.get("updates")) and after > training["updates"])):
+        gaps.append("record completed updates at this comparison, zero for the initial weights")
+    if parity.get("revision") != revision:
+        gaps.append("identify the tested revision")
     for field in ("independent", "outputs_ok", "gradients_ok"):
         if parity.get(field) is not True:
             gaps.append(f"missing or failed parity.{field}")
-    return dict(gaps=gaps, parity_config_differences=differences, independent_parity=not gaps)
+    return dict(gaps=gaps, parity_config_differences=differences, independent_parity=not gaps,
+                parity_after_updates=after)
 
 
 def parse_target(raw):
     target = parse_config(raw)
     requested = target.get("config")
     fields = ("model", "weights", "data", "trainable", "dtype", "backend", "layout")
-    if (set(target) - {"config", "updates", "limits"} or not positive(target.get("updates"))
+    if (set(target) - {"config", "updates", "limits", "reference"} or not positive(target.get("updates"))
             or not isinstance(requested, dict)
             or not all(label(requested.get(k)) for k in fields)
             or not all(positive(requested.get(k)) for k in ("blocks", "workers"))
             or requested["weights"] not in ("real", "synthetic", "random")
             or requested["data"] not in ("real", "synthetic")):
         raise ValueError("invalid target, check the required fields in the example")
+    if "reference" in target:
+        ref = target["reference"]
+        if (not isinstance(ref, dict) or set(ref) != {"kind", "id"} or not label(ref["id"])
+                or ref["kind"] not in ("upstream", "golden", "custom")):
+            raise ValueError("pin a reference id and kind (upstream, golden or custom)")
     shape = requested.get("input_shape")
     if "input_shape" in requested and not (isinstance(shape, list) and shape and all(map(positive, shape))):
         raise ValueError("input_shape must be a nonempty list of positive integers")
@@ -93,7 +124,7 @@ def parse_target(raw):
     return target
 
 
-def assess(target, result_path, attempt, failure_step):
+def assess(target, result_path, attempt, failure_step, framework):
     """Keep the requested scope, observed run and independent comparison separate."""
     requested = target["config"]
     actual = read_config(result_path)
@@ -107,6 +138,10 @@ def assess(target, result_path, attempt, failure_step):
     differences = list(compare(requested, observed, []))
     if differences:
         gaps.append("effective configuration differs from target")
+
+    calls = actual.get("framework_calls")
+    if framework in ("megatron", "swift") and not observed_path(framework, calls):
+        gaps.append(f"record the {framework} model, schedule or trainer invoked during an update")
 
     exits = attempt.get("worker_exits")
     if (not isinstance(exits, list) or len(exits) != requested["workers"]
@@ -158,3 +193,29 @@ def memory_plan(phase):
         "Obtain permission before freezing parameters, truncating depth or changing the target.",
     ])
     return tests
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Check a worker's parity record against a frozen "
+                                     "target without accessing the controller journal.")
+    parser.add_argument("--target", type=Path, required=True)
+    parser.add_argument("--result", type=Path, required=True)
+    parser.add_argument("--revision", required=True, help="expected candidate code revision")
+    args = parser.parse_args()
+    try:
+        if not label(args.revision):
+            raise ValueError("provide an expected revision")
+        target = parse_target(args.target.read_text(encoding="utf-8"))
+        observed = read_config(args.result)
+        report = check_parity(target, args.revision, observed.get("parity"))
+        if observed.get("revision") != args.revision:
+            report["gaps"].append("worker result revision differs from the expected revision")
+    except (ValueError, OSError, RecursionError) as error:
+        print(f"Cannot check worker parity: {error}", file=sys.stderr)
+        return 2
+    print(json.dumps({"scope": "parity_only", "gaps": report["gaps"]}))
+    return int(bool(report["gaps"]))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

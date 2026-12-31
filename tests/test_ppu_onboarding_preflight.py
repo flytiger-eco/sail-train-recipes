@@ -34,6 +34,48 @@ class PreflightTests(unittest.TestCase):
         return self.check("compare_config.py", "expected.json", "actual.json",
                           code=code)["differences"]
 
+    def test_missing_global_in_unexecuted_loader(self):
+        Path(self.root / "loader.py").write_text(
+            "import torch.nn as nn\n"
+            "def load():\n    return nn.Module(), torch.long\n")
+        Path(self.root / "train.py").write_text(
+            "import torch\n"
+            "raise RuntimeError('do not execute')\n"
+            "def run(x):\n    return [torch.zeros(i) for i in range(len(x))]\n")
+        args = ("check_python.py", "train.py", "loader.py")
+        self.assertEqual(self.check(*args, code=1)["findings"], [
+            {"file": "loader.py", "scope": "load", "first_line": 2, "unresolved": ["torch"]}])
+        path = self.root / "loader.py"
+        path.write_text("import torch\n" + path.read_text())
+        self.assertEqual(self.check(*args), {"findings": []})
+        path.write_text("def broken(\n")
+        self.assertIn("loader.py", self.check(*args, code=2))
+
+    def test_repeated_math_flags_even_with_different_function_names_and_comments(self):
+        body = ("    for x in xs:\n        y = x * x\n"
+                "        z = y + 1\n        print(z)\n")
+        (self.root / "model.py").write_text("def run(xs):\n" + body)
+        ref = self.root / "ref.py"
+        ref.write_text("def golden(xs):\n    # second source\n" + body.replace("x * x", "x*x"))
+        args = ("check_python.py", "--reference", "ref.py", "model.py")
+        self.assertEqual(self.check(*args, code=1)["findings"], [
+            {"file": "model.py", "lines": [3, 5], "reference_lines": [4, 6]}])
+        ref.write_text("def golden(xs):\n    return [x**2 + 1 for x in xs]\n")
+        self.assertEqual(self.check(*args)["findings"], [])
+
+    def test_locate_nested_fields_without_disclosing_values(self):
+        config = {"text_config": {"hidden_size": 9876, "blocks": [{"heads": 8}]},
+                  "vision_config": {"hidden_size": 4321}}
+        (self.root / "config.json").write_text(json.dumps(config))
+        args = ("compare_config.py", "config.json", "--locate")
+        report = self.check(*args, "hidden_size", "unknown", code=1)
+        self.assertEqual(report["ambiguous"], ["hidden_size"])
+        self.assertEqual(report["missing"], ["unknown"])
+        self.assertEqual(report["paths"]["hidden_size"][0], ["text_config", "hidden_size"])
+        self.assertNotIn("9876", json.dumps(report))
+        self.assertEqual(self.check(*args, "heads")["paths"]["heads"], [["text_config", "blocks", 0, "heads"]])
+        self.check("compare_config.py", "config.json", "config.json", "--locate", "heads", code=2)
+
     def test_provider_registry_distinguishes_exact_match_from_family(self):
         spec = importlib.util.spec_from_file_location("provider", SCRIPTS / "find_transformers_provider.py")
         module = importlib.util.module_from_spec(spec)

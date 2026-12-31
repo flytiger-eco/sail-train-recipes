@@ -56,13 +56,39 @@ def compare(expected, actual, path):
         yield dict(path=path, reason="value")
 
 
+def locate(config, names):
+    """Show all exact key paths. Never flatten a composite model or guess a section."""
+    paths = {key: [] for key in names}
+
+    def visit(value, path):
+        if isinstance(value, dict):
+            for key, child in value.items():
+                if key in paths:
+                    paths[key].append(path + [key])
+                visit(child, path + [key])
+        elif isinstance(value, list):
+            for i, child in enumerate(value):
+                visit(child, path + [i])
+
+    visit(config, [])
+    return dict(paths=paths, missing=[k for k, hits in paths.items() if not hits],
+                ambiguous=[k for k, hits in paths.items() if len(hits) > 1])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("expected", type=Path, help="reference JSON file")
-    parser.add_argument("actual", type=Path, help="candidate JSON file")
+    parser.add_argument("actual", type=Path, nargs="?", help="candidate JSON file")
+    parser.add_argument("--locate", nargs="+", metavar="KEY", help="find field paths in one config")
     args = parser.parse_args()
+    if bool(args.actual) == bool(args.locate):
+        parser.error("supply a candidate JSON file or --locate with field names")
     try:
         expected = read_config(args.expected)
+        if args.locate:
+            report = locate(expected, args.locate)
+            print(json.dumps(report))
+            return int(bool(report["missing"] or report["ambiguous"]))
         actual = read_config(args.actual)
         differences = list(compare(expected, actual, []))
     except (OSError, ValueError, RecursionError) as error:

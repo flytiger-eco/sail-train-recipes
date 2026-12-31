@@ -1,5 +1,6 @@
 {
   "updates": 20,
+  "reference": {"kind": "golden", "id": "sample-golden-batch-v1"},
   "limits": {
     "output.relative_l2": {"max": 0.01},
     "gradient.cosine": {"min": 0.999}

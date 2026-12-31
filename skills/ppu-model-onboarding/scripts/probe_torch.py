@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import socket
 import sys
 
 
@@ -49,13 +50,25 @@ def main(output=None):
     parser.add_argument("--device-index", type=int, required=True,
                         help="assigned logical index inside this worker")
     parser.add_argument("--dtype", choices=DTYPES, required=True)
+    parser.add_argument("--check-hostname", action="store_true",
+                        help="also check local hostname resolution before standalone rendezvous")
     args = parser.parse_args()
     if args.device_index < 0:
         parser.error("--device-index must be nonnegative")
     try:
         check_runtime_identity()
+        if args.check_hostname:
+            try:
+                socket.getaddrinfo(socket.gethostname(), None, type=socket.SOCK_STREAM)
+            except OSError as error:
+                raise RuntimeError(
+                    "local hostname lookup failed, check the standalone rendezvous address "
+                    "inside the worker environment before launching ranks"
+                ) from error
         import torch
         report = probe(torch, args.device_index, args.dtype)
+        if args.check_hostname:
+            report["hostname_lookup"] = "resolved"
     except (ImportError, OSError, RuntimeError, ValueError, AttributeError) as error:
         print(f"Device probe failed: {error}", file=sys.stderr)
         return 1

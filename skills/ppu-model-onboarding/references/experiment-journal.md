@@ -102,6 +102,14 @@ overrides for sensitive layers such as the output head. Record these
 settings in both observed configs as well. An FP32 head and a BF16 head
 are different experiments even when both launchers advertise BF16.
 
+Pin `reference.kind` and `reference.id` before the first test. Use
+`upstream` for the original implementation at a verified revision,
+`golden` for independently produced frozen results or `custom` for a
+separately written reference. Replace the example ID with the revision
+and artifact digest that identify the actual code, data and precision.
+Changing the reference starts a new experiment. Existing journals remain
+readable. Results without a pinned reference remain incomplete.
+
 Set `limits` from project requirements or an independent calibration
 performed before testing the candidate. The example numbers are illustrative.
 Give each metric one numeric `min` or `max`. Include at least one `output.`
@@ -119,6 +127,25 @@ python3 "$JOURNAL" "$RUN" start parity --target "$RUN/target.json" \
 Run the comparison. While this attempt is still pending, write its `attempt`
 number and `parity` section to a private copy of [result.json](../assets/result.json).
 Check the numbers immediately, before spending the allocation on training.
+
+If the worker cannot access the controller's journal, give it the frozen
+target and expected code revision. Write a fresh result for this attempt,
+including top-level `revision`. Run the following read-only check from
+the worker before the first optimizer update.
+
+```sh
+python3 "$SKILL_DIR/scripts/evidence.py" --target "$RUN/target.json" \
+  --revision "${REV:?}" --result "$RUN/result.json"
+```
+
+Exit 1 reports discrepancies and exit 2 reports unusable input. In a
+distributed worker, have one rank check the result and broadcast the
+decision to all peers. On error, save the metrics and stop the update on
+every rank. Keep a separate diagnostic run if needed. Return the small
+result file alongside the logs. A launcher can exit successfully after
+printing a failed comparison, and long logs can lose the first metrics.
+This check only evaluates the reported comparison. The controller still
+checks attempt identity and its original target using the journal.
 
 ```sh
 python3 "$JOURNAL" "$RUN" check-parity --result "$RUN/result.json"
@@ -160,11 +187,23 @@ into observed fields to make a report pass.
 | --- | --- |
 | `attempt`, `revision`, `config` | Latest training ID and actual worker code and effective settings. Use the same keys, units and JSON types as the target. Subsequent device parity checks may supplement this run if they pass on the same revision and configuration. |
 | `shape`, `parity.shape` | Actual main model input dimensions as positive integer arrays, captured separately at training and parity calls. For a fixed shape include `input_shape` in the pinned config. |
+| `framework_calls` | For a Megatron or Swift goal, record the [actual model, schedule or trainer](#verify-the-training-path) on a completed update. |
 | `updates`, `skipped` | Completed optimizer updates and skipped updates. Include the last known failing step in the replay window. |
 | `finite`, `parameters_updated`, `logging_ok`, `strict_load` | Boolean checks from finite loss and gradients, intended changes and frozen controls, native metrics through shutdown and strict checkpoint coverage for real weights. |
 | `parity` | Tested revision and actual config, independent reference name and boolean checks for independence, outputs and gradients. Test the effective chunk size and short tail. |
+| `parity.reference` | Actual reference ID, checked against the frozen target. Verify the identity from the worker artifacts. |
+| `parity.after_updates` | Completed updates when comparing. Use 0 for the initial weights. A single comparison establishes one point, even if training ran many steps. |
+| `parity.control` | For a custom reference, the candidate-only change, pinned metric name and measured value from a failing negative control. |
 | `parity.metrics` | Measured numbers keyed exactly as in `limits`. The helper evaluates the pinned bounds even when a worker reports a pass. |
 | `parity.output_dtype`, `parity.gradient_dtype` | Candidate compute precision used in the forward comparison and in the pass that produced the compared gradients. A higher precision reference, loss cast or optimizer master copy can have a different dtype. |
+
+For a custom reference, [check shared logic](new-architecture-pitfalls.md#review-shared-logic)
+and test the comparator before using its numbers. On a disposable copy,
+change only the candidate, record one measured bound violation in
+`parity.control`, then rerun the unmodified comparison. For example,
+`{"change":"swap two candidate channels","metric":"output.relative_l2","value":0.4}`
+shows the fields. A working negative control tests sensitivity. It cannot
+prove that two implementations are independent.
 
 For example, when training a BF16 model on input IDs of shape `[2,128]`,
 record `list(input_ids.shape)` in each run. Measure precision on the active
@@ -175,9 +214,10 @@ separate. Older records without measurements or pinned limits remain
 readable but cannot establish full parity. Keep the original misses in the
 report if a subsequent diagnostic uses different tolerances.
 
-Use a reference independent of the converter's mapping. Intentionally swap
-two distinct layers to prove the check detects it. A comparison at another
-depth or chunk size covers only that case.
+For parameter updates, compare representative values or master weights
+before and after a real optimizer step. Include active experts, sparse
+rows and expected frozen controls where relevant. A nonzero gradient or
+a processed row count alone cannot prove the parameters changed.
 
 ```sh
 python3 "$JOURNAL" "$RUN" report --result "$RUN/result.json"
@@ -188,6 +228,44 @@ numerical accuracy or real execution on its own. Inspect the evidence.
 Exit 1 lists gaps to resolve. Exit 2 indicates invalid input or state.
 Run `report` without `--result` for a partial summary, including for
 non-training tasks. Its training assessment stays incomplete by design.
+
+## Verify the training path
+
+Check the source and installed revision of the framework the worker
+actually uses. A launcher, package import, initialized process group
+or class name in the README cannot establish which training loop ran.
+For a Megatron or Swift goal, collect fully qualified calls from the
+worker's step trace. Include the framework revision and the relevant
+rank, step and caller in the private log.
+
+If you have no trace, add the skill's `scripts` directory to the worker's
+Python search path and wrap one real update in the training process.
+Adapt `run_update` to the project's existing step. Keep the original
+arguments, return value and gradient handling.
+
+```python
+from training_checks import observe_step
+
+with observe_step("megatron") as calls:
+    output = run_update(batch)
+result["framework_calls"] = calls
+```
+
+Use `"swift"` for Swift. The helper observes Python calls on the current
+thread only. It leaves an active profiler alone. Collect evidence on the
+relevant workers, including pipeline stages. Exclude this diagnostic
+iteration from timing. When using compilation, a different thread or
+another profiler, inspect the existing trace for the target step instead.
+
+The report checks for a recognized model, schedule or trainer symbol.
+For a custom Megatron Core decoder outside the model registry, it also
+accepts the combination of a native tensor-parallel or transformer layer
+forward, gradient finalization and an MCore optimizer step on that update.
+Inspect the call chain to verify that the candidate produced the measured
+loss and gradients. A framework used only by the reference cannot count.
+If a new version uses different symbols, document them and leave the
+automated check unresolved. Keep standalone PyTorch results as diagnostic
+evidence and replay the case in the requested framework.
 
 ## Offer a contribution
 

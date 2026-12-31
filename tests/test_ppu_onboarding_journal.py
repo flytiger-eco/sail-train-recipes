@@ -161,9 +161,10 @@ class JournalTests(unittest.TestCase):
         self.finish(2, "passed", "--device", "--worker-exits", "0", "0")
         config = json.loads(TARGET.read_text())["config"]
         return dict(attempt=2, revision="r1", config=config, worker_exits=[0, 0], shape=[2, 1024],
+                    framework_calls=["megatron.training.training.train_step"],
                     finite=True, parameters_updated=True, logging_ok=True,
                     strict_load=True, updates=23, skipped=0,
-                    parity=dict(config=deepcopy(config), reference="independent fixture",
+                    parity=dict(config=deepcopy(config), reference="sample-golden-batch-v1", after_updates=0,
                                 shape=[2, 1024], output_dtype="torch.bfloat16", gradient_dtype="bf16",
                                 metrics={"output.relative_l2": 0.001, "gradient.cosine": 1.0},
                                 revision="r1", independent=True,
@@ -172,6 +173,25 @@ class JournalTests(unittest.TestCase):
     def report(self, result, code=1):
         (self.root / "result.json").write_text(json.dumps(result))
         return self.cli("report", "--result", "result.json", code=code)
+
+    def test_worker_gate_needs_no_journal_and_rejects_bad_numbers_despite_success_flags(self):
+        result = self.training()
+        worker = self.root / "worker"
+        worker.mkdir()
+
+        def check(code, revision="r1"):
+            (worker / "result.json").write_text(json.dumps(result))
+            proc = subprocess.run([sys.executable, "-B", SCRIPT.with_name("evidence.py"),
+                                   "--revision", revision, "--target", TARGET, "--result", "result.json"],
+                                  cwd=worker, capture_output=True, text=True)
+            self.assertEqual(proc.returncode, code, proc.stderr or proc.stdout)
+            self.assertFalse((worker / "progress.sqlite3").exists())
+            return json.loads(proc.stdout)
+
+        self.assertEqual(check(0), {"scope": "parity_only", "gaps": []})
+        self.assertTrue(check(1, "stale")["gaps"])
+        result["parity"]["metrics"] = {"output.relative_l2": 0.25, "gradient.cosine": 0.94}
+        self.assertEqual(len(check(1)["gaps"]), 2)
 
     def test_delay_and_run_identity(self):
         result = self.training()
@@ -186,6 +206,42 @@ class JournalTests(unittest.TestCase):
                 self.assertTrue(self.report(dict(result, **{field: value}))["gaps"])
         self.start("block")
         self.report(result)
+
+    def test_framework_import_or_plain_distributed_loop_is_insufficient(self):
+        result = self.training()
+        for calls in (None, [], ["torch.distributed.init_process_group"],
+                      ["megatron.core.parallel_state.initialize_model_parallel"],
+                      ["swift.trainers.trainer.training_step"]):
+            result["framework_calls"] = calls
+            self.assertIn("megatron", " ".join(self.report(result)["gaps"]))
+        result["framework_calls"] = ["megatron.core.pipeline_parallel.schedules.forward_backward_no_pipelining"]
+        self.assertEqual(self.report(result, code=0)["gaps"], [])
+
+    def test_one_comparison_identifies_its_point_and_reference(self):
+        result = self.training()
+        self.assertEqual(self.report(result, code=0)["parity_after_updates"], 0)
+        for field, value in [("after_updates", True), ("after_updates", -1), ("after_updates", 24),
+                             ("reference", "different-version")]:
+            self.report(dict(result, parity=dict(result["parity"], **{field: value})))
+
+    def test_custom_reference_control_must_actually_miss_a_pinned_limit(self):
+        self.init()
+        target = json.loads(TARGET.read_text())
+        target.pop("reference")
+        def pin(code):
+            (self.root / "target.json").write_text(json.dumps(target))
+            return self.start("parity", "--target", "target.json", code=code)
+        self.assertIn("reference", pin(2))
+        target["reference"] = {"kind": "custom", "id": "test-fixture-v1"}
+        pin(0)
+        parity = dict(config=target["config"], reference="test-fixture-v1", revision="r1",
+                      after_updates=0, shape=[2, 1024], output_dtype="bf16", gradient_dtype="bf16",
+                      metrics={"output.relative_l2": 0.001, "gradient.cosine": 1.0},
+                      independent=True, outputs_ok=True, gradients_ok=True)
+        for value, code in [(None, 1), ("0.7", 1), (0.01, 1), (0.7, 0)]:
+            parity["control"] = dict(change="swap two channels", metric="output.relative_l2", value=value)
+            (self.root / "out.json").write_text(json.dumps(dict(attempt=1, parity=parity)))
+            self.cli("check-parity", "--result", "out.json", code=code)
 
     def test_actual_scope_and_independent_parity_must_match(self):
         result = self.training()
@@ -260,7 +316,8 @@ class JournalTests(unittest.TestCase):
     def test_check_parity_before_training_reports_misses_without_closing_attempt(self):
         self.init()
         self.start("parity", "--target", TARGET)
-        parity = dict(config=json.loads(TARGET.read_text())["config"], reference="independent fixture",
+        parity = dict(config=json.loads(TARGET.read_text())["config"], reference="sample-golden-batch-v1",
+                      after_updates=0,
                       revision="r1", shape=[2, 1024], output_dtype="bf16", gradient_dtype="bf16",
                       metrics={"output.relative_l2": 0.001, "gradient.cosine": 0.31},
                       independent=True, outputs_ok=True, gradients_ok=True)

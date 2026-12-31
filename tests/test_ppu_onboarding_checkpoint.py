@@ -34,6 +34,21 @@ class CheckpointInventoryTests(unittest.TestCase):
         header += b" " * (-len(header) % 8)
         (self.root / name).write_bytes(len(header).to_bytes(8, "little") + header + bytes(size))
 
+    def test_check_fused_projection_splits_before_loading(self):
+        self.shard("model.safetensors", {
+            "proj": dict(dtype="BF16", shape=[8192, 1], data_offsets=[0, 16384])}, 16384)
+        plan = self.root / "splits.json"
+        args = ("--splits", str(plan))
+        plan.write_text(json.dumps({"proj": {"axis": 0, "sizes": [4096] * 3}}))
+        error = self.inspect(*args, fails=True)
+        self.assertIn("8192", error)
+        self.assertIn("12288", error)
+        plan.write_text(json.dumps({"proj": {"axis": -2, "sizes": [2048, 2048, 4096]}}))
+        self.assertEqual(self.inspect(*args)["checked_splits"], 1)
+        for axis, sizes in [(True, [1, 8191]), (2, [1, 8191]), (0, [True, 8191]), (0, [8192, 0])]:
+            plan.write_text(json.dumps({"proj": {"axis": axis, "sizes": sizes}}))
+            self.assertIn("invalid split", self.inspect(*args, fails=True))
+
     def test_index_only_routes_and_headers_supply_shapes(self):
         mapping = {"a": "x.safetensors", "b": "y.safetensors"}
         self.index.write_text("\n" + json.dumps({"weight_map": mapping}))

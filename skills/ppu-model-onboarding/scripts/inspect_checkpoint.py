@@ -116,6 +116,29 @@ def inventory(snapshot, include_tensors=False, *, index_only=False):
     return report
 
 
+def check_splits(tensors, path):
+    """Check planned contiguous splits against the original, unsharded tensor axes."""
+    with path.open("rb") as stream:
+        plan = read_object(stream, path.stat().st_size, index=True)
+    if not plan:
+        raise ValueError("empty split plan")
+    for name, rule in plan.items():
+        if name not in tensors:
+            raise ValueError(f"unknown split source {name!r}")
+        if not isinstance(rule, dict) or set(rule) != {"axis", "sizes"}:
+            raise ValueError(f"expected axis and sizes for {name!r}")
+        axis, sizes = rule["axis"], rule["sizes"]
+        shape = tensors[name]["shape"]
+        if (type(axis) is not int or not -len(shape) <= axis < len(shape)
+                or not isinstance(sizes, list) or len(sizes) < 2
+                or any(type(n) is not int or n <= 0 for n in sizes)):
+            raise ValueError(f"invalid split for {name!r} with shape {shape}")
+        if sum(sizes) != shape[axis]:
+            raise ValueError(f"{name!r} axis {axis} has width {shape[axis]}, "
+                             f"planned sizes {sizes} sum to {sum(sizes)}")
+    return len(plan)
+
+
 def source_coverage(tensors, path):
     """Compare source names with a loader trace. Never guess a buffer from its suffix."""
     trace = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_object)
@@ -150,11 +173,15 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--tensors", action="store_true", help="include local names and shapes")
     mode.add_argument("--coverage", type=Path, help="compare against a local loader trace JSON")
+    mode.add_argument("--splits", type=Path, help="check planned split widths against source headers")
     mode.add_argument("--index-only", action="store_true",
                       help="list referenced and missing shards without reading shard headers")
     args = parser.parse_args()
     try:
-        report = inventory(args.snapshot, args.tensors or bool(args.coverage), index_only=args.index_only)
+        report = inventory(args.snapshot, args.tensors or bool(args.coverage or args.splits),
+                           index_only=args.index_only)
+        if args.splits:
+            report["checked_splits"] = check_splits(report.pop("tensors"), args.splits)
         if args.coverage:
             report["coverage"] = source_coverage(report.pop("tensors"), args.coverage)
     except (OSError, ValueError, RecursionError) as error:

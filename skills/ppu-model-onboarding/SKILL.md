@@ -18,6 +18,12 @@ If the execution environment returns logs only after exit, send a small
 first test, then use the result to choose the next one. A single script
 can expose separate probe, load, parity and training modes.
 
+When the user names a framework, start with its native model factory or
+training schedule. Port one missing block inside that path. Keep a standalone
+PyTorch implementation as a reference or reproducer. Before scaling up,
+verify a native update, independent outputs and gradients on the assigned
+devices. Save the result file even when the launcher exits successfully.
+
 Keep the project as the working directory. Set `SKILL_DIR` to the absolute
 directory containing this file. From the root of sail-train-recipes, use
 `SKILL_DIR="$PWD/skills/ppu-model-onboarding"`. Both `.agents/skills` and
@@ -68,7 +74,9 @@ conversion just to debug a launcher.
    and [check prerequisites for this run](#3-check-prerequisites-for-the-next-run).
    [Check placement and runtime](references/runtime-triage.md#preflight-the-environment)
    in the actual worker. A visible device alone grants no permission.
-2. **Get a first result.** Check the [source order](#2-resolve-the-stack-when-needed)
+2. **Get a first result.** [Check changed Python files](references/first-change.md#check-changed-python-files)
+   before spending a multi-rank launch on a missing import.
+   Check the [source order](#2-resolve-the-stack-when-needed)
    before implementing a replacement. If the stack is untested, run the relevant
    [small probes](references/runtime-triage.md#probe-the-ppu-stack). Then run
    the smallest case that exercises the change on the PPU. Reproduce the
@@ -151,6 +159,8 @@ gaps. Stop there. Do not install, pull or launch.
    selected path exits before starting workers, services or downloads. Otherwise
    inspect statically. Check shell syntax, resolve defaults and parse the final
    arguments through a known side-effect-free parser when available.
+   [Bind constructor arguments in the worker](references/first-change.md#check-changed-python-files)
+   against the installed framework before starting all ranks.
 2. Validate batch math, data geometry and **stage dependencies**. Check model
    and optimizer memory on the heaviest rank before staging large weights.
    Use [the memory worksheet](references/runtime-triage.md#estimate-before-loading)
@@ -168,11 +178,15 @@ gaps. Stop there. Do not install, pull or launch.
    A directory selects `model.safetensors.index.json` or `model.safetensors`.
    Add `--tensors` for a local name, shape and dtype inventory. The index
    routes names to files. Headers supply geometry. Investigate missing files,
+   [inconsistent split widths](references/new-architecture-pitfalls.md#audit-the-bridge-independently),
    bad offsets and `unchecked_dtypes` before conversion. This reads no tensor
    payloads and cannot validate values or predict training memory directly.
    With just a safetensors index, add `--index-only` to list referenced
    files and all missing shards (exit 1 if any are missing). Even exit 0 in
    that mode proves only file presence. Run the full check once staged.
+   For cached or mirrored HF weights, [verify the pinned file contents](references/new-architecture-pitfalls.md#verify-a-cached-hf-snapshot)
+   before comparing numerical results. A matching index can still point
+   at a different revision of a shard.
    Before rewriting a loader, distinguish learned weights from saved
    runtime buffers. Check all source names with the
    [loader trace](references/new-architecture-pitfalls.md#account-for-every-source-tensor).
@@ -207,17 +221,23 @@ freeze weights, disable modules or reduce the target size.
 **Keep the claims separate.** A synthetic round-trip tests conversion plumbing.
 A real subset covers only the layers tested. Full weights with frozen experts
 are partial-parameter training. A strict load and a finite loss can both pass
-with swapped layers. Without an independent comparison, mark parity pending.
+with swapped layers. [Check for shared logic](references/new-architecture-pitfalls.md#review-shared-logic)
+before accepting parity. Without an independent comparison, mark parity pending.
 
-For a training goal, [pin the target and numeric limits](references/experiment-journal.md#check-the-training-result)
+For a training goal, [pin the target, reference and numeric limits](references/experiment-journal.md#check-the-training-result)
 **before the first comparison**. Use `check-parity` on the pending attempt
-to catch misses before training. Keep the original limits after a
+to catch misses before training. With separate workers, [check the result
+file](references/experiment-journal.md#check-the-training-result) in the
+worker and return it even on success. Keep the original limits after a
 failure. Changing the reference, precision or tolerance starts a separate
 experiment. Explain which original checks still fail.
 Use the same input shape and candidate precision for the main output
 and gradient comparisons as for training. Keep smaller cases and higher
 precision checks as supplementary evidence. Collect exit codes outside
 the worker after it stops. Pass them to `finish --worker-exits`.
+For Megatron or Swift, [observe the requested framework during an update](references/experiment-journal.md#verify-the-training-path).
+A distributed PyTorch loop launched by `torchrun` can run without using
+either framework. Treat it as a proxy until the native path is exercised.
 Replay at least through the latest known failing update, including native
 logging and worker shutdown. Report the largest depth tested. An untested
 larger model may still fit.

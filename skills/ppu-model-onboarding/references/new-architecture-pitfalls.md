@@ -43,6 +43,26 @@ encoding, normalization or quantization scheme.
   layers from a metric that counts pattern symbols. Recheck layer counts,
   loss normalization and native logging through the last step after a refactor.
 
+### Verify expert dispatch before indexing
+
+Use a small asymmetric routing table with more tokens than slots. Capture
+the actual token and slot vectors from the candidate **before** indexing
+the hidden states or routing scores. With the skill's `scripts` directory
+on the Python path, compare the dispatch with a host-side enumeration.
+
+```python
+from training_checks import check_routes
+
+check_routes(topk_ids.tolist(), expert_id, token_ids.tolist(), slot_ids.tolist())
+```
+
+For `[tokens, top_k]`, `where(ids == expert)` returns token IDs first.
+Check the actual layout if the mask is transposed. Use global expert IDs
+before any capacity drops or padding. The helper allows reordering, checks
+duplicates and handles empty experts. Check tie breaking and weights
+separately. A CPU implementation using the same swapped indices can agree
+on the wrong result or fail with an index error on both devices.
+
 ## Prove the layout before converting
 
 For a conventional Megatron layout with fixed accumulation, let `W` be the
@@ -146,6 +166,23 @@ batches and other frameworks.
    and intentionally omitted components. Sort numbered shards numerically.
    Check fused QKV ordering, grouped versus interleaved heads, gate/up order,
    routed versus shared experts and auxiliary layer prefixes.
+   For a contiguous split, export the actual sizes used by the candidate
+   before loading full weights. A key and shape match at load time can
+   still hide a bad split on the first forward. For example, for a linear
+   projection stored as `[out, in]`, check the output slices on axis 0.
+
+   ```json
+   {"block.proj.weight": {"axis": 0, "sizes": [8, 8, 16]}}
+   ```
+
+   ```sh
+   python3 "$SKILL_DIR/scripts/inspect_checkpoint.py" "$SNAPSHOT" --splits "$RUN/splits.json"
+   ```
+
+   Use the global sizes before rank sharding. Check the returned count.
+   Exit 1 includes missing keys, invalid axes and mismatched totals.
+   Equal totals do not prove correct ordering. Derive the reference slices
+   independently from the source model and test with distinct channel values.
 4. Validate each normalization convention. When the source applies gamma and
    the target applies `1 + offset`, store `gamma - 1`. Copy directly when the
    conventions match. Verify required FP32 buffers after mixed-precision
@@ -166,10 +203,61 @@ batches and other frameworks.
    reduction and precision. Check task outputs, loss and relevant gradients.
    A synthetic fixture alone cannot certify real-model parity.
 
-After a structural change or resharding, regenerate the affected mapping,
+For two Python implementations, [review shared logic](#review-shared-logic)
+each time either side changes. After a structural change or resharding, regenerate the affected mapping,
 verify the new load plan and rerun parity and native logging. For resume
 support, also restore optimizer, scheduler, step, random state and data
 position. Compare the next update with an uninterrupted control.
+
+## Review shared logic
+
+Pin the reference source, its revision, dtype and input before comparison.
+Keep a small golden batch with outputs, loss and relevant gradients when
+possible. Run this optional offline check after changing either side.
+
+```sh
+python3 "$SKILL_DIR/scripts/check_python.py" --reference reference.py model.py layers.py
+```
+
+Review `lines` and `reference_lines` together. The check flags matching
+groups of three consecutive Python statements containing a call or binary
+operation, ignoring comments and formatting. It also reports [missing names](first-change.md#check-changed-python-files).
+Shared boilerplate is common. Trace the actual imports, weight mapping,
+index calculation, routing, loss and backward separately. Renamed or
+imported shared math may evade this check. An empty report cannot prove
+independence.
+
+If the candidate adopts the reference recurrence or both use the same
+custom helper for the operation under test, report a consistency check
+for that operation. Keep the original failure. Compare with independent
+golden values or the pinned upstream implementation. Deliberately
+perturb one candidate slice and require the comparison to fail before
+trusting a near-zero error. Restore the unchanged case and rerun.
+
+## Verify a cached HF snapshot
+
+Use a trusted, independently obtained file manifest for the requested
+model and revision. With permission, save the Hub model metadata response
+for `/api/models/{model}/revision/{commit}?blobs=true` as a private file.
+Keep credentials out of the file. Set `MODEL` to the exact Hub ID, `REV`
+to the full commit, and `SNAPSHOT` to the directory the worker will load.
+
+```sh
+python3 "$SKILL_DIR/scripts/verify_hf_snapshot.py" "$SNAPSHOT" \
+  --metadata "$RUN/hub.json" --model "${MODEL:?}" --revision "${REV:?}"
+```
+
+This offline check reads every byte. Run it once per immutable input,
+preferably before taking devices. It compares the config and default
+safetensors files with the trusted Git blob IDs or LFS SHA-256 digests.
+It checks the index before following shard names. It does not verify
+tokenizers, optional files, the conversion or model behavior.
+
+Exit 1 lists discrepancies. Keep shared caches intact. With authorization
+stage only the differing files in a private snapshot, reuse verified data
+read-only and repeat the check on the assembled input. Exit 2 indicates
+missing metadata or an input error. For other stores use their trusted
+checksums. If unavailable, label the revision unverified.
 
 ## Account for every source tensor
 
