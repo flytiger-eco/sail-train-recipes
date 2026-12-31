@@ -10,14 +10,19 @@ customer's framework, launcher and deployment method when they support the
 target. Keep each model's changes and evidence separate. No step here grants
 permission to download data, allocate devices, change shared software or publish.
 
+Keep the project as the working directory. Set `SKILL_DIR` to the absolute
+directory containing this file. From the root of sail-train-recipes, use
+`SKILL_DIR="$PWD/skills/ppu-model-onboarding"`. The bundled checks use
+Python 3.9+ and the standard library. Keep their output local.
+
 ## Choose the starting point
 
 | Request or current evidence | First action | Finish when |
 | --- | --- | --- |
+| Add a model or variant | Follow [the first local change](references/first-change.md) to compare configs, locate the edit and test it | Verify each changed path and the requested scope below |
 | Missing environment, package, image or source | Follow [PPU software discovery](references/ppu-stack.md) | Return a sourced candidate for the target board with exact versions and any unresolved requirements |
-| Feasibility, no devices or no weights | Inspect config, stack, layout and memory on CPU | Deliver a gap list, a capacity estimate and the smallest outstanding test |
-| Existing supported variant | Diff the nearest working recipe against the requested config | Changed paths pass the relevant checks below |
-| New architecture or checkpoint format | Compare providers, operators and tensor layouts before coding | A minimal port passes independent parity checks for the claimed scope |
+| Feasibility only | Inspect config, stack, layout and memory on CPU | Report gaps, a capacity estimate or its missing inputs, and the next test |
+| New checkpoint format | [Map and verify the bridge](references/new-architecture-pitfalls.md#audit-the-bridge-independently) | Check strict loading and independent parity for the claimed scope |
 | Failed import, load, first step or scale-out | Locate the earliest failing rank and phase in [runtime triage](references/runtime-triage.md) | Reproduce the failure cheaply, then repeat the failed test with the fix |
 | Contribution to sail-train-recipes | Also read [repository conventions](references/recipe-delivery.md) | The scoped recipe, tests and docs match the repository |
 
@@ -33,14 +38,15 @@ request and project. Confirm only missing choices that affect correctness,
 cost or permission. Identify the requested end point, such as a proxy smoke,
 full-weight SFT, or a measured baseline. Keep missing evidence explicit.
 
-For a new environment, missing dependency or version conflict, use the
+For a new environment, missing dependency or version conflict, consult the
 [public software guide](references/ppu-stack.md) before writing patches.
-Check the [package catalog](https://www.flytiger-eco.com/download?businessType=PIP)
+Offline, use local pins and cached metadata. Mark live availability unverified.
+Online, check the [package catalog](https://www.flytiger-eco.com/download?businessType=PIP)
 against the [package index](https://pkg.flytiger-eco.com/artifactory/api/pypi/pypi_index/simple/).
 Compare standalone and bundled [images](https://www.flytiger-eco.com/download?businessType=DOCKER)
-with the target board and the recipe's pinned dependencies. Return one
-recommended combination, the reason, source links and verification status.
-For a lookup-only request stop there. Do not install, pull or launch.
+with the target board and the recipe's pinned dependencies. For a lookup-only
+request, return a sourced recommendation with its verification status and any
+gaps. Stop there. Do not install, pull or launch.
 
 - Inspect the released config, tokenizer/processor and actual checkpoint format.
   Match the host driver, PPU SDK, framework build, communication library and
@@ -62,13 +68,14 @@ For a lookup-only request stop there. Do not install, pull or launch.
    arguments through a known side-effect-free parser when available.
 2. Validate batch math, data geometry and **stage dependencies**. Check model
    and optimizer memory on the heaviest rank before staging large weights.
-   Use [the memory worksheet](references/runtime-triage.md#estimate-before-loading).
+   Use [the memory worksheet](references/runtime-triage.md#estimate-before-loading)
+   and, for fixed-batch Megatron, the [layout check](references/new-architecture-pitfalls.md#prove-the-layout-before-converting).
 3. For a trusted local safetensors snapshot, run the bundled standard-library
-   [inventory tool](scripts/inspect_checkpoint.py) from this skill directory.
+   [inventory tool](scripts/inspect_checkpoint.py).
    Set `SNAPSHOT` to a local directory, index or single file.
 
    ```sh
-   python3 scripts/inspect_checkpoint.py "${SNAPSHOT:?Set SNAPSHOT first}"
+   python3 "$SKILL_DIR/scripts/inspect_checkpoint.py" "${SNAPSHOT:?Set SNAPSHOT first}"
    ```
 
    A directory selects `model.safetensors.index.json` or `model.safetensors`.
@@ -76,9 +83,14 @@ For a lookup-only request stop there. Do not install, pull or launch.
    routes names to files. Headers supply geometry. Investigate missing files,
    bad offsets and `unchecked_dtypes` before conversion. This reads no tensor
    payloads and cannot validate values or predict training memory directly.
+   With just a safetensors index, add `--index-only` to list referenced
+   files and all missing shards (exit 1 if any are missing). Even exit 0 in
+   that mode proves only file presence. Run the full check once staged.
+   For other formats use the pinned reader's metadata API.
 4. Test config translation, invalid layouts and custom math on CPU where feasible.
    Compare forward and backward against an independent small reference. Report
-   skipped tests. With no device authorization, stop at offline evidence.
+   skipped tests. Without weights, continue local implementation and synthetic
+   tests. With no device authorization, stop at offline evidence.
 
 ## 3. Prove one thing per run
 

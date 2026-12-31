@@ -55,6 +55,27 @@ class CheckpointInventoryTests(unittest.TestCase):
         self.assertEqual(report["unchecked_dtypes"], ["CUSTOM"])
         self.assertEqual(report["tensor_count"], 2)
 
+    def test_index_only_reports_all_missing_shards_without_reading_payloads(self):
+        self.index.write_text(json.dumps({"weight_map": {
+            "a": "x.safetensors", "b": "y.safetensors",
+            "c": "z.safetensors", "d": "z.safetensors"}}))
+        (self.root / "y.safetensors").touch()
+        result = subprocess.run([sys.executable, str(SCRIPT), str(self.index), "--index-only"],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        report = json.loads(result.stdout)
+        self.assertEqual(report, dict(scope="index_only", indexed_keys=4,
+                                      referenced_shards=["x.safetensors", "y.safetensors", "z.safetensors"],
+                                      missing_shards=["x.safetensors", "z.safetensors"]))
+        for name in report["missing_shards"]:
+            (self.root / name).touch()
+        self.assertEqual(self.inspect("--index-only")["missing_shards"], [])
+        self.assertIn("header", self.inspect(fails=True))
+
+    def test_index_only_still_rejects_invalid_routing(self):
+        self.index.write_text('{"weight_map":{"w":"../x.safetensors"}}')
+        self.assertIn("filename", self.inspect("--index-only", fails=True))
+
     def test_partial_copy_or_wrong_keys_cannot_pass(self):
         self.index.write_text('{"weight_map":{"w":"a.safetensors"}}')
         self.assertIn("missing shard", self.inspect(fails=True))

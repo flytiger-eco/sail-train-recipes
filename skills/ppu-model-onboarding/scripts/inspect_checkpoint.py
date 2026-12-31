@@ -69,10 +69,10 @@ def read_shard(path):
     return header, cursor
 
 
-def inventory(snapshot, include_tensors=False):
+def inventory(snapshot, include_tensors=False, *, index_only=False):
     if snapshot.is_dir():
         index = snapshot / "model.safetensors.index.json"
-        snapshot = index if index.exists() else snapshot / "model.safetensors"
+        snapshot = index if index_only or index.exists() else snapshot / "model.safetensors"
     groups = collections.defaultdict(set)
     if snapshot.name.endswith(".safetensors.index.json"):
         with snapshot.open("rb") as stream:
@@ -84,6 +84,13 @@ def inventory(snapshot, include_tensors=False):
                     or "/" in name or "\\" in name or ":" in name):
                 raise ValueError("expected a shard filename in the index directory")
             groups[name].add(key)
+        if index_only:
+            return dict(scope="index_only", indexed_keys=len(mapping),
+                        referenced_shards=sorted(groups),
+                        missing_shards=[name for name in sorted(groups)
+                                        if not (snapshot.parent / name).is_file()])
+    elif index_only:
+        raise ValueError("--index-only requires a safetensors index")
     elif snapshot.suffix == ".safetensors":
         groups[snapshot.name] = None
     else:
@@ -112,15 +119,18 @@ def inventory(snapshot, include_tensors=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("snapshot", type=Path, help="directory, index or one .safetensors file")
-    parser.add_argument("--tensors", action="store_true", help="include local names and shapes")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--tensors", action="store_true", help="include local names and shapes")
+    mode.add_argument("--index-only", action="store_true",
+                      help="list referenced and missing shards without reading shard headers")
     args = parser.parse_args()
     try:
-        report = inventory(args.snapshot, args.tensors)
+        report = inventory(args.snapshot, args.tensors, index_only=args.index_only)
     except (OSError, ValueError, RecursionError) as error:
         print(f"Cannot inventory checkpoint: {error}", file=sys.stderr)
         return 1
     print(json.dumps(report, sort_keys=True))
-    return 0
+    return 1 if report.get("missing_shards") else 0
 
 
 if __name__ == "__main__":

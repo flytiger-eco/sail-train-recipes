@@ -1,0 +1,87 @@
+"""Exercise the portable onboarding checks outside the recipe checkout."""
+
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+SCRIPTS = Path(__file__).resolve().parents[1] / "skills" / "ppu-model-onboarding" / "scripts"
+
+
+class PreflightTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+
+    def check(self, script, *args, code=0):
+        result = subprocess.run([sys.executable, str(SCRIPTS / script), *args],
+                                cwd=self.root, text=True, capture_output=True)
+        self.assertEqual(result.returncode, code, result.stderr or result.stdout)
+        if code == 2:
+            self.assertNotIn("Traceback", result.stderr)
+            self.assertEqual(result.stdout, "")
+            return result.stderr
+        return json.loads(result.stdout)
+
+    def compare(self, expected, actual, code=0):
+        for name, obj in (("expected.json", expected), ("actual.json", actual)):
+            (self.root / name).write_text(json.dumps(obj))
+        return self.check("compare_config.py", "expected.json", "actual.json",
+                          code=code)["differences"]
+
+    def test_layer_order_and_dropped_fields(self):
+        text = dict(layers=["full", "window", "full"], window=4)
+        self.assertEqual(self.compare({"text": text, "other": None},
+                                      {"other": None, "text": text}), [])
+        result = self.compare({"text": text}, {"text": {"layers": ["full"] * 3}}, code=1)
+        self.assertEqual(result, [{"path": ["text", "layers", 1], "reason": "value"},
+                                  {"path": ["text", "window"], "reason": "missing"}])
+
+    def test_custom_fields_types_and_lengths(self):
+        result = self.compare({"a.b": [False, 1, 2], "a": {"b": None}},
+                              {"a.b": [0, 1.0], "a": {"c": "private value"}}, code=1)
+        self.assertEqual(result, [
+            dict(path=["a", "b"], reason="missing"), dict(path=["a", "c"], reason="extra"),
+            dict(path=["a.b"], reason="length", expected=3, actual=2),
+            dict(path=["a.b", 0], reason="type"), dict(path=["a.b", 1], reason="type")])
+
+    def test_invalid_or_empty_configs_cannot_match(self):
+        for data in ('{}', '[]', '{"x":1,"x":2}', '{"x":NaN}', '{'):
+            with self.subTest(data=data):
+                (self.root / "bad.json").write_text(data)
+                self.check("compare_config.py", "bad.json", "bad.json", code=2)
+
+    def layout(self, *args, world="16", accumulation="6", code=0):
+        return self.check("check_megatron_layout.py", "--world-size", world,
+                          "--tp", "2", "--pp", "2", "--cp", "1", "--micro-batch", "2",
+                          "--accumulation", accumulation, "--global-batch", "48", *args, code=code)
+
+    def test_uneven_stages_and_expert_parallelism(self):
+        result = self.layout("--ep", "4", "--etp", "1", "--layers", "8",
+                             "--stage-blocks", "0,1,2", "3,4,5,6,7")
+        self.assertEqual(result, dict(dp=4, computed_global_batch=48, errors=[]))
+
+    def test_wrong_batch_and_uniform_offset_fail_together(self):
+        result = self.layout("--layers", "8", "--stage-blocks", "0,1,2", "4,5,6,7,8",
+                             accumulation="3", code=1)
+        self.assertEqual(result["computed_global_batch"], 24)
+        errors = "\n".join(result["errors"])
+        self.assertIn("global batch", errors)
+        self.assertIn("stage 1 local 0: expected block 3, got 4", errors)
+
+    def test_swap_and_truncated_or_missing_stage(self):
+        for stages in (["0,1,2", "4,3,5,6,7"], ["0,1,2", "3,4,5,6"], ["0,1,2,3,4,5,6,7"]):
+            with self.subTest(stages=stages):
+                self.assertTrue(self.layout("--layers", "8", "--stage-blocks", *stages,
+                                            code=1)["errors"])
+
+    def test_invalid_parallel_groups_and_partial_inputs(self):
+        self.assertNotIn("dp", self.layout(world="15", code=1))
+        self.assertTrue(self.layout("--ep", "3", "--etp", "1", code=1)["errors"])
+        self.layout("--ep", "4", code=2)
+        self.layout("--layers", "8", code=2)
+        self.layout(accumulation="0", code=2)

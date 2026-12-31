@@ -23,6 +23,14 @@ Browse [benchmarks](benchmark/) by framework or [best practices](best_practice/)
 |---|---|
 | [ppu-model-onboarding](skills/ppu-model-onboarding/SKILL.md) | Find a compatible PPU software stack, adapt a model and verify training. |
 
+For a new model, give your agent the whole skill directory, including
+`scripts/` and `references/`. A starting request for an offline port is
+
+> Use ppu-model-onboarding to adapt our existing SFT entry point to the
+> model in the local snapshot. Keep the current framework and precision.
+> Implement the smallest change, test a case the old code gets wrong, and
+> report what still needs weights or a PPU. Work offline on CPU only.
+
 ## Contribute
 
 [Report an issue](https://github.com/flytiger-eco/sail-train-recipes/issues) · [Submit a recipe](CONTRIBUTING.md#submitting-pull-requests) · [Agent skills](skills/README.md) · [MIT license](LICENSE)

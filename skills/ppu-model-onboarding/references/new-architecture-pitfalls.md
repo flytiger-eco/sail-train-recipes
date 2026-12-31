@@ -68,6 +68,30 @@ implementation. Dynamic packing and other parallel schemes may differ.
   indices. Verify that every expected block is covered exactly as intended,
   including any deliberate weight sharing.
 
+For the fixed-batch case, run the [layout check](../scripts/check_megatron_layout.py)
+with the **resolved** sizes. For ordinary contiguous decoder partitions,
+also pass the expected depth and the observed source IDs in local order,
+one list per stage. Read the IDs from the loader's mapping. Recalculating
+them from the intended split could hide a converter bug.
+
+```sh
+python3 "$SKILL_DIR/scripts/check_megatron_layout.py" \
+  --world-size 16 --tp 2 --pp 2 --cp 1 --ep 4 --etp 1 \
+  --micro-batch 2 --accumulation 6 --global-batch 48 \
+  --layers 8 --stage-blocks 0,1,2 3,4,5,6,7
+```
+
+Expect DP 4, computed batch 48 and no errors. Changing accumulation to 3
+gives 24. Replacing the second list with `4,5,6,7,8` must flag stage 1,
+local 0. Exit 1 means inconsistent inputs, 2 means invalid arguments.
+Omit both expert flags for dense models. Check the stage sizes against the
+intended partition separately. The script checks global order and coverage
+for the supplied sizes. Omit both block flags for virtual, shared or
+non-contiguous layouts and verify those mappings separately.
+The script cannot verify ownership, transfer dependencies, physical weights,
+memory fit or framework support. Use the scheduler's own rules for dynamic
+batches and other frameworks.
+
 ## Audit the bridge independently
 
 1. Inventory the source. The safetensors index contains filenames for keys.

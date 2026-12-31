@@ -55,12 +55,13 @@ the training stack. Keep raw output local and report only relevant fields.
    normalized to `-`. For example, look up `transformer_engine` as
    `transformer-engine`. Retain full versions, including suffixes after `+`.
 2. For a public package, run the bundled [index reader](../scripts/find_ppu_package.py)
-   from the skill directory. It requests only the project's HTML listing
+   with `SKILL_DIR` pointing to the directory containing `SKILL.md`.
+   It requests only the project's HTML listing
    and never follows artifact links. For an offline check, append
    `--index-file project.html` using a saved project page.
 
    ```sh
-   python3 scripts/find_ppu_package.py torch --version 2.10.0
+   python3 "$SKILL_DIR/scripts/find_ppu_package.py" torch --version 2.10.0
    ```
 
    Omit `--version` to list all indexed builds. A base version selects its
