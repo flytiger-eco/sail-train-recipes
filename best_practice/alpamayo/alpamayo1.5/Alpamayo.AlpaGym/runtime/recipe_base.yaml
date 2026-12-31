@@ -1,0 +1,176 @@
+command: run
+run_root: /outputs
+logging_level: INFO
+execution:
+  backend: local_process
+  resolved_config_path: null
+  slurm:
+    job_name: alpagym
+    partition: null
+    account: null
+    time: 02:00:00
+    nodes: 1
+    gpus_per_node: 8
+    topology:
+      kind: all_in_one
+      alpasim_gpus: 1
+    exclusive: false
+    cpus_per_task: 16
+    container_image: null
+    container_cache_root: null
+    container_workdir: /opt/alpagym/sources/alpagym_source
+    uv_cache_dir: null
+    container_mounts: []
+    export_env: []
+    qos: null
+    mem: null
+    autoresume: false
+dataset:
+  scene_ids:
+  - pai_00040136-e651-4abd-991d-0655ccda9430
+  - pai_000525f6-3999-4812-9924-8adff40ca514
+  - pai_0d358fc5-7b9b-45a5-9126-c9b1a61a83d4
+  test_suite_id: null
+policy:
+  kind: alpamayo
+  model:
+    kind: alpamayo1_5_sde
+    path: /opt/alpagym/sources/runtime/a15_sde_bundle
+    device: cuda
+    dtype: bfloat16
+    use_cameras:
+    - camera_cross_left_120fov
+    - camera_front_wide_120fov
+    - camera_cross_right_120fov
+    - camera_front_tele_30fov
+    num_context_frames: 4
+    num_historical_waypoints: 16
+    num_future_waypoints: 64
+    step_dt_us: 100000
+    input_size:
+    - 480
+    - 854
+    bundle_config: {}
+  inference:
+    max_batch_size: 4
+    return_trace_for_rl: true
+    sampling:
+      top_p: 0.98
+      top_k: null
+      temperature: 0.6
+      num_traj_samples: 1
+      num_traj_sets: 1
+      max_generation_length: 128
+      diffusion_kwargs:
+        noise_level: 0.7
+        temperature: null
+        int_method: null
+        inference_step: 10
+      force_determinism: true
+      retry_on_nonfinite: false
+  trajectory_selector: identity
+reward:
+  terms:
+  - kind: metric
+    scale: 1.0
+    metric_name: progress
+  - kind: metric
+    scale: -10.0
+    metric_name: collision_any
+  - kind: metric
+    scale: -5.0
+    metric_name: offroad
+  - kind: distance_to_gt
+    scale: -0.01
+    metric_name: null
+cosmos:
+  mode: disaggregated
+  launch:
+    policy_replicas: 1
+    rollout_replicas: 1
+    controller_port: 29522
+  train:
+    train_batch_per_replica: 4
+    max_num_steps: 50
+    num_epochs: 17
+    optm_lr: 1.0e-06
+    optm_warmup_steps: 2
+    train_policy:
+      allowed_outdated_steps: 0
+      on_policy: true
+      mini_batch: 1
+      grpo_ratio_clip_low: 0.2
+      grpo_ratio_clip_high: 0.2
+      grpo_optimization_iterations: 1
+      kl_beta: 0.0
+      reference_reset_interval: 0
+    optm_decay_type: none
+    optm_decay_ratio: 0.0
+    optm_min_lr_factor: 0.0
+    ckpt:
+      enable_checkpoint: false
+      save_freq: 25
+      save_freq_in_epoch: 0
+      export_safetensors: false
+      max_keep: 2
+  policy:
+    parallelism:
+      tp_size: 1
+      cp_size: 1
+      ep_size: 1
+      dp_shard_size: 4
+      pp_size: 1
+      pp_micro_batch_size: 1
+      dp_replicate_size: 1
+  rollout:
+    n_generation: 4
+    batch_size: 1
+    parallelism:
+      tp_size: 1
+      pp_size: 1
+    backend: alpagym_rollout
+    prefetch_rollout: false
+  logging:
+    logger:
+    - console
+    log_training_metrics_every_n_steps: 1
+    project_name: alpagym
+    experiment_name: alpagym_default_exp
+alpasim:
+  startup_timeout_s: 1200.0
+  simulation_timeout_s: 600.0
+  wizard_args:
+    deploy: local
+    topology: alpagym_gpu1
+    driver_source: external_dynamic
+    force_gt_duration_us: 1700000
+    control_timestep_us: 100000
+    n_sim_steps: 57
+    driver: null
+    renderer: null
+    extra_overrides: ''
+  repo_url: https://github.com/NVlabs/alpasim.git
+  repo_ref: affc2eab209fa43bdfa2f26c0f8d437922d78a68
+  repo_path: null
+  checkout_cache_dir: null
+cache_root_dir: null
+expected_valid_steps: 40
+perf:
+  enabled: false
+  sample_every_n: 1
+  resource_sample_interval_s: 5.0
+  max_samples_per_series: 1000
+  flush_every_n_updates: 1000
+  flush_interval_s: 60.0
+  collect_cpu: true
+  collect_gpu: true
+transport:
+  kind: nccl
+  nccl_env:
+    NCCL_SHM_DISABLE: '0'
+    NCCL_DEBUG: WARN
+    NCCL_IB_DISABLE: '0'
+    NCCL_SOCKET_IFNAME: ^lo,^docker
+    NCCL_TIMEOUT: '1800'
+    TORCH_NCCL_ASYNC_ERROR_HANDLING: '1'
+  nccl_read_device: cpu

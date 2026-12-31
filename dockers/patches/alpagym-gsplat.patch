@@ -1,0 +1,61 @@
+--- a/cmake/GSplatCudaArch.cmake
++++ b/cmake/GSplatCudaArch.cmake
+@@ -46,10 +46,10 @@
+     endif()
+
+-    string(REGEX MATCHALL "code=sm_[0-9]+[a-z]?" _real_arches "${_output}")
+-    list(TRANSFORM _real_arches REPLACE "^code=sm_" "")
++    string(REGEX MATCHALL "(code=)?sm_[0-9]+[a-z]?" _real_arches "${_output}")
++    list(TRANSFORM _real_arches REPLACE "^(code=)?sm_" "")
+     list(REMOVE_DUPLICATES _real_arches)
+
+-    string(REGEX MATCHALL "arch=compute_[0-9]+[a-z]?" _virtual_arches "${_output}")
+-    list(TRANSFORM _virtual_arches REPLACE "^arch=compute_" "")
++    string(REGEX MATCHALL "(arch=)?compute_[0-9]+[a-z]?" _virtual_arches "${_output}")
++    list(TRANSFORM _virtual_arches REPLACE "^(arch=)?compute_" "")
+     list(REMOVE_DUPLICATES _virtual_arches)
+
+--- a/gsplat/cuda/csrc/CMakeLists.txt
++++ b/gsplat/cuda/csrc/CMakeLists.txt
+@@ -7,4 +7,8 @@
+
+ include(GSplatTargetSourceInstances)
++
++option(GSPLAT_PPU_FIXED_CARVEOUT "Use a supported PPU carveout instead of -1" OFF)
++file(GENERATE OUTPUT "${GSPLAT_GENERATED_DIR}/GSplatPpuCarveout.h"
++    CONTENT "#pragma once\n#define GSPLAT_PPU_FIXED_CARVEOUT $<BOOL:${GSPLAT_PPU_FIXED_CARVEOUT}>\n")
+
+ # New implementation files must be added explicitly to the source lists on
+--- a/gsplat/cuda/csrc/LaunchSharedMemoryCarveout.cuh
++++ b/gsplat/cuda/csrc/LaunchSharedMemoryCarveout.cuh
+@@ -10,4 +10,5 @@
+
+ #include <cuda_runtime.h>
++#include "GSplatPpuCarveout.h"
+
+ namespace gsplat
+@@ -111,6 +112,12 @@
+                 // default carveout rather than the 50% tier, which served only
+                 // as the low-shared comparison point.
++#if GSPLAT_PPU_FIXED_CARVEOUT
++                // Restore the supported reference setting on PPU.
++                constexpr int reset_carveout = kLowSharedReferenceCarveoutPercent;
++#else
++                constexpr int reset_carveout = cudaSharedmemCarveoutDefault;
++#endif
+                 state.configure_status = cudaFuncSetAttribute(
+-                    Kernel, cudaFuncAttributePreferredSharedMemoryCarveout, cudaSharedmemCarveoutDefault
++                    Kernel, cudaFuncAttributePreferredSharedMemoryCarveout, reset_carveout
+                 );
+             }
+--- a/gsplat/cuda/csrc/RasterizeToPixelsFromWorld3DGSParallelBatchBwdKernel.inl
++++ b/gsplat/cuda/csrc/RasterizeToPixelsFromWorld3DGSParallelBatchBwdKernel.inl
+@@ -123,4 +123,8 @@
+     const int32_t *__restrict__ slot_to_tile,     // [total_batches]
+     const uint16_t *__restrict__ compose_c_stop   // [num_tiles, pixels_per_tile] or null
++#ifdef GSPLAT_PPU_TAGGED_BWD_OVERLOAD
++    // Distinct host stubs for HGGC with unchanged launch bounds.
++    , std::integral_constant<int, GSPLAT_BWD_SELECTED_LAUNCH_BOUNDS_OVERLOAD> = {}
++#endif
+ )
+ {

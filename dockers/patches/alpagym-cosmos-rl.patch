@@ -1,0 +1,98 @@
+diff --git a/cosmos_rl/rollout/vllm_rollout/monkey_patch_for_fp8.py b/cosmos_rl/rollout/vllm_rollout/monkey_patch_for_fp8.py
+index 2b53ad9..8d088ec 100644
+--- a/cosmos_rl/rollout/vllm_rollout/monkey_patch_for_fp8.py
++++ b/cosmos_rl/rollout/vllm_rollout/monkey_patch_for_fp8.py
+@@ -3,7 +3,14 @@ from typing import Dict, Tuple
+ import torch
+ from torch.nn import Parameter
+
+-from vllm.model_executor.layers.quantization.utils.w8a8_utils import Fp8LinearOp
++# PPU 适配（环境层，非官方逻辑改动）：vllm >= 0.23 移除了 Fp8LinearOp /
++# dispatch_w8a8_scaled_mm 等旧 fp8 调度 API。这些符号仅在 quantization == "fp8"
++# 的运行路径使用（BF16 模型不受影响），故改为容错导入；旧 API 缺失时跳过
++# import 期 dispatch patch，fp8 运行路径显式报错而非静默错行为。
++try:
++    from vllm.model_executor.layers.quantization.utils.w8a8_utils import Fp8LinearOp
++except ImportError:
++    Fp8LinearOp = None
+ from vllm.model_executor.layers.quantization.fp8 import Fp8LinearMethod
+ from vllm import _custom_ops as ops
+ from vllm.model_executor.layers.quantization.utils import w8a8_utils
+@@ -18,6 +25,10 @@ This file is used to patch the vllm model to use rowwise fp8 linear.
+
+ def apply_patch_to_dispatch():
+     # ensure that fp8 linear kernel is dispatched to torch._scaled_mm per-token/rowwise
++    if not hasattr(w8a8_utils, "dispatch_w8a8_scaled_mm"):
++        # vllm >= 0.23 已移除该调度入口，fp8 rowwise patch 不再适用。
++        return
++
+     def dispatch_fp8_linear_kernel_to_torch_scaled_mm(*args, **kwargs):
+         return w8a8_utils.torch_per_token_w8a8_scaled_mm
+
+@@ -27,6 +38,15 @@ def apply_patch_to_dispatch():
+ apply_patch_to_dispatch()
+
+
++def _require_fp8_legacy_api():
++    if Fp8LinearOp is None:
++        raise NotImplementedError(
++            "cosmos_rl fp8 rowwise rollout patch requires the legacy vLLM fp8 API "
++            "(Fp8LinearOp / dispatch_w8a8_scaled_mm), which was removed in vLLM >= 0.23. "
++            "Use bf16 rollout or an older compatible vLLM build."
++        )
++
++
+ def simplify_process_weights_after_loading():
+     """
+     This function is used to simplify the process_weights_after_loading of Fp8LinearMethod in vLLM, to quantize the
+@@ -34,6 +54,7 @@ def simplify_process_weights_after_loading():
+     Refer to the method `process_weights_after_loading`:
+     https://github.com/vllm-project/vllm/blob/1a4f35e2eaa3ebdecb8ef9ff8302b01e289305c9/vllm/model_executor/layers/quantization/fp8.py#L319
+     """
++    _require_fp8_legacy_api()
+
+     def simplified_process_weights_after_loading(self, layer: torch.nn.Module) -> None:
+         # Warning: this is only for rowwise fp8 linear.
+@@ -54,6 +75,7 @@ def simplify_process_weights_after_loading():
+
+ # patch the Linear layer.
+ def apply_fp8_linear_patch(model: torch.nn.Module):
++    _require_fp8_legacy_api()
+     for name, module in model.named_modules():
+         quant_method = getattr(module, "quant_method", None)
+         if quant_method is None:
+diff --git a/cosmos_rl/rollout/vllm_rollout/vllm_rollout.py b/cosmos_rl/rollout/vllm_rollout/vllm_rollout.py
+index ef92016..5ea61bf 100644
+--- a/cosmos_rl/rollout/vllm_rollout/vllm_rollout.py
++++ b/cosmos_rl/rollout/vllm_rollout/vllm_rollout.py
+@@ -298,7 +298,10 @@ class vLLMRollout(RolloutBase):
+                 enforce_eager=self.rollout_config.enforce_eager,  # enable cuda graph
+                 gpu_memory_utilization=self.rollout_config.gpu_memory_utilization,
+                 disable_custom_all_reduce=True,
+-                disable_mm_preprocessor_cache=disable_mm_preprocessor_cache,
++                # PPU/vLLM-0.23 env adaptation: `disable_mm_preprocessor_cache` was
++                # removed in vLLM 0.23. Equivalent: mm_processor_cache_gb=0 disables
++                # the multimodal preprocessor cache; omit it to keep the vLLM default.
++                **({"mm_processor_cache_gb": 0} if disable_mm_preprocessor_cache else {}),
+                 skip_tokenizer_init=False,
+                 max_model_len=policy_config.model_max_length,
+                 disable_log_stats=True,
+diff --git a/cosmos_rl/utils/pynccl.py b/cosmos_rl/utils/pynccl.py
+index ce94679..b46c28e 100644
+--- a/cosmos_rl/utils/pynccl.py
++++ b/cosmos_rl/utils/pynccl.py
+@@ -58,6 +58,14 @@ from cosmos_rl.utils.logging import logger
+ def _find_nccl_so_file() -> str:
+     """Find the libnccl.so* shared object file from the nvidia-nccl-cu* package."""
+
++    # PPU 适配（环境层，非官方逻辑改动）：允许用环境变量直接指定 NCCL ABI 兼容库
++    # （如 PCCL 的 nccl_wrapper），避免依赖 CUDA 专属的 nvidia-nccl-cu* 包。
++    override = os.environ.get("COSMOS_NCCL_SO_FILE")
++    if override:
++        if not os.path.isfile(override):
++            raise RuntimeError(f"COSMOS_NCCL_SO_FILE points to a missing file: {override}")
++        return override
++
+     # we assume `nvidia-nccl-cu*` python package is installed next to the torch
+     # package (under site-packages directory)
+     torch_dir = os.path.dirname(torch.__file__)

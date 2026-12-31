@@ -1,0 +1,184 @@
+diff --git a/src/alpamayo1_5/models/diffusion_expert_cuda_graph.py b/src/alpamayo1_5/models/diffusion_expert_cuda_graph.py
+index 2d79f0f..e3c3891 100644
+--- a/src/alpamayo1_5/models/diffusion_expert_cuda_graph.py
++++ b/src/alpamayo1_5/models/diffusion_expert_cuda_graph.py
+@@ -18,6 +18,22 @@ from transformers.cache_utils import Cache, CacheLayerMixin
+ logger = logging.getLogger(__name__)
+
+
++def _prompt_tensors(prompt_cache: Cache) -> list[tuple[torch.Tensor, torch.Tensor]]:
++    """Return only valid prompt K/V, excluding any preallocated tail capacity."""
++    sequence_length = prompt_cache.get_seq_length()
++    tensors = []
++    for prompt_layer in prompt_cache.layers:
++        if prompt_layer.keys is None or prompt_layer.values is None:
++            raise ValueError("Expert prompt cache contains an uninitialized layer")
++        if sequence_length > prompt_layer.keys.shape[-2]:
++            raise ValueError("Expert prompt cache sequence length exceeds its K/V storage")
++        tensors.append((
++            prompt_layer.keys[:, :, :sequence_length, :],
++            prompt_layer.values[:, :, :sequence_length, :],
++        ))
++    return tensors
++
++
+ class _ReadOnlyPromptCacheLayer(CacheLayerMixin):
+     """Expose prompt K/V plus current action K/V without mutating the prompt."""
+
+@@ -88,11 +104,9 @@ class _GraphEntry:
+             self.attention_mask.copy_(attention_mask)
+
+             if self.loaded_prompt_cache is None or self.loaded_prompt_cache() is not prompt_cache:
+-                for layer_index, prompt_layer in enumerate(prompt_cache.layers):
+-                    if prompt_layer.keys is None or prompt_layer.values is None:
+-                        raise ValueError("Expert prompt cache contains an uninitialized layer")
+-                    self.prompt_keys[layer_index].copy_(prompt_layer.keys)
+-                    self.prompt_values[layer_index].copy_(prompt_layer.values)
++                for layer_index, (keys, values) in enumerate(_prompt_tensors(prompt_cache)):
++                    self.prompt_keys[layer_index].copy_(keys)
++                    self.prompt_values[layer_index].copy_(values)
+                 self.loaded_prompt_cache = ref(prompt_cache)
+
+             self.graph.replay()
+@@ -243,15 +257,8 @@ class DiffusionExpertCudaGraph:
+             return tuple(tensor.shape), tensor.dtype, tensor.device
+
+         cache_signature = []
+-        for prompt_layer in prompt_cache.layers:
+-            if prompt_layer.keys is None or prompt_layer.values is None:
+-                raise ValueError("Expert prompt cache contains an uninitialized layer")
+-            cache_signature.append(
+-                (
+-                    tensor_signature(prompt_layer.keys),
+-                    tensor_signature(prompt_layer.values),
+-                )
+-            )
++        for keys, values in _prompt_tensors(prompt_cache):
++            cache_signature.append((tensor_signature(keys), tensor_signature(values)))
+         return (
+             tensor_signature(inputs_embeds),
+             tensor_signature(position_ids),
+@@ -282,16 +289,11 @@ class DiffusionExpertCudaGraph:
+         with torch.inference_mode(False):
+             prompt_keys: list[torch.Tensor] = []
+             prompt_values: list[torch.Tensor] = []
+-            for prompt_layer in prompt_cache.layers:
+-                if prompt_layer.keys is None or prompt_layer.values is None:
+-                    raise ValueError("Expert prompt cache contains an uninitialized layer")
+-                if (
+-                    prompt_layer.keys.device != parameter.device
+-                    or prompt_layer.values.device != parameter.device
+-                ):
++            for keys, values in _prompt_tensors(prompt_cache):
++                if keys.device != parameter.device or values.device != parameter.device:
+                     raise ValueError("Diffusion expert prompt cache must share the model device")
+-                prompt_keys.append(torch.zeros_like(prompt_layer.keys))
+-                prompt_values.append(torch.zeros_like(prompt_layer.values))
++                prompt_keys.append(torch.zeros_like(keys))
++                prompt_values.append(torch.zeros_like(values))
+
+             static_inputs = torch.zeros_like(inputs_embeds)
+             static_position_ids = torch.zeros_like(position_ids)
+diff --git a/tests/test_diffusion_expert_cuda_graph.py b/tests/test_diffusion_expert_cuda_graph.py
+index 9a96616..258b303 100644
+--- a/tests/test_diffusion_expert_cuda_graph.py
++++ b/tests/test_diffusion_expert_cuda_graph.py
+@@ -11,7 +11,7 @@ from weakref import ref
+
+ import pytest
+ import torch
+-from transformers.cache_utils import Cache, DynamicLayer
++from transformers.cache_utils import Cache, CacheLayerMixin, DynamicLayer
+ from transformers.modeling_outputs import BaseModelOutputWithPast
+
+ from alpamayo1_5.models.diffusion_expert_cuda_graph import (
+@@ -27,6 +27,41 @@ class _TinyExpertLayer(torch.nn.Module):
+         self.self_attn = SimpleNamespace(head_dim=2)
+
+
++class _OverallocatedPromptCacheLayer(CacheLayerMixin):
++    """Prompt storage with unused tail capacity, matching PreallocLayer's contract."""
++
++    is_compileable = False
++
++    def __init__(self, keys: torch.Tensor, values: torch.Tensor, valid_length: int) -> None:
++        super().__init__()
++        self.keys = keys
++        self.values = values
++        self.valid_length = valid_length
++        self.is_initialized = True
++
++    def lazy_initialization(self, key_states: torch.Tensor) -> None:
++        del key_states
++        raise RuntimeError("The overallocated test cache is already initialized")
++
++    def update(
++        self,
++        key_states: torch.Tensor,
++        value_states: torch.Tensor,
++        cache_kwargs: dict[str, Any] | None = None,
++    ) -> tuple[torch.Tensor, torch.Tensor]:
++        del key_states, value_states, cache_kwargs
++        raise RuntimeError("The overallocated test cache is read-only")
++
++    def get_seq_length(self) -> int:
++        return self.valid_length
++
++    def get_mask_sizes(self, cache_position: torch.Tensor) -> tuple[int, int]:
++        return self.valid_length + cache_position.shape[0], 0
++
++    def get_max_cache_shape(self) -> int:
++        return self.keys.shape[-2]
++
++
+ class _TinyExpert(torch.nn.Module):
+     """Return outputs influenced by every copied graph input."""
+
+@@ -52,7 +87,11 @@ class _TinyExpert(torch.nn.Module):
+         assert position_ids is not None
+         assert past_key_values is not None
+         assert inputs_embeds is not None
+-        prompt = past_key_values.layers[0].keys[:, 0, :, 0].float().mean(dim=1)
++        prompt_length = past_key_values.get_seq_length()
++        prompt = (
++            past_key_values.layers[0].keys[:, 0, :prompt_length, 0]
++            .float().mean(dim=1)
++        )
+         hidden_states = (
+             inputs_embeds
+             + prompt[:, None, None]
+@@ -165,6 +204,34 @@ def test_cuda_graph_preserves_dynamic_batches_and_prompt_lengths() -> None:
+     }
+
+
++def test_cuda_graph_excludes_preallocated_prompt_tail() -> None:
++    expert = _TinyExpert().eval()
++    original_forward = expert.forward
++    runner = enable_diffusion_expert_cuda_graph(expert, max_batch_size=2)
++    inputs = _expert_inputs(2, 3, 5, 1.0)
++    original_layer = inputs["past_key_values"].layers[0]
++    keys = torch.full((2, 1, 12, 2), 100.0, device="cuda", dtype=torch.bfloat16)
++    values = torch.full_like(keys, -100.0)
++    keys[:, :, :5].copy_(original_layer.keys)
++    values[:, :, :5].copy_(original_layer.values)
++    inputs["past_key_values"] = Cache(layers=[
++        _OverallocatedPromptCacheLayer(keys, values, valid_length=5)
++    ])
++
++    with torch.inference_mode(), torch.autocast("cuda", dtype=torch.bfloat16):
++        expected = original_forward(**inputs)
++        with runner.sampling():
++            actual = expert(**inputs)
++        torch.cuda.synchronize()
++
++    torch.testing.assert_close(actual.last_hidden_state, expected.last_hidden_state,
++                               rtol=0, atol=0)
++    assert runner.stats["captures"] == 1
++    assert runner._graphs
++    entry = next(iter(runner._graphs.values()))
++    assert entry.prompt_keys[0].shape[-2] == 5
++
++
+ @pytest.mark.skipif(torch.cuda.device_count() < 2, reason="Two CUDA devices are required")
+ def test_cuda_graph_uses_expert_device_when_another_device_is_current() -> None:
+     original_device = torch.cuda.current_device()

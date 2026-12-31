@@ -1,0 +1,45 @@
+ARG BASE_IMAGE=pkg.flytiger-eco.com/docker_release/llm:sdk2.2.0-pytorch2.10.0-ubuntu24.04-cuda13.0-py312-20261008
+FROM ${BASE_IMAGE}
+ARG RECIPE=alpamayo2edge_sft
+ARG RECIPES_REV=3676cab55a1ea8f33cd0629b3dbe2d235b04e0f6
+ENV GIT_CONFIG_GLOBAL=/dev/null PYTHONUNBUFFERED=1 HF_HUB_DISABLE_TELEMETRY=1
+WORKDIR /opt/sft
+RUN set -eu; case "$RECIPE" in \
+    alpamayo2edge_sft) repo=alpamayo2-edge; rev=02f55a7aeabc1a2b9f7a80445c08e40bddc89f5e ;; \
+    alpamayo1_5_sft) repo=alpamayo; rev=f3198c2f6158e1158ae8cb4fc7d7716bd25085bb ;; \
+    *) exit 2 ;; esac; \
+    checkout() { git init "$1" && git -C "$1" fetch --depth=1 "https://github.com/NVlabs/$2.git" "$3" && git -C "$1" checkout --detach FETCH_HEAD; }; \
+    checkout source alpamayo-recipes "$RECIPES_REV"; checkout model "$repo" "$rev"
+RUN python -m venv --system-site-packages /opt/sft/env
+ENV PATH=/opt/sft/env/bin:${PATH}
+RUN python -m pip install --no-cache-dir uv==0.9.30
+# Preserve SDK wheels. Resolve the recipe's pure Python stack against the
+# versions in its lockfile without installing upstream CUDA wheels.
+RUN python - "$RECIPE" <<'PY'
+import importlib.metadata as md
+import re, sys, tomllib
+from pathlib import Path
+folder = Path("source/recipes") / sys.argv[1]
+def norm(name):
+    return re.sub("[-_.]+", "-", name.lower())
+locked = {norm(p["name"]): p["version"] for p in tomllib.loads((folder/"uv.lock").read_text())["package"]}
+sdk = {"torch", "torchvision", "triton", "flash-attn"}
+with open("constraints.txt", "w") as out:
+    for name in sorted(sdk):
+        print(f"{name}=={md.version(name)}", file=out)
+with open("deps.txt", "w") as out:
+    for dep in tomllib.loads((folder/"pyproject.toml").read_text())["project"]["dependencies"]:
+        name = norm(re.match(r"[\w.-]+", dep)[0])
+        if name not in sdk and not name.startswith("alpamayo"):
+            print(f"{'opencv-python-headless' if name == 'opencv-python' else name}=={locked[name]}", file=out)
+    print("numpy==" + locked["numpy"], file=out)
+PY
+ENV PIP_INDEX_URL=https://pypi.org/simple
+RUN python -m pip install --no-build-isolation -c constraints.txt -r deps.txt && \
+    uv pip install --python /opt/sft/env/bin/python --no-deps ./model ./source/src "./source/recipes/$RECIPE"
+WORKDIR /opt/sft/source/recipes/${RECIPE}
+RUN python -m pip install scikit-learn==1.6.1
+RUN python -m pip install -c /opt/sft/constraints.txt datasets==4.8.5
+ENV PYTHONPATH=/opt/sft/source/recipes:/opt/sft/source/src
+RUN case "$RECIPE" in alpamayo2edge_sft) cfg=sft_joint_nav_cot ;; *) cfg=sft_stage1_nav ;; esac; \
+    python -m "$RECIPE.train_hf" --config-path "pkg://$RECIPE/configs" --config-name "$cfg" --cfg job >/dev/null

@@ -1,0 +1,154 @@
+diff --git a/recipes/alpamayo1_x_rl/models/reasoning_vla/cosmos_wrapper.py b/recipes/alpamayo1_x_rl/models/reasoning_vla/cosmos_wrapper.py
+index 3347f8a..25f5f53 100644
+--- a/recipes/alpamayo1_x_rl/models/reasoning_vla/cosmos_wrapper.py
++++ b/recipes/alpamayo1_x_rl/models/reasoning_vla/cosmos_wrapper.py
+@@ -17,6 +17,8 @@
+
+ from __future__ import annotations
+
++import os
++
+ import torch
+ from transformers import AutoConfig
+
+@@ -25,6 +27,22 @@ from alpamayo1_x_rl.utils.fsdp import shard_lm_layers, shard_visual_tower
+ from alpamayo1_x_rl.utils.weight_loading import copy_state_into_dtensor_shards, detect_fsdp2_active
+ from alpamayo1_x_rl.models.reasoning_vla.base_model import RLWrapperReasoningVLA
+
++# --- PPU / local-env adaptation (explicit, env-gated; unset => official behavior) ---
++# transformers>=4.56 from_pretrained treats `attn_implementation` as a runtime
++# kwarg and does NOT repopulate it from config.json (a bare load reflects None).
++# The official default flash_attention_2 is unavailable on PPU. When
++# ALPAMAYO_ATTN_IMPLEMENTATION is set (entry_ppu sets "sdpa"), force it at the two
++# policy-side load sites below; _initialize_qwenvl3_vlm forwards
++# config.attn_implementation to the Qwen3-VL backbone, so this propagates.
++_PPU_ATTN = os.environ.get("ALPAMAYO_ATTN_IMPLEMENTATION") or None
++_ATTN_KWARGS = {"attn_implementation": _PPU_ATTN} if _PPU_ATTN else {}
++# transformers gates sdpa dispatch on cls._supports_sdpa (modeling_utils._sdpa_can_dispatch).
++# RLWrapperReasoningVLA (like base ReasoningVLA) does not declare it, though the Qwen3-VL
++# backbone supports sdpa. Official alpamayo1_x_edgellm/run.py:123 sets AlpamayoR1._supports_sdpa
++# = True for the same reason; mirror it here, env-gated to the sdpa path (unset => official).
++if _PPU_ATTN == "sdpa":
++    RLWrapperReasoningVLA._supports_sdpa = True
++
+
+ class ReasoningVLACosmos(BaseCosmosWrapper):
+     """Cosmos BaseModel wrapper around RLWrapperReasoningVLA (FSDP2 sharding + input bridging)."""
+@@ -79,7 +97,7 @@ class ReasoningVLACosmos(BaseCosmosWrapper):
+     ):
+         """Load checkpoint weights into self.reasoning_vla."""
+         ckpt_model = RLWrapperReasoningVLA.from_pretrained(
+-            model_name_or_path, trust_remote_code=True
++            model_name_or_path, trust_remote_code=True, **_ATTN_KWARGS
+         ).to("cpu")
+         ckpt_state = ckpt_model.state_dict()
+         del ckpt_model
+@@ -147,6 +165,7 @@ class ReasoningVLACosmos(BaseCosmosWrapper):
+         checkpoint_config = AutoConfig.from_pretrained(
+             model_name_or_path,
+             trust_remote_code=True,
++            **_ATTN_KWARGS,
+         )
+         if max_position_embeddings is not None:
+             checkpoint_config.model_max_length = max_position_embeddings
+diff --git a/recipes/alpamayo1_x_rl/models/reasoning_vla/rollout.py b/recipes/alpamayo1_x_rl/models/reasoning_vla/rollout.py
+index 907b8ae..979a966 100644
+--- a/recipes/alpamayo1_x_rl/models/reasoning_vla/rollout.py
++++ b/recipes/alpamayo1_x_rl/models/reasoning_vla/rollout.py
+@@ -165,9 +165,14 @@ class ReasoningVLAVllmRollout(RolloutBase):
+             self._traj_future_end_token_id = None
+
+         def _reasoning_vla_vllm_hf_overrides(cfg):
+-            # Prefer the underlying LLM config for ReasoningVLA as text_config
+-            base_cfg = cfg.get_llm_config()
+-            setattr(cfg, "text_config", base_cfg)
++            # PPU/vLLM-0.23 env adaptation: HFConfigParser.parse first probes model_type
++            # by calling hf_overrides with a DUMMY bare PretrainedConfig (vllm config.py:243-244)
++            # that lacks get_llm_config(); the real config is overridden later (config.py:862).
++            # Guard so the dummy passes through with model_type unchanged.
++            if hasattr(cfg, "get_llm_config"):
++                # Prefer the underlying LLM config for ReasoningVLA as text_config
++                base_cfg = cfg.get_llm_config()
++                setattr(cfg, "text_config", base_cfg)
+             # Make vLLM aware of the custom architecture wrapper. We add both
+             # the mixed-case and upper-case variants so they match the entries
+             # registered in `ModelRegistry`.
+@@ -275,7 +280,10 @@ class ReasoningVLAVllmRollout(RolloutBase):
+                 enforce_eager=resolved_enforce_eager,
+                 gpu_memory_utilization=resolved_gpu_util,
+                 disable_custom_all_reduce=True,
+-                disable_mm_preprocessor_cache=disable_mm_preprocessor_cache,
++                # PPU/vLLM-0.23 env adaptation: `disable_mm_preprocessor_cache` was
++                # removed in vLLM 0.23. Equivalent: mm_processor_cache_gb=0 disables
++                # the multimodal preprocessor cache; omit it to keep the vLLM default.
++                **({"mm_processor_cache_gb": 0} if disable_mm_preprocessor_cache else {}),
+                 enable_prompt_embeds=False,
+                 skip_tokenizer_init=False,
+                 max_model_len=policy_config.model_max_length,
+diff --git a/recipes/alpamayo1_x_rl/models/reasoning_vla/vllm_wrapper.py b/recipes/alpamayo1_x_rl/models/reasoning_vla/vllm_wrapper.py
+index 78d40c4..fc76ee8 100644
+--- a/recipes/alpamayo1_x_rl/models/reasoning_vla/vllm_wrapper.py
++++ b/recipes/alpamayo1_x_rl/models/reasoning_vla/vllm_wrapper.py
+@@ -21,7 +21,7 @@ from typing import Iterable, Optional, Union
+ import torch
+ from transformers.models.qwen3_vl.configuration_qwen3_vl import Qwen3VLConfig
+ from vllm.config import MultiModalConfig, VllmConfig
+-from vllm.model_executor.models.interfaces import SupportsMultiModal
++from vllm.model_executor.models.interfaces import SupportsMRoPE, SupportsMultiModal
+ from vllm.model_executor.models.qwen3_vl import (
+     Qwen3VLDummyInputsBuilder,
+     Qwen3VLMultiModalProcessor,
+@@ -35,7 +35,7 @@ from vllm.v1.sample.metadata import SamplingMetadata  # vLLM >= 0.11
+ from alpamayo1_x_rl.models.reasoning_vla.weight_mapper import ReasoningVLAWeightMapper
+
+
+-class ReasoningVLAModelForVLLM(torch.nn.Module, SupportsMultiModal):
++class ReasoningVLAModelForVLLM(torch.nn.Module, SupportsMultiModal, SupportsMRoPE):
+     """vLLM wrapper that hosts the VLM module of ReasoningVLA."""
+
+     def __init__(self, *, vllm_config: VllmConfig, prefix: str = ""):
+@@ -119,6 +119,44 @@ class ReasoningVLAModelForVLLM(torch.nn.Module, SupportsMultiModal):
+         """Compute multimodal (image/video) embeddings via the VLM encoder."""
+         return self.vlm.get_multimodal_embeddings(**kwargs)
+
++    def embed_multimodal(self, **kwargs: object):
++        # PPU/vLLM-0.23 env adaptation: gpu_model_runner._execute_mm_encoder calls
++        # model.embed_multimodal(**mm_kwargs). The legacy get_multimodal_embeddings
++        # delegate above is dead code (inner Qwen3-VL no longer defines it). Without
++        # this override the wrapper inherits the SupportsMultiModal Protocol stub
++        # (body `...`) which returns None -> sanity_check_mm_encoder_outputs fails
++        # -> "Encoder cache miss". Delegate to the inner VLM, mirroring forward().
++        return self.vlm.embed_multimodal(**kwargs)
++
++    def embed_input_ids(
++        self,
++        input_ids: torch.Tensor,
++        multimodal_embeddings=None,
++        *,
++        is_multimodal: Optional[torch.Tensor] = None,
++    ) -> torch.Tensor:
++        # PPU/vLLM-0.23 env adaptation: gpu_model_runner calls model.embed_input_ids
++        # (the legacy get_input_embeddings above is dead code: inner Qwen3-VL has no
++        # such method). The inner Qwen3-VL override handles deepstack embeds and uses
++        # its own language_model; the SupportsMultiModal default would skip deepstack.
++        # Delegate to the inner VLM, mirroring the runner's call signature.
++        return self.vlm.embed_input_ids(
++            input_ids,
++            multimodal_embeddings=multimodal_embeddings,
++            is_multimodal=is_multimodal,
++        )
++
++    def get_mrope_input_positions(
++        self,
++        input_tokens: list[int],
++        mm_features: list,
++    ) -> tuple[torch.Tensor, int]:
++        # PPU/vLLM-0.23 env adaptation: gpu_model_runner._init_mrope_positions
++        # asserts supports_mrope(model) on the OUTER registered model. The inner
++        # Qwen3-VL implements SupportsMRoPE, but this wrapper must expose it too.
++        # Delegate to the inner VLM (same pattern as forward/compute_logits above).
++        return self.vlm.get_mrope_input_positions(input_tokens, mm_features)
++
+     def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> set[str]:
+         """Load checkpoint weights into the VLM using the ReasoningVLA weight mapper."""
+         mapper = ReasoningVLAWeightMapper(self._orig_hf_config_for_mapper)

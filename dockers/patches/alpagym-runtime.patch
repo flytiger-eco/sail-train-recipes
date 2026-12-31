@@ -1,0 +1,349 @@
+diff --git a/packages/runtime/src/alpagym_runtime/alpasim/driver_server.py b/packages/runtime/src/alpagym_runtime/alpasim/driver_server.py
+index 04057af..6e6e0e4 100644
+--- a/packages/runtime/src/alpagym_runtime/alpasim/driver_server.py
++++ b/packages/runtime/src/alpagym_runtime/alpasim/driver_server.py
+@@ -2,7 +2,9 @@
+ # SPDX-License-Identifier: Apache-2.0
+
+ import logging
++import os
+ import threading
++import time
+ from concurrent import futures
+ from dataclasses import dataclass, field
+ from typing import Callable
+@@ -42,6 +44,8 @@ from alpagym_runtime.types import (
+
+ logger = logging.getLogger(__name__)
+
++_TIMING = os.environ.get("A15_LIFECYCLE_TIMING") == "1"
++
+
+ @dataclass(frozen=True)
+ class SessionRecord:
+@@ -64,6 +68,7 @@ class _Session:
+     ground_truth: GroundTruth | None = None
+     outputs: list[PolicyOutput] = field(default_factory=list)
+     executed_poses: list[EgoPose] = field(default_factory=list)
++    last_drive_end: float = 0.0
+
+     def consume_tick(self) -> tuple[int, TickBuffer]:
+         """Return the current tick and prepare the next tick buffer."""
+@@ -127,6 +132,8 @@ class EgodriverGrpcServicer:
+         random_seed = int(request.random_seed)
+         policy = self._policy_factory(session_uuid, calibration, random_seed)
+         session = _Session(calibration=calibration, policy=policy)
++        if _TIMING:
++            session.last_drive_end = time.perf_counter()
+         with self._sessions_lock:
+             self._sessions[session_uuid] = session
+         logger.info("Started AlpaGym driver session=%s seed=%d", session_uuid, random_seed)
+@@ -190,8 +197,10 @@ class EgodriverGrpcServicer:
+         context: grpc.ServicerContext,
+     ) -> DriveResponse:
+         """Run one policy tick for one AlpaSim session and record the I/O pair."""
++        t0 = time.perf_counter() if _TIMING else 0.0
+         with self._sessions_lock:
+             session = self._sessions[request.session_uuid]
++        observation_gap = t0 - session.last_drive_end if _TIMING else 0.0
+         step_index, snapshot = session.consume_tick()
+
+         # `policy_input_from_tick_buffer` and `drive_response_from_policy_output` carry
+@@ -209,10 +218,27 @@ class EgodriverGrpcServicer:
+             calibration=session.calibration,
+             tick_buffer=snapshot,
+         )
++        t1 = time.perf_counter() if _TIMING else 0.0
+         with timed_scope("driver/policy_step", category="compute_gpu_wall", gpu_snapshot=True):
+             policy_output = session.policy.step(policy_input)
++        t2 = time.perf_counter() if _TIMING else 0.0
+         session.record_step(policy_input, policy_output)
+-        return drive_response_from_policy_output(policy_input, policy_output)
++        response = drive_response_from_policy_output(policy_input, policy_output)
++        if _TIMING:
++            t3 = time.perf_counter()
++            session.last_drive_end = t3
++            logger.info(
++                "[A15ROLL][drive] session=%s step=%d observation_gap=%.6fs "
++                "input_build=%.6fs policy=%.6fs record_output=%.6fs total=%.6fs",
++                request.session_uuid,
++                step_index,
++                observation_gap,
++                t1 - t0,
++                t2 - t1,
++                t3 - t2,
++                t3 - t0,
++            )
++        return response
+
+     @measure_perf("driver/session_close", category="synchronization_wait")
+     def close_session(
+diff --git a/packages/runtime/src/alpagym_runtime/alpasim/proto_conversion.py b/packages/runtime/src/alpagym_runtime/alpasim/proto_conversion.py
+index a8dbefc..929494f 100644
+--- a/packages/runtime/src/alpagym_runtime/alpasim/proto_conversion.py
++++ b/packages/runtime/src/alpagym_runtime/alpasim/proto_conversion.py
+@@ -119,17 +119,21 @@ def drive_response_from_policy_output(
+             f"chosen_dt_us={tuple(chosen_dt_us.shape)}"
+         )
+
++    xyz_rows = chosen_xyz.detach().cpu().tolist()
++    quat_rows = chosen_quat.detach().cpu().tolist()
++    dt_us_rows = chosen_dt_us.detach().cpu().tolist()
++
+     response = DriveResponse()
+     time_now_us = int(policy_input.time_now_us)
+-    for i in range(horizon):
+-        pose_at_time = PoseAtTime(timestamp_us=time_now_us + int(chosen_dt_us[i].item()))
+-        pose_at_time.pose.vec.x = float(chosen_xyz[i, 0].item())
+-        pose_at_time.pose.vec.y = float(chosen_xyz[i, 1].item())
+-        pose_at_time.pose.vec.z = float(chosen_xyz[i, 2].item())
+-        pose_at_time.pose.quat.w = float(chosen_quat[i, 0].item())
+-        pose_at_time.pose.quat.x = float(chosen_quat[i, 1].item())
+-        pose_at_time.pose.quat.y = float(chosen_quat[i, 2].item())
+-        pose_at_time.pose.quat.z = float(chosen_quat[i, 3].item())
++    for xyz, quat, dt_us in zip(xyz_rows, quat_rows, dt_us_rows, strict=True):
++        pose_at_time = PoseAtTime(timestamp_us=time_now_us + int(dt_us))
++        pose_at_time.pose.vec.x = float(xyz[0])
++        pose_at_time.pose.vec.y = float(xyz[1])
++        pose_at_time.pose.vec.z = float(xyz[2])
++        pose_at_time.pose.quat.w = float(quat[0])
++        pose_at_time.pose.quat.x = float(quat[1])
++        pose_at_time.pose.quat.y = float(quat[2])
++        pose_at_time.pose.quat.z = float(quat[3])
+         response.trajectory.poses.append(pose_at_time)
+     return response
+
+diff --git a/packages/runtime/src/alpagym_runtime/alpasim/tests/test_proto_conversion.py b/packages/runtime/src/alpagym_runtime/alpasim/tests/test_proto_conversion.py
+index ffe6257..1818bd6 100644
+--- a/packages/runtime/src/alpagym_runtime/alpasim/tests/test_proto_conversion.py
++++ b/packages/runtime/src/alpagym_runtime/alpasim/tests/test_proto_conversion.py
+@@ -442,8 +442,10 @@ def test_ground_truth_from_proto_carries_trajectory_and_anchor_timestamp() -> No
+     assert ground_truth.ego_trajectory.poses[0].pose.vec.z == 7.0
+
+
+-def test_drive_response_from_policy_output_anchors_at_current_ego_pose() -> None:
+-    """Serializes policy-owned trajectory rows, including the current-pose row."""
++def test_drive_response_from_policy_output_anchors_at_current_ego_pose(
++    monkeypatch: pytest.MonkeyPatch,
++) -> None:
++    """Serializes policy-owned rows in bulk, without per-scalar tensor reads."""
+     policy_input = policy_input_from_tick_buffer(
+         step_index=0,
+         time_now_us=1_000,
+@@ -485,6 +487,10 @@ def test_drive_response_from_policy_output_anchors_at_current_ego_pose() -> None
+         chosen_dt_us=chosen_dt_us,
+     )
+
++    def unexpected_scalar_read(self: torch.Tensor) -> Any:
++        raise AssertionError(f"Unexpected per-scalar read from {tuple(self.shape)} tensor")
++
++    monkeypatch.setattr(torch.Tensor, "item", unexpected_scalar_read)
+     response = drive_response_from_policy_output(policy_input, output)
+
+     timestamps = [pose.timestamp_us for pose in response.trajectory.poses]
+diff --git a/packages/runtime/src/alpagym_runtime/cosmos/trainer.py b/packages/runtime/src/alpagym_runtime/cosmos/trainer.py
+index 71edf3e..3d63dfc 100644
+--- a/packages/runtime/src/alpagym_runtime/cosmos/trainer.py
++++ b/packages/runtime/src/alpagym_runtime/cosmos/trainer.py
+@@ -12,6 +12,7 @@ policy kind string. The cosmos entrypoint dispatches the data packer the same wa
+ import copy
+ import logging
+ import os
++import time
+ from typing import Any
+
+ import torch
+@@ -36,6 +37,8 @@ from alpagym_runtime.tensor_utils import to_device_recursive
+
+ logger = logging.getLogger(__name__)
+
++_TIMING = os.environ.get("A15_LIFECYCLE_TIMING") == "1"
++
+
+ def _load_run_config(config: _cosmos_config.Config) -> RunConfig:
+     """Return the resolved AlpaGym run config referenced by ``config``.
+@@ -173,6 +176,9 @@ class AlpagymGRPOTrainer(_grpo_trainer.GRPOTrainer):
+         Returns:
+             Dict of training metrics for Cosmos to log.
+         """
++        timing_start = time.perf_counter() if _TIMING else 0.0
++        if _TIMING:
++            self._timing_minibatches = []
+         logger.info(
+             "AlpaGym trainer step start current_step=%d total_steps=%d received_rollouts=%d "
+             "group_size=%d mini_batch=%d grpo_optimization_iterations=%d "
+@@ -192,13 +198,16 @@ class AlpagymGRPOTrainer(_grpo_trainer.GRPOTrainer):
+             train_batch_per_replica=int(self.config.train.train_batch_per_replica),
+             allowed_outdated_steps=self._allowed_outdated_steps,
+         )
++        timing_prepare = time.perf_counter() if _TIMING else 0.0
+         samples, advantages = self._prepare_training_data(rollouts)
++        prepare_s = time.perf_counter() - timing_prepare if _TIMING else 0.0
+         if not samples:
+             raise ValueError(
+                 "AlpaGym trainer step has no trainable samples after filtering: "
+                 f"current_step={current_step}"
+             )
+
++        timing_loop = time.perf_counter() if _TIMING else 0.0
+         (
+             total_loss,
+             total_kl,
+@@ -208,6 +217,7 @@ class AlpagymGRPOTrainer(_grpo_trainer.GRPOTrainer):
+             clip_fraction_sum,
+             grad_norm_sum,
+         ) = self._run_training_loop(samples, advantages, inter_policy_nccl)
++        loop_s = time.perf_counter() - timing_loop if _TIMING else 0.0
+         self.lr_schedulers.step()
+         if is_master_replica and do_save_checkpoint:
+             self._save_checkpoint(current_step, total_steps, remain_samples_num)
+@@ -258,6 +268,35 @@ class AlpagymGRPOTrainer(_grpo_trainer.GRPOTrainer):
+             float(metrics["train/grad_norm"]),
+             float(metrics["train/learning_rate"]),
+         )
++        if _TIMING:
++            rows = self._timing_minibatches
++            sums = {
++                key: sum(row[key] for row in rows)
++                for key in ("total", "collate_h2d", "forward", "loss", "zero",
++                            "backward", "reduce_opt", "metrics")
++            }
++            total_s = time.perf_counter() - timing_start
++            logger.info(
++                "[A15TRAIN][timing] step=%d total=%.6fs prepare=%.6fs loop=%.6fs "
++                "post=%.6fs batches=%d mb_total=%.6fs collate_h2d=%.6fs forward=%.6fs "
++                "loss=%.6fs zero=%.6fs backward=%.6fs reduce_opt=%.6fs metrics=%.6fs "
++                "loop_residual=%.6fs",
++                current_step,
++                total_s,
++                prepare_s,
++                loop_s,
++                total_s - prepare_s - loop_s,
++                len(rows),
++                sums["total"],
++                sums["collate_h2d"],
++                sums["forward"],
++                sums["loss"],
++                sums["zero"],
++                sums["backward"],
++                sums["reduce_opt"],
++                sums["metrics"],
++                loop_s - sums["total"],
++            )
+         return metrics
+
+     # ------------------------------------------------------------------
+@@ -396,11 +435,14 @@ class AlpagymGRPOTrainer(_grpo_trainer.GRPOTrainer):
+         Returns:
+             Tuple ``(loss, kl_value, ratio_max, ratio_min, clip_fraction)``.
+         """
++        t0 = time.perf_counter() if _TIMING else 0.0
+         minibatch = self.data_packer.policy_collate_fn(minibatch_samples)
+         is_padding = minibatch.training_signal.is_padding.to(self.device)
+         old_logprobs = minibatch.training_signal.old_logprobs.to(self.device)
+         advantages = minibatch_advantages.to(device=self.device, dtype=torch.float32)
++        t1 = time.perf_counter() if _TIMING else 0.0
+         new_logprobs, kl_div = self._forward_with_reference(minibatch.model_inputs)
++        t2 = time.perf_counter() if _TIMING else 0.0
+         assert_replay_shapes(new_logprobs, old_logprobs, advantages, kl_div)
+         policy_loss, ratio = compute_ppo_surrogate(
+             new_logprobs,
+@@ -417,12 +459,16 @@ class AlpagymGRPOTrainer(_grpo_trainer.GRPOTrainer):
+             device=self.device,
+         )
+         loss = policy_loss + kl_loss
++        t3 = time.perf_counter() if _TIMING else 0.0
+
+         self.optimizers.zero_grad()
++        t4 = time.perf_counter() if _TIMING else 0.0
+         loss.backward()
++        t5 = time.perf_counter() if _TIMING else 0.0
+         grad_norm = self.all_reduce_states(inter_policy_nccl)
++        t6 = time.perf_counter() if _TIMING else 0.0
+
+-        return self._minibatch_metrics(
++        result = self._minibatch_metrics(
+             policy_loss=policy_loss,
+             kl_loss=kl_loss,
+             ratio=ratio,
+@@ -432,6 +478,19 @@ class AlpagymGRPOTrainer(_grpo_trainer.GRPOTrainer):
+             new_logprobs=new_logprobs,
+             grad_norm=grad_norm,
+         )
++        if _TIMING:
++            t7 = time.perf_counter()
++            self._timing_minibatches.append({
++                "total": t7 - t0,
++                "collate_h2d": t1 - t0,
++                "forward": t2 - t1,
++                "loss": t3 - t2,
++                "zero": t4 - t3,
++                "backward": t5 - t4,
++                "reduce_opt": t6 - t5,
++                "metrics": t7 - t6,
++            })
++        return result
+
+     def _forward_with_reference(
+         self,
+diff --git a/packages/runtime/src/alpagym_runtime/policies/alpamayo/policy.py b/packages/runtime/src/alpagym_runtime/policies/alpamayo/policy.py
+index f2fda8b..549561a 100644
+--- a/packages/runtime/src/alpagym_runtime/policies/alpamayo/policy.py
++++ b/packages/runtime/src/alpagym_runtime/policies/alpamayo/policy.py
+@@ -4,6 +4,8 @@
+ """Alpamayo policy glue between buffers, inference, and trajectory selection."""
+
+ import logging
++import os
++import time
+ from bisect import bisect_left
+
+ import torch
+@@ -26,6 +28,8 @@ from .selectors import build_selector
+
+ logger = logging.getLogger(__name__)
+
++_TIMING = os.environ.get("A15_LIFECYCLE_TIMING") == "1"
++
+
+ class AlpamayoPolicy:
+     """Per-session Alpamayo policy implementing the `Policy` Protocol."""
+@@ -59,6 +63,8 @@ class AlpamayoPolicy:
+
+     def step(self, policy_input: PolicyInput) -> PolicyOutput:
+         """Run one drive tick: preprocess, infer, postprocess."""
++        t0 = time.perf_counter() if _TIMING else 0.0
++        step_index = self._inference_step_counter
+         seed: torch.Tensor | None = None
+         if self._config.inference.sampling.force_determinism:
+             session_seed = int(self._session_seed)
+@@ -70,13 +76,28 @@ class AlpamayoPolicy:
+         model_input = self._preprocess(policy_input, seed=seed)
+         if seed is not None:
+             self._inference_step_counter += 1
++        t1 = time.perf_counter() if _TIMING else 0.0
+         future = self._inference_engine.infer(model_input)
+         model_output = future.result()
+-        return self._postprocess(
++        t2 = time.perf_counter() if _TIMING else 0.0
++        output = self._postprocess(
+             model_output=model_output,
+             model_input=model_input,
+             policy_input=policy_input,
+         )
++        if _TIMING:
++            t3 = time.perf_counter()
++            logger.info(
++                "[A15ROLL][policy] session=%s step=%d preprocess=%.6fs "
++                "future_wait=%.6fs postprocess=%.6fs total=%.6fs",
++                self._session_uuid,
++                step_index,
++                t1 - t0,
++                t2 - t1,
++                t3 - t2,
++                t3 - t0,
++            )
++        return output
+
+     def close(self) -> None:
+         """Release per-session resources."""
