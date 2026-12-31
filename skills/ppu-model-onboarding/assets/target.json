@@ -1,0 +1,17 @@
+{
+  "updates": 20,
+  "config": {
+    "model": "sample-decoder-r1",
+    "weights": "real",
+    "checkpoint": "sample-r1",
+    "data": "synthetic",
+    "trainable": "all",
+    "blocks": 8,
+    "workers": 2,
+    "layout": "TP1 PP2 CP1",
+    "dtype": "bf16",
+    "backend": "eager",
+    "global_batch": 8,
+    "chunk": 512
+  }
+}

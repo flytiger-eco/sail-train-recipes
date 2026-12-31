@@ -84,12 +84,38 @@ python3 "$SKILL_DIR/scripts/check_megatron_layout.py" \
 Expect DP 4, computed batch 48 and no errors. Changing accumulation to 3
 gives 24. Replacing the second list with `4,5,6,7,8` must flag stage 1,
 local 0. Exit 1 means inconsistent inputs, 2 means invalid arguments.
-Omit both expert flags for dense models. Check the stage sizes against the
-intended partition separately. The script checks global order and coverage
-for the supplied sizes. Omit both block flags for virtual, shared or
-non-contiguous layouts and verify those mappings separately.
-The script cannot verify ownership, transfer dependencies, physical weights,
-memory fit or framework support. Use the scheduler's own rules for dynamic
+Omit both expert flags for dense models.
+
+Batch arithmetic alone leaves `model_constraints` at `not_checked`. Read
+the pinned layer constructor and forward pass. For each global block, list
+the source of each reused tensor or selection. If the runtime cannot send it
+across stages, add a `[producer, consumer]` pair to `same_stage`. Put blocks
+requiring stage-zero inputs in `first_stage`. Take `stage_sizes` from the
+planned split independently of the loader. Use zero-based IDs and omit
+inapplicable fields. For example, save this as `$RUN/rules.json`.
+
+```json
+{"first_stage":[3],"same_stage":[[2,3],[4,7]],"stage_sizes":[4,4]}
+```
+
+```sh
+python3 "$SKILL_DIR/scripts/check_megatron_layout.py" \
+  --world-size 16 --tp 2 --pp 2 --cp 1 --ep 4 --etp 1 \
+  --micro-batch 2 --accumulation 6 --global-batch 48 \
+  --layers 8 --stage-blocks 0,1,2,3 4,5,6,7 --constraints "$RUN/rules.json"
+```
+
+This split passes the supplied rules. Repeat with the earlier 3 + 5 split
+and the same rules. Expect three errors for size, block 3 placement and
+its dependency on block 2. Use a known bad split to test each new rule set.
+When a split fails, replan boundaries or sharding, recompute accumulation
+at fixed global batch and repeat before converting weights.
+
+The script checks only supplied constraints. Confirm completeness against
+the framework's own validator or a tiny model build. For virtual, shared or
+non-contiguous layouts omit the block and constraint flags and verify those
+mappings separately. Check ownership, actual transfers, physical weights
+and peak memory independently. Use the scheduler's own rules for dynamic
 batches and other frameworks.
 
 ## Audit the bridge independently

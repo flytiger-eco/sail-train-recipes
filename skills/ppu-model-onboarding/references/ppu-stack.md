@@ -32,7 +32,7 @@ the training stack. Keep raw output local and report only relevant fields.
 | --- | --- | --- |
 | New training environment | [Docker catalog](https://www.flytiger-eco.com/download?businessType=DOCKER) and [documentation](https://www.flytiger-eco.com/docs_center/doc_list/index.html) | Compare standalone framework images with `llm` bundles and workload-specific variants |
 | Add one dependency to an existing stack | [Package download center](https://www.flytiger-eco.com/download?businessType=PIP), then the [Python package index](https://pkg.flytiger-eco.com/artifactory/api/pypi/pypi_index/simple/) | Inspect the matching image's package list and release documentation |
-| Missing feature, source patch or exact implementation | [Public repositories](https://github.com/flytiger-eco) and the recipe's pinned revision | Check tags, release notes and commit history for the first compatible implementation |
+| Missing feature, source patch or exact implementation | The recipe pin and [component source](#resolve-source) | Check tags, release notes and commit history for the first compatible implementation |
 
 ### Resolve an image
 
@@ -92,10 +92,15 @@ owns the layer in question.
 | Layer | Public source |
 | --- | --- |
 | Tensor runtime and training extensions | [PyTorch](https://github.com/flytiger-eco/pytorch-for-sail), [Transformer Engine](https://github.com/flytiger-eco/TransformerEngine-for-sail) |
-| Distributed training | [Megatron-LM](https://github.com/flytiger-eco/Megatron-LM-for-sail) |
+| Megatron | [Megatron-LM-for-sail](https://github.com/flytiger-eco/Megatron-LM-for-sail) first. Use [NVIDIA Megatron-LM](https://github.com/NVIDIA/Megatron-LM) only for a confirmed gap. |
+| Swift | [Official ms-swift](https://github.com/modelscope/ms-swift) directly. Check the Megatron backend separately if used. |
 | RL training | [veRL](https://github.com/flytiger-eco/verl-for-sail), [slime](https://github.com/flytiger-eco/slime-for-sail) |
 | Rollout or inference used by the recipe | [vLLM](https://github.com/flytiger-eco/vllm-for-sail), [SGLang](https://github.com/flytiger-eco/sglang-for-sail) |
 
+For Megatron record the SAIL revision, missing capability or incompatibility,
+and the check that established it before falling back. A blocked lookup
+leaves support unknown. Compare the smallest upstream change with the PPU
+integration and verify it on the target stack before changing a pin.
 Copy verified repository links exactly. Record the exact tag or commit.
 Distinguish released code from development branches and snapshots. Verify that
 the revision matches the package or image using release metadata. If there
@@ -124,7 +129,7 @@ conflict and what evidence would resolve it.
 
 ### Worked example from a public recipe
 
-The [Qwen3.5 benchmark Dockerfile](https://github.com/flytiger-eco/sail-train-recipes/blob/b42b877b6670943cdfe539062696912c982153a7/dockers/Dockerfile.Qwen35)
+The [Qwen3.5 benchmark Dockerfile](https://github.com/flytiger-eco/sail-train-recipes/blob/26aaf98cec9f143a5e4891073311d1c85b70c1a8/benchmark/mcore/qwen3.5/Dockerfile)
 at that revision pins the following inputs. Treat them as a lookup example.
 Recheck availability and board support for each deployment.
 

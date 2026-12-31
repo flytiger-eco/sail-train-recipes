@@ -17,9 +17,28 @@ Do not wait for the whole port or a full checkpoint to test a changed block.
 
 Keep the project as the working directory. Set `SKILL_DIR` to the absolute
 directory containing this file. From the root of sail-train-recipes, use
-`SKILL_DIR="$PWD/skills/ppu-model-onboarding"`. The offline checks use
+`SKILL_DIR="$PWD/skills/ppu-model-onboarding"`. Both `.agents/skills` and
+`.claude/skills` point to this checkout's `skills/` directory. The offline checks use
 Python 3.9+ and the standard library. The optional device probe uses the
 job's installed PyTorch. Keep outputs local.
+
+For a port, start or resume the [experiment journal](references/experiment-journal.md)
+in a private directory outside the repository. Use the same `RUN` for the
+same model and goal. Set `FRAMEWORK` to `megatron`, `swift` or `other` and
+`GOAL` to the requested endpoint. Run from the controller, once per test.
+
+```sh
+JOURNAL="$SKILL_DIR/scripts/onboard.py"
+if test -f "${RUN:?Set a private run directory}/progress.sqlite3"; then
+  python3 "$JOURNAL" "$RUN" resume --history
+else
+  python3 "$JOURNAL" "$RUN" init --framework "${FRAMEWORK:?}" --goal "${GOAL:?}"
+fi
+```
+
+If a job is pending, locate it before starting another. The helper records
+decisions and checks evidence. **Run the actual test** with the approved
+launcher between `start` and `finish`. No journal command launches a job.
 
 ## Choose the starting point
 
@@ -32,7 +51,7 @@ job's installed PyTorch. Keep outputs local.
 | Feasibility only | Inspect config, stack, layout and memory on CPU | Report gaps, a capacity estimate or its missing inputs, and the next test |
 | New checkpoint format | [Map and verify the bridge](references/new-architecture-pitfalls.md#audit-the-bridge-independently) | Check strict loading and independent parity for the claimed scope |
 | Failed import, load, first step or scale-out | Locate the earliest failing rank and phase in [runtime triage](references/runtime-triage.md) | Reproduce the failure cheaply, then repeat the failed test with the fix |
-| Contribution to sail-train-recipes | Also read [repository conventions](references/recipe-delivery.md) | The scoped recipe, tests and docs match the repository |
+| Contribution to sail-train-recipes | Choose a [case template](references/recipe-delivery.md#choose-a-template-by-workload) under `benchmark/` or `best_practice/` | The case, its model guide and its tests agree on the launch and build paths |
 
 Reuse evidence only while its inputs still match. After a change, repeat the
 affected checks and their dependents. Do not restart a successful download or
@@ -46,17 +65,22 @@ conversion just to debug a launcher.
    and [check prerequisites for this run](#3-check-prerequisites-for-the-next-run).
    [Check placement and runtime](references/runtime-triage.md#preflight-the-environment)
    in the actual worker. A visible device alone grants no permission.
-2. **Get a first result.** If the stack is untested, run the relevant
+2. **Get a first result.** Check the [source order](#2-resolve-the-stack-when-needed)
+   before implementing a replacement. If the stack is untested, run the relevant
    [small probes](references/runtime-triage.md#probe-the-ppu-stack). Then run
    the smallest case that exercises the change on the PPU. Reproduce the
    old failure first when possible. If the model cannot build yet, test the
    risky operation in isolation while implementing the missing path.
    If no test reaches it, add a focused regression test to the customer's
    project and run it in the job. Confirm the intended backend executed.
+   Test a real block's forward and backward on synthetic inputs while
+   independent checkpoint, data and deployment work continues.
 3. **Edit and replay.** Find the [first failing phase and rank](references/runtime-triage.md#isolate-the-failure).
    Save the case, make one targeted change, verify the worker loaded it,
    and rerun with the same inputs, seed, precision, layout and tolerances.
    Inspect actual outputs, gradients or load coverage as applicable.
+   Log the first failure and the exact next test. For confirmed memory
+   failures, use `finish ... failed --oom` with the [failing phase](references/runtime-triage.md#isolate-the-failure).
    A new failure later in the run leaves that later phase open.
 4. **Advance on evidence.** After a pass, integrate the change into the
    real entry point and [increase coverage](#4-verify-the-requested-workload).
@@ -78,6 +102,14 @@ precision, trainable subset, PPU type/count and runtime versions from the
 request and project. Confirm only missing choices that affect correctness,
 cost or permission. Identify the requested end point, such as a proxy smoke,
 full-weight SFT, or a measured baseline. Keep missing evidence explicit.
+
+**Source order.** Inspect what the worker imports. For Megatron, start with
+[Megatron-LM-for-sail](https://github.com/flytiger-eco/Megatron-LM-for-sail).
+Only after documenting a verified gap consult
+[NVIDIA Megatron-LM](https://github.com/NVIDIA/Megatron-LM). For Swift go
+directly to [official ms-swift](https://github.com/modelscope/ms-swift).
+Apply the Megatron rule separately to its backend. Search implementations,
+aliases, tests and open and closed PRs before writing missing code.
 
 For a new environment, missing dependency or version conflict, consult the
 [public software guide](references/ppu-stack.md) before writing patches.
@@ -111,6 +143,8 @@ gaps. Stop there. Do not install, pull or launch.
    and optimizer memory on the heaviest rank before staging large weights.
    Use [the memory worksheet](references/runtime-triage.md#estimate-before-loading)
    and, for fixed-batch Megatron, the [layout check](references/new-architecture-pitfalls.md#prove-the-layout-before-converting).
+   Supply model-derived `--constraints` for cross-layer dependencies.
+   Treat `not_checked` as unresolved until independently checked.
 3. For a trusted local safetensors snapshot, run the bundled standard-library
    [inventory tool](scripts/inspect_checkpoint.py).
    Set `SNAPSHOT` to a local directory, index or single file.
@@ -160,6 +194,11 @@ A real subset covers only the layers tested. Full weights with frozen experts
 are partial-parameter training. A strict load and a finite loss can both pass
 with swapped layers. Without an independent comparison, mark parity pending.
 
+For a training goal, [pin the target and check the run](references/experiment-journal.md#check-the-training-result).
+Replay at least through the latest known failing update, including native
+logging and worker shutdown. Report the largest depth tested. An untested
+larger model may still fit.
+
 ## 5. Deliver the result
 
 Report the first failing device test, the change it motivated and the
@@ -181,3 +220,13 @@ before starting a separate tuning pass. Keep evidence local. Share only
 reviewed, sanitized summaries and portable commands using configuration
 variables. Exclude private identifiers, endpoints, credentials, host paths,
 raw logs, traces, datasets and weights from deliverables.
+
+**End a port with PPU findings**, even on a partial port. Run
+`python3 "$JOURNAL" "$RUN" report` (add `--result` for training).
+Review every failed attempt,
+summarize impact, repro, fix or workaround, and retest status by priority.
+If none were confirmed, say so. Then [ask the customer](references/experiment-journal.md#offer-a-contribution)
+whether to keep the result local, file an issue or contribute a PR to the
+relevant Flytiger or PPU component maintainer's public repository. Name the
+verified owner and repository in the question. Wait for approval of the
+destination and content before any external action.

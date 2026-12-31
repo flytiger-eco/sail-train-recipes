@@ -1,0 +1,21 @@
+{
+  "attempt": null,
+  "revision": null,
+  "config": {},
+  "worker_exits": [],
+  "updates": null,
+  "skipped": null,
+  "finite": null,
+  "parameters_updated": null,
+  "logging_ok": null,
+  "strict_load": null,
+  "parity": {
+    "revision": null,
+    "config": {},
+    "reference": null,
+    "tolerance": null,
+    "independent": null,
+    "outputs_ok": null,
+    "gradients_ok": null
+  }
+}

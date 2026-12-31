@@ -63,7 +63,29 @@ class PreflightTests(unittest.TestCase):
     def test_uneven_stages_and_expert_parallelism(self):
         result = self.layout("--ep", "4", "--etp", "1", "--layers", "8",
                              "--stage-blocks", "0,1,2", "3,4,5,6,7")
-        self.assertEqual(result, dict(dp=4, computed_global_batch=48, errors=[]))
+        self.assertEqual(result, dict(dp=4, computed_global_batch=48, errors=[],
+                                      model_constraints="not_checked"))
+
+    def constrained(self, rules, *stages, code=0):
+        (self.root / "rules.json").write_text(json.dumps(rules))
+        return self.layout("--layers", "8", "--stage-blocks", *stages,
+                           "--constraints", "rules.json", code=code)
+
+    def test_contiguous_blocks_can_break_model_dependencies(self):
+        rules = {"first_stage": [3], "same_stage": [[2, 3], [4, 7]], "stage_sizes": [4, 4]}
+        failed = self.constrained(rules, "0,1,2", "3,4,5,6,7", code=1)
+        self.assertEqual(len(failed["errors"]), 3)
+        self.assertEqual(failed["model_constraints"], "violated")
+        passed = self.constrained(rules, "0,1,2,3", "4,5,6,7")
+        self.assertEqual(passed["model_constraints"], "supplied_rules_passed")
+
+    def test_invalid_rules_cannot_silently_pass(self):
+        for rules in ({"same_stage": [[0, 8]]}, {"first_stage": [False]},
+                      {"same_stage": [[1]]}, {"first_stage": []},
+                      {"stage_sizes": [3, 4]}, {"typo": [1]}):
+            with self.subTest(rules=rules):
+                self.constrained(rules, "0,1,2,3", "4,5,6,7", code=2)
+        self.layout("--constraints", "missing.json", code=2)
 
     def test_wrong_batch_and_uniform_offset_fail_together(self):
         result = self.layout("--layers", "8", "--stage-blocks", "0,1,2", "4,5,6,7,8",

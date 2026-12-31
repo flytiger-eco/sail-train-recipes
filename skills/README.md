@@ -1,5 +1,7 @@
 # Agent skills
 
-Keep each skill in `skills/<name>/` with a `SKILL.md` entry point. Include `scripts/`, `references/` and `assets/` as needed. Link to the [model guides](../docs/README.md) and case launchers for training commands and defaults.
+[ppu-model-onboarding](ppu-model-onboarding/SKILL.md) helps you choose a PPU software stack, adapt a model and verify training. See the [case guide](ppu-model-onboarding/references/recipe-delivery.md) for examples.
 
-To install a skill, copy or symlink its entire directory into the skills directory your agent reads.
+Edit skills in `skills/<name>/`. Both `.agents/skills` and `.claude/skills` are relative symlinks to this directory. Keep symlinks enabled when checking out the repository.
+
+For use in another project, copy or symlink the entire skill folder, including `SKILL.md`, `scripts/`, `references/` and `assets/`. Keep training commands and defaults with the cases listed in the [model guides](../docs/README.md).

@@ -13,6 +13,13 @@ Write one line for the target, for example “revision R, text-only SFT, full
 weights, BF16, all parameters trainable, first two updates”. Preserve the
 requested endpoint. A dry run, a proxy and a full model are different results.
 
+Before creating a new module, check the [component source](ppu-stack.md#resolve-source).
+Search the model family, older names, one distinctive config key and the
+operation itself. Check registrations, examples, unit tests, release tags
+and open and closed PRs. Compare the smallest matching test with the worker
+pin. A proposed implementation may never have shipped. Run a matching
+test on the assigned PPU first and save the earliest divergence.
+
 Follow imports and call sites from the selected entry point. Record the
 actual file and symbol at each changed boundary. Search for a known working
 variant and a field that differs in the new model. A registration can be

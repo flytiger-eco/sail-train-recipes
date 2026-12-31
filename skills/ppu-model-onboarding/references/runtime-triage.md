@@ -102,10 +102,17 @@ assumptions or collective settings from a different PPU model.
 
 ## Isolate the failure
 
+For an allocator failure use the [journal](experiment-journal.md#record-one-test)
+with `--oom load`, `--oom forward`, `--oom backward` or `--oom optimizer`.
+Follow one returned `memory_tests` item at a time. Compare per-rank peaks
+and correctness before keeping the change. A timeout, device fault or
+killed worker alone does not identify an OOM. Leave the cause open.
+
 | Symptom | Discriminating check | Smallest useful next test |
 | --- | --- | --- |
 | Only some workers progress | Align timestamps for all ranks. Check the first exception, worker exit, CPU compile activity, I/O and the rank that emits step metrics, often the last pipeline stage. | Test a tiny collective in the same runtime. If compilation is active, warm a representative shape or try a supported eager path. Avoid increasing timeouts blindly. |
 | OOM before the first forward | Separate checkpoint staging, module construction and distributed wrapping. Check dequantization, full gradient buffers and replicated tables. | Load one representative partition or test wrapping alone. Check actual sharding and allocated dtypes after framework validation. |
+| OOM during backward | Compare saved activations, recomputed temporaries and gradient bucket allocation times on the failing rank. | Isolate one backward with the same packing, dtype and sharding. Verify gradient parity after each memory change. |
 | OOM on first optimizer update | Check lazy moments, master parameters, flat buffers and offload staging. | Try supported optimizer sharding or approved CPU offload with host headroom. Verify optimizer type, precision and update parity. |
 | OOM inside attention despite recomputation | Match the failed allocation in bytes to a gather, logits or mask shape. Outer recomputation can still recreate the full temporary. | If the operation allows independent query rows, test query chunks with intact key context, masks and positions. Bound saved intermediates per chunk. Compare outputs and gradients at the exact chunk size, including a short tail. |
 | Recompute rejected or ineffective | Check combinations with packed metadata, context parallelism and multi-token prediction in the pinned code. A uniform group size of one can recompute every layer. | Run a tiny case with those exact options before loading weights. Verify the effective policy at each stage and measure the peak again. |

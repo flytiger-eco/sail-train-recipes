@@ -20,13 +20,19 @@ def reject_constant(value):
     raise ValueError(f"invalid JSON number {value}")
 
 
-def read_config(path):
-    with path.open(encoding="utf-8") as stream:
-        obj = json.load(stream, object_pairs_hook=unique_keys,
-                        parse_float=Decimal, parse_constant=reject_constant)
+def parse_config(raw):
+    try:
+        obj = json.loads(raw, object_pairs_hook=unique_keys,
+                         parse_float=Decimal, parse_constant=reject_constant)
+    except InvalidOperation as error:
+        raise ValueError("invalid decimal") from error
     if not isinstance(obj, dict) or not obj:
         raise ValueError("expected a nonempty JSON object")
     return obj
+
+
+def read_config(path):
+    return parse_config(path.read_text(encoding="utf-8"))
 
 
 def compare(expected, actual, path):
@@ -59,7 +65,7 @@ def main():
         expected = read_config(args.expected)
         actual = read_config(args.actual)
         differences = list(compare(expected, actual, []))
-    except (OSError, ValueError, InvalidOperation, RecursionError) as error:
+    except (OSError, ValueError, RecursionError) as error:
         print(f"Cannot compare configs: {error}", file=sys.stderr)
         return 2
     # Report paths only. Config values can contain private deployment details.
