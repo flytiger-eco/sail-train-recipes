@@ -106,8 +106,8 @@ jobs:
       - name: Build Wan2.2 image
         uses: docker/build-push-action@v6
         with:
-          context: .
-          file: dockers/Dockerfile.Wan2.2
+          context: benchmark/videox_fun/wan2.2
+          file: benchmark/videox_fun/wan2.2/Dockerfile
           platforms: linux/amd64
           load: ${{ steps.meta.outputs.push != 'true' }}
           push: ${{ steps.meta.outputs.push == 'true' }}

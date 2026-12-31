@@ -90,8 +90,8 @@ jobs:
       - name: Build Qwen3-Omni image
         uses: docker/build-push-action@v6
         with:
-          context: .
-          file: dockers/Dockerfile.Qwen3Omni
+          context: best_practice/sft/qwen3_omni
+          file: best_practice/sft/qwen3_omni/Dockerfile
           platforms: linux/amd64
           load: ${{ steps.meta.outputs.push != 'true' }}
           push: ${{ steps.meta.outputs.push == 'true' }}

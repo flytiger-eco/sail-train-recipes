@@ -18,7 +18,7 @@ class OptimizationModeTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.recipe = Path(self.tmp.name) / 'qwen3.5'
-        shutil.copytree(ROOT / 'best_practice/qwen3.5/benchmark', self.recipe)
+        shutil.copytree(ROOT / 'benchmark/mcore/qwen3.5', self.recipe)
 
     def upstream(self):
         path = self.recipe / 'internal/common.sh'
@@ -58,7 +58,7 @@ class OptimizationModeTests(unittest.TestCase):
                 yield ' '.join([*shared, line])
 
     def test_published_benchmarks(self):
-        docs = ROOT / 'docs/qwen3.5'
+        docs = ROOT / 'benchmark/mcore/qwen3.5/docs'
         with (docs / 'performance.csv').open(newline='') as source:
             rows = list(csv.DictReader(source))
         pending = {(r['model'], r['sequence'], r['images']): r for r in rows}

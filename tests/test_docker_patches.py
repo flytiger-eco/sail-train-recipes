@@ -10,11 +10,11 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PATCHES = ROOT / "dockers" / "patches"
-DOCKERFILES = sorted((ROOT / "dockers").glob("Dockerfile*"))
+RECIPE_ROOTS = (ROOT / "benchmark", ROOT / "best_practice")
+DOCKERFILES = sorted(path for root in RECIPE_ROOTS for path in root.glob("*/*/Dockerfile"))
 
 HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
-PATCH_SOURCE = re.compile(r"COPY\s+dockers/patches/(\S+)")
+PATCH_SOURCE = re.compile(r"COPY\s+patches/(\S+)")
 
 
 def _hunks(lines):
@@ -68,7 +68,7 @@ def validate(text):
 
 class PatchStructureTests(unittest.TestCase):
     def test_hunk_headers_match_their_bodies(self):
-        patches = sorted(PATCHES.glob("*.patch"))
+        patches = sorted(path for root in RECIPE_ROOTS for path in root.glob("*/*/patches/*.patch"))
         self.assertTrue(patches)
         problems = [f"{path.name}: {problem}" for path in patches if path.stat().st_size
                     for problem in validate(path.read_text())]
@@ -92,7 +92,7 @@ class PatchStructureTests(unittest.TestCase):
         for dockerfile in DOCKERFILES:
             text = dockerfile.read_text()
             for name in PATCH_SOURCE.findall(text):
-                path = PATCHES / name
+                path = dockerfile.parent / "patches" / name
                 if path.is_file() and not path.stat().st_size and f"-s /tmp/{name}" not in text:
                     unguarded.append(f"{dockerfile.name} 应用了空补丁却未用 [ -s /tmp/{name} ] 保护")
         self.assertEqual(unguarded, [])
@@ -101,7 +101,7 @@ class PatchStructureTests(unittest.TestCase):
         missing = []
         for dockerfile in DOCKERFILES:
             for name in PATCH_SOURCE.findall(dockerfile.read_text()):
-                if not (PATCHES / name).is_file():
+                if not (dockerfile.parent / "patches" / name).is_file():
                     missing.append(f"{dockerfile.name} 引用缺失补丁 {name}")
         self.assertEqual(missing, [])
 
