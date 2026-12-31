@@ -1,11 +1,12 @@
 FROM pkg.flytiger-eco.com/docker_release/llm:sdk2.2.0-pytorch2.10.0-ubuntu24.04-cuda13.0-py312-20261008
+ARG PACKAGE_INDEX=https://mirrors.aliyun.com/pypi/simple/
 
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
-    PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple/
+    PIP_INDEX_URL=${PACKAGE_INDEX}
 
 WORKDIR /workspace
 
@@ -75,6 +76,7 @@ REQUIREMENTS
 # src/ uses hatchling, alpamayo2/ uses uv_build, recipes/alpamayo2_sft/ uses setuptools.
 RUN /usr/local/bin/python3 -m venv --system-site-packages /opt/venv_alpamayo2 \
     && VP=/opt/venv_alpamayo2/bin/python \
+    && export PATH="/opt/venv_alpamayo2/bin:$PATH" \
     && $VP -m pip install --upgrade pip setuptools wheel \
     && $VP -m pip install -c /tmp/constraints.txt hatchling==1.32.4 uv-build==0.9.30 editables \
     && $VP -m pip install -c /tmp/constraints.txt -r /tmp/requirements.txt \

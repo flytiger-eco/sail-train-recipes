@@ -14,6 +14,25 @@ adds a set of Zhenwu-tuned runtime optimizations.
 > time. The optimizations themselves are runtime monkey-patches registered through hydra callbacks,
 > so the pinned upstream commits stay byte-for-byte intact.
 
+## Eight-card SDPA smoke test
+
+For a short comparison, run this in the training image from the repository root with the model,
+PAI data and writable output paths set as below. Use a fresh output directory.
+
+```bash
+MODEL_PATH=/model DATA_PATH=/pai OUTPUT_DIR=/runs/super-short \
+NUM_GPUS=8 TRAIN_CHUNKS=0-1 VAL_CHUNKS=1-2 GRAD_ACCUM=1 STOP_AFTER=12 \
+LOGGING_STEPS=1 SAVE_CKPT=0 DATALOADER_NUM_WORKERS=2 CKPT_LAYERS=48 \
+ATTN_IMPL=sdpa VISION_FA3_VARLEN=0 TE_RMSNORM=0 LIGER_SWIGLU=0 TRITON_ROPE=0 \
+bash best_practice/alpamayo/alpamayo2/Alpamayo2Super/train_alpamayo2_super_full.sh
+```
+
+On eight M890 cards, model revision `42485540dd2c60e0784505401b6dac3bede4a06a` completed
+12 updates in 306 seconds including startup. Rank 0 recorded a median step window of 8.0641 s
+over steps 5–12 (global batch 8, 0.992 samples/s), peak reserved memory of 127.820 GiB
+and final training loss of 1.7909. This run retained the original scheduler and stopped early.
+The tuned runs below use different kernels and batch sizes. No validation accuracy was measured here.
+
 ## Files
 
 | File | Description |
@@ -66,8 +85,12 @@ compiled stack (torch 2.10 / FA3 / TE 2.16 / triton 3.6) so nothing is rebuilt o
 # Run from the repo root of sail-train-recipes
 docker build -f dockers/Dockerfile.Alpamayo2Super -t alpamayo2-super:zhenwu .
 
-# Single node (8 GPU)
-docker run --gpus all --ipc=host --network=host \
+# Single node (8 M890). Use Bash on a host with the alixpu device nodes.
+devices=()
+for d in /dev/alixpu /dev/alixpu_ctl /dev/alixpu_ppu{0..7}; do
+  devices+=(--device "$d")
+done
+docker run "${devices[@]}" --ipc=host --network=host \
   --ulimit memlock=-1:-1 --ulimit stack=67108864 --init -dt \
   -v /path/to/models:/models -v /path/to/data:/data \
   -v "$PWD/best_practice/alpamayo/alpamayo2/Alpamayo2Super:/recipe:ro" \
@@ -79,7 +102,8 @@ For **dual-node RDMA**, additionally pass the InfiniBand devices and lock memory
 collectives use RDMA instead of falling back to TCP (about 6x slower):
 
 ```bash
-docker run --gpus all --ipc=host --network=host \
+# Use the devices array from the single-node example on each host.
+docker run "${devices[@]}" --ipc=host --network=host \
   --device=/dev/infiniband --cap-add=IPC_LOCK \
   --ulimit memlock=-1:-1 --ulimit stack=67108864 --init -dt \
   -v /path/to/models:/models -v /path/to/data:/data -v /shared:/shared \
