@@ -2,6 +2,8 @@
 ARG BASE_IMAGE=pkg.flytiger-eco.com/docker_release/pytorch:sdk2.2.0-2.10.0-ubuntu24.04-cuda13.0-py312-20261001
 FROM ${BASE_IMAGE}
 
+ARG PYPI_INDEX_URL=https://pypi.org/simple/
+
 ARG COSMOS_REPO=https://github.com/NVIDIA/cosmos-framework.git
 ARG COSMOS_REF=300faa14daab3910be9d303c31708a0a1d6e4371
 # Optional Git LFS endpoint for the Cosmos checkout only (e.g. when COSMOS_REPO is a plain Git mirror
@@ -12,15 +14,17 @@ ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
-    PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple/ \
+    PIP_INDEX_URL=${PYPI_INDEX_URL} \
     PYTORCH_ENABLE_PPU_ELEMENTWISE_OPT=1 \
     I4_ATTN_BACKENDS=flash3 \
     COSMOS_FRAMEWORK_ROOT=/workspace/cosmos-framework
 
 SHELL ["/bin/bash", "-lc"]
 
-RUN sed -i -E 's|^URIs:.*|URIs: https://mirrors.aliyun.com/ubuntu/|' \
-        /etc/apt/sources.list.d/ubuntu.sources \
+ARG APT_MIRROR=https://archive.ubuntu.com/ubuntu/
+RUN sources=/etc/apt/sources.list.d/ubuntu.sources \
+    && awk '/^URIs:/ { $0 = "URIs: " ENVIRON["APT_MIRROR"] } 1' "$sources" > "$sources.tmp" \
+    && mv "$sources.tmp" "$sources" \
     && apt-get update \
     && apt-get install -y --no-install-recommends ffmpeg git git-lfs \
     && rm -rf /var/lib/apt/lists/*

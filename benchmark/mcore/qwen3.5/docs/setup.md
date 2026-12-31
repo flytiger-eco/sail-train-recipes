@@ -8,12 +8,21 @@ For packed conversations, follow the [Megatron-Bridge guide](../../../../best_pr
 ## Build and run
 
 Build the [M890 image](../Dockerfile) from `benchmark/mcore/qwen3.5`.
+Local and CD builds compile Transformer Engine with four parallel jobs by default.
+
+```bash
+docker build -f Dockerfile -t ppu-qwen35:M890 .
+```
+
+To override the default, pass a positive integer as a build argument.
+For example, on a host with enough memory for eight jobs, use
+`docker build --build-arg MAX_JOBS=8 -t ppu-qwen35:M890 .`.
+
 Use the same image and source revision on each node. Set `MODEL_ROOT` to a directory
 containing the Hugging Face model folders, such as `Qwen3.5-2B`.
 This example uses a privileged container on a dedicated training host.
 
 ```bash
-docker build -f Dockerfile -t ppu-qwen35:M890 .
 docker run -it --privileged --network host --ipc host --init \
   --ulimit memlock=-1 --ulimit stack=67108864 \
   -v /etc/environment:/etc/environment:ro \

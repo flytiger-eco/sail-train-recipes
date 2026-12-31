@@ -33,7 +33,9 @@ DOCKER_BUILDKIT=0 docker build --network=host \
   -t ppu-cosmos3:M890 .
 ```
 
-The Dockerfile explicitly uses Alibaba Cloud mirrors for Ubuntu and PyPI. If the FlyTiger tag above has not yet been published to the current registry, replace only `BASE_IMAGE` with a compatible base image containing the SAIL SDK, PyTorch, Python, and CUDA.
+The build defaults to the Ubuntu archive and PyPI. To use local mirrors, set
+[`APT_MIRROR` and `PYPI_INDEX_URL`](../../../README.md#choose-package-mirrors).
+If the FlyTiger tag above has not yet been published to the current registry, replace only `BASE_IMAGE` with a compatible base image containing the SAIL SDK, PyTorch, Python, and CUDA.
 
 ## Create the Container
 

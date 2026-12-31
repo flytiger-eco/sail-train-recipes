@@ -1,0 +1,55 @@
+name: CI Pipeline
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, edited]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  precheck:
+    name: Pre-check
+    uses: flytiger-eco/.github/.github/workflows/user-precheck.yml@main
+
+  ai-code-review:
+    name: AI Code Review (Copilot Gate)
+    needs: precheck
+    uses: flytiger-eco/.github/.github/workflows/ai-code-review.yml@main
+    secrets: inherit
+
+  validate:
+    name: Recipe checks (CPU)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check cases, patches, syntax and supported dry runs
+        run: python -m unittest discover -s tests -v
+      - name: Validate build plans and contributor test records
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: ruby tools/ci/recipes.rb pr
+
+  recipe-ci:
+    name: Recipe CI
+    needs: [precheck, validate]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require successful precheck and recipe validation
+        env:
+          PRECHECK: ${{ needs.precheck.result }}
+          VALIDATION: ${{ needs.validate.result }}
+        run: test "$PRECHECK" = success && test "$VALIDATION" = success

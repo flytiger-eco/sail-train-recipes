@@ -5,6 +5,8 @@
 ARG BASE_IMAGE
 FROM ${BASE_IMAGE} AS fastwam-source
 
+ARG PYPI_INDEX_URL=https://pypi.org/simple/
+
 ARG FASTWAM_REPO=https://github.com/yuantianyuan01/FastWAM.git
 ARG FASTWAM_REF=7faa71108368fbb3b6885649f112af607427a2d4
 
@@ -12,7 +14,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
-    PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple/ \
+    PIP_INDEX_URL=${PYPI_INDEX_URL} \
     FASTWAM_ROOT=/workspace/FastWAM
 
 SHELL ["/bin/bash", "-lc"]
@@ -29,8 +31,10 @@ RUN printf '%s\n' \
     && chmod 0644 /etc/profile.d/zz-fastwam-ffmpeg.sh \
     && bash -lc 'case ":${LD_LIBRARY_PATH}:" in *:/opt/ffmpeg7/lib:*) echo "ffmpeg7 path still present" >&2; exit 1;; esac; echo "ffmpeg7 stripped from login-shell LD_LIBRARY_PATH"'
 
-RUN sed -i -E 's|^URIs:.*|URIs: https://mirrors.aliyun.com/ubuntu/|' \
-        /etc/apt/sources.list.d/ubuntu.sources \
+ARG APT_MIRROR=https://archive.ubuntu.com/ubuntu/
+RUN sources=/etc/apt/sources.list.d/ubuntu.sources \
+    && awk '/^URIs:/ { $0 = "URIs: " ENVIRON["APT_MIRROR"] } 1' "$sources" > "$sources.tmp" \
+    && mv "$sources.tmp" "$sources" \
     && apt-get update \
     && apt-get install -y --no-install-recommends \
         ffmpeg git git-lfs libnuma1 libgl1 libglib2.0-0 \
@@ -59,6 +63,8 @@ PY
 
 FROM fastwam-source AS fastwam
 
+ARG PYTORCH_CPU_INDEX_URL=https://download.pytorch.org/whl/cpu
+
 # Do not download PPU wheels from unverified sources; validate and protect the image's stack.
 # The reference base image ships torchcodec 0.15.0 (PPU build) and no DeepSpeed;
 # install the official CPU TorchCodec and PPU-compatible DeepSpeed before app deps.
@@ -73,7 +79,7 @@ import torch
 assert sys.version_info[:2] == (3, 12), sys.version
 assert torch.__version__ == "2.13.0", torch.__version__
 subprocess.check_call([sys.executable, "-m", "pip", "install", "--no-input",
-                       "--index-url", "https://download.pytorch.org/whl/cpu",
+                       "--index-url", os.environ["PYTORCH_CPU_INDEX_URL"],
                        "torchcodec==0.17.0+cpu"])
 subprocess.check_call([sys.executable, "-m", "pip", "install", "--no-input",
                        "deepspeed==0.18.7"])

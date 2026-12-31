@@ -18,6 +18,8 @@
 ARG SLIME_IMAGE_TAG=pkg.flytiger-eco.com/docker_release/pytorch:sdk2.2.1-2.11.0-ubuntu24.04-cuda13.0-slime0.4.0-py312-20261111
 FROM ${SLIME_IMAGE_TAG}
 
+ARG PYPI_INDEX_URL=https://pypi.org/simple/
+
 ARG GIT_PROXY=""
 ARG GIT_SSL_VERIFY="true"
 
@@ -26,7 +28,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
-    PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple/
+    PIP_INDEX_URL=${PYPI_INDEX_URL}
 
 # Editable source trees baked into the base image.
 ENV SLIME_ROOT=/root/slime \
