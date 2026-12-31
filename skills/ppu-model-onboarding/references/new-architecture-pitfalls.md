@@ -171,6 +171,45 @@ verify the new load plan and rerun parity and native logging. For resume
 support, also restore optimizer, scheduler, step, random state and data
 position. Compare the next update with an uninterrupted control.
 
+## Account for every source tensor
+
+When a strict load reports extra keys, compare the checkpoint inventory
+with the source module's parameters and buffers at the pinned revision.
+Some releases save causal masks, masking constants or rotary frequencies
+that a newer loader recreates. A name ending in `bias` can also be a learned
+weight. Never filter all tensors with a matching suffix or disable strict
+loading. Preserve the original failure as a regression test.
+
+1. Trace each source name actually read for a target parameter or persistent
+   buffer. Record a split or reused source once. Collect the union across
+   ranks and check destination coverage separately.
+2. For each regenerated buffer, verify the full name, type, shape and
+   contents against the implementation. Compare the actual triangle and
+   mask convention, scalar or frequency values. If a buffer differs,
+   resolve it before training. Never use the same filter to drop unknown
+   keys from both the loader and the reference.
+3. Export the loader trace as `$RUN/coverage.json`. Use the shape and
+   safetensors dtype of the original buffer and a local comparison record.
+
+```json
+{
+  "loaded": ["unit.weight", "unit.bias"],
+  "regenerated": {
+    "unit.mask": {"shape":[2,2],"dtype":"BOOL","verified":true,"evidence":"mask test, all four entries equal"}
+  }
+}
+```
+
+```sh
+python3 "$SKILL_DIR/scripts/inspect_checkpoint.py" "$SNAPSHOT" --coverage "$RUN/coverage.json"
+```
+
+Exit 1 flags missing or unknown names, invalid buffer records or inventory
+errors. Exit 0 checks the supplied trace against headers only. Inspect the
+value comparisons and strict target load independently. In a negative
+control, swap each pair **once** and assert that the fixture actually
+changed before expecting the comparison to fail.
+
 ## Decide which files each node needs
 
 Use the actual reader's load plan for the **target** topology. With shared

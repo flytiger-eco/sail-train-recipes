@@ -55,6 +55,33 @@ class CheckpointInventoryTests(unittest.TestCase):
         self.assertEqual(report["unchecked_dtypes"], ["CUSTOM"])
         self.assertEqual(report["tensor_count"], 2)
 
+    def test_regenerated_buffers_need_exact_keys_geometry_and_evidence(self):
+        self.shard("model.safetensors", {
+            "layer.weight": dict(dtype="F32", shape=[2], data_offsets=[0, 8]),
+            "layer.mask": dict(dtype="BOOL", shape=[2, 2], data_offsets=[8, 12]),
+            "output.mask": dict(dtype="F32", shape=[], data_offsets=[12, 16])}, 16)
+        file = self.root / "trace.json"
+        record = dict(shape=[2, 2], dtype="BOOL", verified=True, evidence="matched eager mask")
+
+        def check(loaded, buffers, code):
+            file.write_text(json.dumps(dict(loaded=loaded, regenerated=buffers)))
+            p = subprocess.run([sys.executable, str(SCRIPT), str(self.root), "--coverage", str(file)],
+                               capture_output=True, text=True)
+            self.assertEqual(p.returncode, code, p.stderr or p.stdout)
+            return json.loads(p.stdout)["coverage"]
+
+        loaded = ["layer.weight", "output.mask"]
+        ok = check(loaded, {"layer.mask": record}, 0)
+        self.assertEqual((ok["loaded"], ok["regenerated"]), (2, 1))
+        gaps = check(["layer.weight"], {"*.mask": record}, 1)
+        self.assertEqual(gaps["unaccounted"], ["layer.mask", "output.mask"])
+        self.assertEqual(gaps["unknown"], ["*.mask"])
+        for bad in (dict(record, shape=[4]), dict(record, dtype="U8"),
+                    dict(record, verified=1), dict(record, evidence=" ")):
+            self.assertEqual(check(loaded, {"layer.mask": bad}, 1)["invalid_buffers"], ["layer.mask"])
+        file.write_text(json.dumps(dict(loaded=loaded, regenerated={"output.mask": record})))
+        self.assertIn("disjoint", self.inspect("--coverage", str(file), fails=True))
+
     def test_index_only_reports_all_missing_shards_without_reading_payloads(self):
         self.index.write_text(json.dumps({"weight_map": {
             "a": "x.safetensors", "b": "y.safetensors",

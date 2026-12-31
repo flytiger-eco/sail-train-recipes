@@ -14,6 +14,9 @@ permission to download data, allocate devices, change shared software or publish
 the first relevant test is ready.** Run it, inspect the result, change one
 thing and rerun the same case. Keep going within the agreed scope and time.
 Do not wait for the whole port or a full checkpoint to test a changed block.
+If the execution environment returns logs only after exit, send a small
+first test, then use the result to choose the next one. A single script
+can expose separate probe, load, parity and training modes.
 
 Keep the project as the working directory. Set `SKILL_DIR` to the absolute
 directory containing this file. From the root of sail-train-recipes, use
@@ -73,6 +76,11 @@ conversion just to debug a launcher.
    risky operation in isolation while implementing the missing path.
    If no test reaches it, add a focused regression test to the customer's
    project and run it in the job. Confirm the intended backend executed.
+   Before writing a decoder, inspect the worker's local registry. For a
+   Transformers snapshot run `python3 "$SKILL_DIR/scripts/find_transformers_provider.py" "$SNAPSHOT"`
+   there with `SNAPSHOT` set to the local model directory or config file.
+   Test a matching implementation with a small load, forward and
+   backward. Record the specific gap before replacing a supported path.
    Test a real block's forward and backward on synthetic inputs while
    independent checkpoint, data and deployment work continues.
 3. **Edit and replay.** Find the [first failing phase and rank](references/runtime-triage.md#isolate-the-failure).
@@ -125,6 +133,10 @@ gaps. Stop there. Do not install, pull or launch.
   Match the host driver, PPU SDK, framework build, communication library and
   operator packages to the deployment. Check **imported** files against the
   intended pins and patches. Reuse a compatible public PPU image where possible.
+- For a local Transformers snapshot and an installed Transformers runtime,
+  use the [provider lookup](references/first-change.md#1-trace-the-actual-path)
+  in the worker before implementing a substitute. A registry match is a
+  candidate for a small load and execution test.
 - Search the pinned providers, tests and upstream implementations. For each
   gap record **reuse, configure, port or implement**, the reason and the
   cheapest test. A working spec or config translation can eliminate a port.
@@ -161,6 +173,9 @@ gaps. Stop there. Do not install, pull or launch.
    With just a safetensors index, add `--index-only` to list referenced
    files and all missing shards (exit 1 if any are missing). Even exit 0 in
    that mode proves only file presence. Run the full check once staged.
+   Before rewriting a loader, distinguish learned weights from saved
+   runtime buffers. Check all source names with the
+   [loader trace](references/new-architecture-pitfalls.md#account-for-every-source-tensor).
    For other formats use the pinned reader's metadata API.
 4. Test config translation, invalid layouts and custom math on CPU where feasible.
    Compare forward and backward against an independent small reference. Report
@@ -194,7 +209,15 @@ A real subset covers only the layers tested. Full weights with frozen experts
 are partial-parameter training. A strict load and a finite loss can both pass
 with swapped layers. Without an independent comparison, mark parity pending.
 
-For a training goal, [pin the target and check the run](references/experiment-journal.md#check-the-training-result).
+For a training goal, [pin the target and numeric limits](references/experiment-journal.md#check-the-training-result)
+**before the first comparison**. Use `check-parity` on the pending attempt
+to catch misses before training. Keep the original limits after a
+failure. Changing the reference, precision or tolerance starts a separate
+experiment. Explain which original checks still fail.
+Use the same input shape and candidate precision for the main output
+and gradient comparisons as for training. Keep smaller cases and higher
+precision checks as supplementary evidence. Collect exit codes outside
+the worker after it stops. Pass them to `finish --worker-exits`.
 Replay at least through the latest known failing update, including native
 logging and worker shutdown. Report the largest depth tested. An untested
 larger model may still fit.

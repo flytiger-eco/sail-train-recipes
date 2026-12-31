@@ -2,7 +2,7 @@
   "attempt": null,
   "revision": null,
   "config": {},
-  "worker_exits": [],
+  "shape": [],
   "updates": null,
   "skipped": null,
   "finite": null,
@@ -12,8 +12,11 @@
   "parity": {
     "revision": null,
     "config": {},
+    "shape": [],
+    "output_dtype": null,
+    "gradient_dtype": null,
     "reference": null,
-    "tolerance": null,
+    "metrics": {"output.relative_l2": null, "gradient.cosine": null},
     "independent": null,
     "outputs_ok": null,
     "gradients_ok": null

@@ -64,6 +64,16 @@ subset. Do not silently replace a full-size preset with a smaller one.
   Leave other jobs untouched. Record per-rank exits and use fresh output
   locations for retries.
 
+Run the bundled probe in a fresh process **before** the first inline
+`torch.cuda.is_available()` call on an unfamiliar stack. On POSIX it checks
+that the effective UID resolves in the container's user database before
+importing PyTorch. Some builds can crash during device discovery when it
+doesn't. If this check fails, use an approved mapped non-root identity
+with access to the assigned device and writable output directory. Repeat
+with the same image and card when available. Record any difference as an
+environment finding. A crash alone cannot establish its cause. The CLI
+routes native diagnostics to stderr so stdout contains just the JSON result.
+
 ## Probe the PPU stack
 
 Use only the checks that apply to the workload, inside the authorized job
@@ -125,6 +135,33 @@ A persistent cache must be compatible with the software, architecture and
 build options. Detect success from completed steps, expected parameter updates
 and all worker exits. A log line about an optional checkpoint being skipped
 does not establish that an optimizer update was skipped.
+
+### When a numerical check fails
+
+1. Preserve the failing inputs, checkpoint, masks, labels, loss reduction,
+   upstream gradient, precision and original limits. Inspect the **first**
+   divergent tensor and layer. Compare output, loss and parameter gradients
+   independently. High logit cosine similarity alone cannot establish that
+   the update is correct. For softmax heads, compare the per-token spread
+   with the rounding interval at the observed magnitude. Also inspect
+   logits after subtracting each row's maximum in FP32. A large shared
+   offset can dominate cosine similarity even when token ranks change.
+   Keep the raw comparison alongside this diagnostic.
+2. If the official reference fails to load, check versioned key renames
+   against the installed module, including the output head and tied weights.
+   Validate a one-to-one mapping and compare the corresponding gradient keys.
+   Record any fallback and its independence from the candidate.
+3. For mixed precision, compare both paths at the same training precision
+   with identical rounding points. Then use a higher precision control to
+   separate conversion error from a math or kernel discrepancy. Check
+   scale-sensitive layers, autocast, accumulation and loss casts. Report
+   maximum absolute error alongside normalized error and reference scale.
+   For a CPU reference, move IDs, labels, masks, positions and backward
+   seeds to its device. Move both detached results to a common device
+   before computing errors. Test this on a tiny batch first.
+4. If the original bounds fail, keep that verdict. A new noise estimate,
+   a different baseline or a multiplier chosen after seeing the error is
+   diagnostic evidence. Do not promote it to the original acceptance test.
 
 ## Measure a baseline
 

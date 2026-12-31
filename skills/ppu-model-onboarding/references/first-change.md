@@ -20,6 +20,24 @@ and open and closed PRs. Compare the smallest matching test with the worker
 pin. A proposed implementation may never have shipped. Run a matching
 test on the assigned PPU first and save the earliest divergence.
 
+For a Transformers checkpoint, use the optional
+[registry lookup](../scripts/find_transformers_provider.py) in the
+approved worker environment. Set `SNAPSHOT` to the local directory or
+`config.json`. The helper reads JSON and the installed library's built-in
+model tables. It neither downloads files nor loads checkpoint code or weights.
+
+```sh
+python3 "$SKILL_DIR/scripts/find_transformers_provider.py" "$SNAPSHOT"
+```
+
+Exit 0 lists matches and other heads for the same model type. Check the task
+head, key names and architecture before trying the smallest viable test.
+Exit 1 means no built-in candidate was found, exit 2 means lookup unavailable.
+Plugin registrations and library versions can differ. Inspect the actual
+factory and relevant source in both cases. If the worker is your only
+execution environment, return this inventory and the first useful smoke
+result before writing a full implementation.
+
 Follow imports and call sites from the selected entry point. Record the
 actual file and symbol at each changed boundary. Search for a known working
 variant and a field that differs in the new model. A registration can be

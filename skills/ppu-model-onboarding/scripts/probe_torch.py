@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 import sys
 
 
@@ -30,7 +31,20 @@ def probe(torch, index, precision):
                     dtype=precision, torch_version=str(torch.__version__))
 
 
-def main():
+def check_runtime_identity():
+    # Some device runtimes crash in is_available() for an unmapped container UID.
+    if os.name == "posix":
+        import pwd
+        try:
+            pwd.getpwuid(os.geteuid())
+        except KeyError as error:
+            raise RuntimeError(
+                "unmapped process UID, verify the container user with the operator "
+                "and retry with an approved non-root account before device initialization"
+            ) from error
+
+
+def main(output=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--device-index", type=int, required=True,
                         help="assigned logical index inside this worker")
@@ -39,14 +53,19 @@ def main():
     if args.device_index < 0:
         parser.error("--device-index must be nonnegative")
     try:
+        check_runtime_identity()
         import torch
         report = probe(torch, args.device_index, args.dtype)
     except (ImportError, OSError, RuntimeError, ValueError, AttributeError) as error:
         print(f"Device probe failed: {error}", file=sys.stderr)
         return 1
-    print(json.dumps(report))
+    print(json.dumps(report), file=output)
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    # Native libraries may write diagnostics directly to fd 1 during import or
+    # shutdown. Reserve the original stdout for a single parseable report.
+    with os.fdopen(os.dup(1), "w", encoding="utf-8") as output:
+        os.dup2(2, 1)
+        sys.exit(main(output))

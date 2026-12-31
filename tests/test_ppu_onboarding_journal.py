@@ -158,13 +158,15 @@ class JournalTests(unittest.TestCase):
         self.start("train", "--target", TARGET)
         self.finish(1, "failed", "--device", "--failed-step", "23")
         self.start("train")
-        self.finish(2, "passed", "--device")
+        self.finish(2, "passed", "--device", "--worker-exits", "0", "0")
         config = json.loads(TARGET.read_text())["config"]
-        return dict(attempt=2, revision="r1", config=config, worker_exits=[0, 0],
+        return dict(attempt=2, revision="r1", config=config, worker_exits=[0, 0], shape=[2, 1024],
                     finite=True, parameters_updated=True, logging_ok=True,
                     strict_load=True, updates=23, skipped=0,
                     parity=dict(config=deepcopy(config), reference="independent fixture",
-                                revision="r1", tolerance="exact", independent=True,
+                                shape=[2, 1024], output_dtype="torch.bfloat16", gradient_dtype="bf16",
+                                metrics={"output.relative_l2": 0.001, "gradient.cosine": 1.0},
+                                revision="r1", independent=True,
                                 outputs_ok=True, gradients_ok=True))
 
     def report(self, result, code=1):
@@ -202,6 +204,37 @@ class JournalTests(unittest.TestCase):
         self.start("train", "--target", "changed.json", code=2)
         self.assertEqual(self.cli("resume")["target"]["config"], result["config"])
 
+    def test_copied_configs_do_not_cover_shorter_or_fp32_only_comparisons(self):
+        result = self.training()
+        for key, value in (("shape", [2, 512]), ("shape", [2, 1024.0]),
+                           ("output_dtype", None), ("gradient_dtype", "fp32")):
+            with self.subTest(key=key):
+                check = dict(result["parity"], **{key: value})
+                report = self.report(dict(result, parity=check))
+                self.assertFalse(report["independent_parity"])
+                self.assertIn(key, " ".join(report["gaps"]))
+        short = dict(result, shape=[2, 512], parity=dict(result["parity"], shape=[2, 512]))
+        self.assertIn("input_shape", " ".join(self.report(short)["gaps"]))
+
+    def test_revised_bounds_cannot_turn_a_miss_into_a_pass(self):
+        result = self.training()
+        parity = result["parity"]
+        for name, value in (("gradient.cosine", 0.2), ("output.relative_l2", 0.03),
+                            ("gradient.cosine", True), ("output.relative_l2", None)):
+            metrics = {**parity["metrics"], name: value}
+            changed = dict(parity, metrics=metrics, tolerance="changed after run")
+            self.assertIn(name, " ".join(self.report(dict(result, parity=changed))["gaps"]))
+
+    def test_limits_can_be_pinned_at_first_parity_test(self):
+        self.init()
+        target = json.loads(TARGET.read_text())
+        self.start("parity", "--target", TARGET)
+        self.finish(1, "failed")
+        target["limits"]["gradient.cosine"]["min"] = 0.1
+        (self.root / "changed.json").write_text(json.dumps(target))
+        self.start("train", "--target", "changed.json", code=2)
+        self.assertEqual(self.cli("resume")["target"]["limits"]["gradient.cosine"]["min"], 0.999)
+
     def test_supplemental_parity_cannot_mask_a_failure(self):
         result = self.training()
         self.start("parity")
@@ -214,6 +247,57 @@ class JournalTests(unittest.TestCase):
         self.start("parity")
         self.finish(4, "failed", "--device")
         self.report(result)
+
+    def test_worker_cannot_predeclare_launcher_success_in_result(self):
+        self.init()
+        self.start("train", "--target", TARGET)
+        for args in ([], ["--worker-exits", "0"], ["--worker-exits", "0", "1"]):
+            self.finish(1, "passed", "--device", *args, code=2)
+        self.assertEqual(self.cli("resume")["last_attempt"]["status"], "pending")
+        saved = self.finish(1, "passed", "--device", "--worker-exits", "0", "0")
+        self.assertEqual(saved["last_attempt"]["worker_exits"], [0, 0])
+
+    def test_check_parity_before_training_reports_misses_without_closing_attempt(self):
+        self.init()
+        self.start("parity", "--target", TARGET)
+        parity = dict(config=json.loads(TARGET.read_text())["config"], reference="independent fixture",
+                      revision="r1", shape=[2, 1024], output_dtype="bf16", gradient_dtype="bf16",
+                      metrics={"output.relative_l2": 0.001, "gradient.cosine": 0.31},
+                      independent=True, outputs_ok=True, gradients_ok=True)
+        def check(attempt, code):
+            (self.root / "early.json").write_text(json.dumps(dict(attempt=attempt, parity=parity)))
+            return self.cli("check-parity", "--result", "early.json", code=code)
+        check(2, 2)
+        self.assertIn("gradient.cosine measured 0.31, min 0.999", str(check(1, 1)["gaps"]))
+        self.assertEqual(self.cli("resume")["last_attempt"]["status"], "pending")
+        self.finish(1, "failed", "--device")
+        check(1, 2)
+        self.start("train")
+        parity["metrics"]["gradient.cosine"] = 1.0
+        self.assertTrue(check(2, 0)["independent_parity"])
+        self.assertEqual(self.cli("resume")["last_attempt"]["status"], "pending")
+
+    def test_no_retroactive_target_after_unpinned_check(self):
+        self.init()
+        self.start("parity")
+        self.finish(1, "failed", "--device")
+        self.assertIn("cannot pin", self.start("train", "--target", TARGET, code=2))
+
+    def test_invalid_fixed_shapes_and_empty_metric_names(self):
+        self.init()
+        target = json.loads(TARGET.read_text())
+        for shape in ([], [True, 2], [1, 0], "2x8"):
+            bad = dict(target, config=dict(target["config"], input_shape=shape))
+            (self.root / "bad.json").write_text(json.dumps(bad))
+            self.start("parity", "--target", "bad.json", code=2)
+        limits = target["limits"]
+        limits["gradient."] = limits.pop("gradient.cosine")
+        (self.root / "bad.json").write_text(json.dumps(target))
+        self.start("parity", "--target", "bad.json", code=2)
+        del target["limits"]
+        (self.root / "bad.json").write_text(json.dumps(target))
+        self.assertIn("limits", self.start("train", "--target", "bad.json", code=2))
+        self.assertIsNone(self.cli("resume")["last_attempt"])
 
     def test_invalid_target_or_no_device_evidence(self):
         self.init()

@@ -1,5 +1,6 @@
 """Exercise the portable onboarding checks outside the recipe checkout."""
 
+import importlib.util
 import json
 from pathlib import Path
 import subprocess
@@ -32,6 +33,21 @@ class PreflightTests(unittest.TestCase):
             (self.root / name).write_text(json.dumps(obj))
         return self.check("compare_config.py", "expected.json", "actual.json",
                           code=code)["differences"]
+
+    def test_provider_registry_distinguishes_exact_match_from_family(self):
+        spec = importlib.util.spec_from_file_location("provider", SCRIPTS / "find_transformers_provider.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        config = {"model_type": "sample", "architectures": ["SampleForLM"]}
+        tables = {"MODEL_FOR_CAUSAL_LM_MAPPING_NAMES": {"sample": "SampleForLM"},
+                  "MODEL_FOR_OTHER_MAPPING_NAMES": {"sample": ("SampleEncoder", "SampleForLM")},
+                  "MODEL_MAPPING": {"sample": "Unrelated"}}
+        self.assertEqual(module.candidates(config, tables),
+                         dict(scope="registry_only", model_type="sample",
+                              matching_architectures=["SampleForLM"], other_candidates=["SampleEncoder"]))
+        self.assertEqual(module.candidates(dict(model_type="new"), tables)["matching_architectures"], [])
+        with self.assertRaises(ValueError):
+            module.candidates(config, {})
 
     def test_layer_order_and_dropped_fields(self):
         text = dict(layers=["full", "window", "full"], window=4)

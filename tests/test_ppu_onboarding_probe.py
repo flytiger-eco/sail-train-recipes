@@ -66,6 +66,12 @@ class DeviceProbeTests(unittest.TestCase):
         self.assertIn("unavailable", self.run_probe(1))
         self.torch.ones.assert_not_called()
 
+    @unittest.skipUnless(PROBE.os.name == "posix", "POSIX user database")
+    def test_unmapped_user_stops_before_native_device_discovery(self):
+        with patch("pwd.getpwuid", side_effect=KeyError("unknown")):
+            self.assertIn("unmapped process UID", self.run_probe(1))
+        self.torch.cuda.is_available.assert_not_called()
+
     def test_cpu_fallback_or_wrong_dtype_cannot_pass(self):
         self.product.device = "cpu"
         self.assertIn("product", self.run_probe(1))

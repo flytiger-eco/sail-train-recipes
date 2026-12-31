@@ -116,21 +116,54 @@ def inventory(snapshot, include_tensors=False, *, index_only=False):
     return report
 
 
+def source_coverage(tensors, path):
+    """Compare source names with a loader trace. Never guess a buffer from its suffix."""
+    trace = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_object)
+    if not isinstance(trace, dict) or set(trace) - {"loaded", "regenerated"}:
+        raise ValueError("expected loaded names and optional regenerated buffer records")
+    loaded = trace.get("loaded")
+    buffers = trace.get("regenerated", {})
+    if (not isinstance(loaded, list) or not loaded
+            or not all(isinstance(k, str) and k for k in loaded)
+            or len(set(loaded)) != len(loaded) or not isinstance(buffers, dict)
+            or set(loaded).intersection(buffers)):
+        raise ValueError("use distinct loaded source names and disjoint regenerated keys")
+    invalid = []
+    for name, check in buffers.items():
+        info = tensors.get(name)
+        if (not info or not isinstance(check, dict)
+                or not isinstance(check.get("shape"), list)
+                or not all(type(n) is int for n in check["shape"])
+                or check["shape"] != info["shape"] or check.get("dtype") != info["dtype"]
+                or check.get("verified") is not True
+                or not isinstance(check.get("evidence"), str) or not check["evidence"].strip()):
+            invalid.append(name)
+    claimed = set(loaded).union(buffers)
+    return dict(loaded=len(loaded), regenerated=len(buffers),
+                unaccounted=sorted(tensors.keys() - claimed),
+                unknown=sorted(claimed - tensors.keys()), invalid_buffers=sorted(invalid))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("snapshot", type=Path, help="directory, index or one .safetensors file")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--tensors", action="store_true", help="include local names and shapes")
+    mode.add_argument("--coverage", type=Path, help="compare against a local loader trace JSON")
     mode.add_argument("--index-only", action="store_true",
                       help="list referenced and missing shards without reading shard headers")
     args = parser.parse_args()
     try:
-        report = inventory(args.snapshot, args.tensors, index_only=args.index_only)
+        report = inventory(args.snapshot, args.tensors or bool(args.coverage), index_only=args.index_only)
+        if args.coverage:
+            report["coverage"] = source_coverage(report.pop("tensors"), args.coverage)
     except (OSError, ValueError, RecursionError) as error:
         print(f"Cannot inventory checkpoint: {error}", file=sys.stderr)
         return 1
     print(json.dumps(report, sort_keys=True))
-    return 1 if report.get("missing_shards") else 0
+    audit = report.get("coverage", {})
+    gaps = any(audit.get(key) for key in ("unaccounted", "unknown", "invalid_buffers"))
+    return 1 if report.get("missing_shards") or gaps else 0
 
 
 if __name__ == "__main__":

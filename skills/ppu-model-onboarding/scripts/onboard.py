@@ -9,8 +9,8 @@ import sys
 import time
 from urllib.parse import urlencode
 
-from evidence import OOM_TESTS, assess, memory_plan, parse_target
-from compare_config import compare
+from evidence import OOM_TESTS, assess, check_parity, memory_plan, parse_target
+from compare_config import compare, read_config
 
 
 SAIL = "flytiger-eco/Megatron-LM-for-sail"
@@ -52,7 +52,7 @@ def arguments():
     start.add_argument("--command", type=text, required=True, help="reproduction command without secrets")
     start.add_argument("--job", type=text, help="job reference for polling")
     start.add_argument("--change", type=text, help="one difference from the previous attempt")
-    start.add_argument("--target", type=Path, help="pin the acceptance target before training")
+    start.add_argument("--target", type=Path, help="pin scope and limits before parity or training")
     bind = commands.add_parser("bind", help="attach the scheduler ID returned after launch")
     bind.add_argument("attempt", type=number)
     bind.add_argument("--job", type=text, required=True)
@@ -62,6 +62,8 @@ def arguments():
     end.add_argument("--evidence", type=text, required=True, help="local evidence reference and observation")
     end.add_argument("--next", type=text, required=True, help="next test or reason to stop")
     end.add_argument("--device", action="store_true", help="confirmed execution on assigned hardware")
+    end.add_argument("--worker-exits", type=int, nargs="+",
+                     help="exit codes collected by the launcher after workers stopped")
     end.add_argument("--oom", choices=tuple(OOM_TESTS), help="phase of a confirmed allocation failure")
     end.add_argument("--failed-step", type=number, help="first failing training update, one-based")
     resume = commands.add_parser("resume", help="read progress and check outstanding jobs before restarting")
@@ -73,6 +75,8 @@ def arguments():
     issue.add_argument("--priority", choices=("high", "medium", "low"), required=True)
     issue.add_argument("--status", choices=("open", "workaround", "fixed", "suspected"), required=True)
     issue.add_argument("--repo", help="verified public owner/repository, omit when unknown")
+    check = commands.add_parser("check-parity", help="check a pending comparison before training")
+    check.add_argument("--result", type=Path, required=True, help="result JSON with parity section")
     report = commands.add_parser("report", help="summarize evidence and ask before any contribution")
     report.add_argument("--result", type=Path)
     return parser.parse_args()
@@ -165,10 +169,14 @@ def update(state, args):
         if pending:
             raise ValueError("unresolved attempt, use resume and check the original job")
         if args.target:
-            if args.phase != "train":
-                raise ValueError("--target is for a training run")
+            if args.phase not in ("parity", "train"):
+                raise ValueError("--target is for parity or training")
+            if not state.get("target") and any(a["phase"] in ("parity", "train") for a in attempts):
+                raise ValueError("cannot pin a target after parity or training, start a separate run")
             raw = args.target.read_text(encoding="utf-8")
             target = parse_target(raw)
+            if not state.get("target") and "limits" not in target:
+                raise ValueError("pin output.* and gradient.* limits before the run, see assets/target.json")
             if state.get("target") and any(compare(target, parse_target(state["target"]), [])):
                 raise ValueError("target changed, use a separate directory for the new goal")
             state.setdefault("target", raw)
@@ -188,6 +196,15 @@ def update(state, args):
             raise ValueError("failure details require a failed attempt")
         if args.failed_step and last["phase"] != "train":
             raise ValueError("--failed-step requires a training attempt")
+        if args.status == "passed":
+            if args.worker_exits and any(args.worker_exits):
+                raise ValueError("a worker exited unsuccessfully, record a failed attempt")
+            if args.device and last["phase"] == "train" and state.get("target"):
+                workers = parse_target(state["target"])["config"]["workers"]
+                if len(args.worker_exits or []) != workers:
+                    raise ValueError(f"collect {workers} launcher exit codes and supply --worker-exits")
+        if args.worker_exits is not None:
+            last["worker_exits"] = args.worker_exits
         last.update(status=args.status, ended=int(time.time()), evidence=args.evidence,
                     next=args.next, device=args.device)
         if args.failed_step:
@@ -203,6 +220,13 @@ def update(state, args):
                      (args.component, args.summary)]
         issues.append(dict(component=args.component, summary=args.summary, priority=args.priority,
                            status=args.status, repo=args.repo, evidence=args.evidence))
+    elif action == "check-parity":
+        if not pending or last["phase"] not in ("parity", "train") or not state.get("target"):
+            raise ValueError("expected a pending parity or training attempt with a pinned target")
+        result = read_config(args.result)
+        if type(result.get("attempt")) is not int or result["attempt"] != last["id"]:
+            raise ValueError("result does not identify the pending attempt")
+        return check_parity(parse_target(state["target"]), last["revision"], result.get("parity"))
     elif action == "report":
         return report(state, args)
     elif action == "resume":
@@ -233,7 +257,7 @@ def main():
                 row = db.execute("SELECT state FROM journal WHERE id = 1").fetchone()
                 state = json.loads(row[0]) if row else {}
                 result = update(state, args)
-                if args.action not in ("resume", "report"):
+                if args.action not in ("resume", "report", "check-parity"):
                     db.execute("INSERT OR REPLACE INTO journal VALUES (1, ?)", (json.dumps(state),))
         finally:
             db.close()
