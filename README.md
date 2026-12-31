@@ -23,13 +23,18 @@ Browse [benchmarks](benchmark/) by framework or [best practices](best_practice/)
 |---|---|
 | [ppu-model-onboarding](skills/ppu-model-onboarding/SKILL.md) | Find a compatible PPU software stack, adapt a model and verify training. |
 
-For a new model, give your agent the whole skill directory, including
-`scripts/` and `references/`. A starting request for an offline port is
+Give your agent the whole skill directory, including `scripts/` and
+`references/`. With an approved PPU allocation, try this request.
 
 > Use ppu-model-onboarding to adapt our existing SFT entry point to the
-> model in the local snapshot. Keep the current framework and precision.
-> Implement the smallest change, test a case the old code gets wrong, and
-> report what still needs weights or a PPU. Work offline on CPU only.
+> model in the local snapshot. Use the PPUs assigned to this job within
+> its time limit. Keep the framework and precision. Test the changed layer
+> on the PPU as you port it, fix the first failure and rerun the same test.
+> Continue through a verified load and two updates on the target workload.
+> Report which tests actually ran and any remaining gaps.
+
+Without device access, ask for the offline changes, CPU tests and the first
+PPU command to run when the allocation becomes available.
 
 ## Contribute
 

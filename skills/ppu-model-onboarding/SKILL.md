@@ -1,6 +1,6 @@
 ---
 name: ppu-model-onboarding
-description: Find a compatible PPU software stack and adapt a training workload. Use for PPU package, wheel, Docker image and source selection, version mismatches, new architectures, checkpoint conversion, pretraining, SFT, multimodal or RL bring-up. Covers offline feasibility through a verified training step and baseline. For tuning an already validated workload, use the project's performance workflow.
+description: Adapt a training workload to PPU by testing changes on assigned devices as you go. Use for new architectures, checkpoint conversion, pretraining, SFT, multimodal or RL bring-up, and PPU package, image or source selection. Supports offline preparation without devices. For tuning an already validated workload, use the project's performance workflow.
 ---
 
 # Bring a training workload to PPU
@@ -10,16 +10,24 @@ customer's framework, launcher and deployment method when they support the
 target. Keep each model's changes and evidence separate. No step here grants
 permission to download data, allocate devices, change shared software or publish.
 
+**For an implementation request, use the customer's assigned PPUs as soon as
+the first relevant test is ready.** Run it, inspect the result, change one
+thing and rerun the same case. Keep going within the agreed scope and time.
+Do not wait for the whole port or a full checkpoint to test a changed block.
+
 Keep the project as the working directory. Set `SKILL_DIR` to the absolute
 directory containing this file. From the root of sail-train-recipes, use
-`SKILL_DIR="$PWD/skills/ppu-model-onboarding"`. The bundled checks use
-Python 3.9+ and the standard library. Keep their output local.
+`SKILL_DIR="$PWD/skills/ppu-model-onboarding"`. The offline checks use
+Python 3.9+ and the standard library. The optional device probe uses the
+job's installed PyTorch. Keep outputs local.
 
 ## Choose the starting point
 
 | Request or current evidence | First action | Finish when |
 | --- | --- | --- |
-| Add a model or variant | Follow [the first local change](references/first-change.md) to compare configs, locate the edit and test it | Verify each changed path and the requested scope below |
+| Add a model with an authorized allocation | Start the [device loop](#1-test-each-change-on-the-ppu) and [trace the first change](references/first-change.md) | Verify the requested workload on the target devices |
+| Waiting for authorized devices | [Implement and test locally](references/first-change.md). Switch to the assigned devices as soon as they are ready | Continue to the requested endpoint or report the access limit and next test |
+| CPU-only request or no permission to use devices | [Implement and test locally](references/first-change.md). Stay on CPU even if devices are visible | Report CPU evidence and the first pending device test |
 | Missing environment, package, image or source | Follow [PPU software discovery](references/ppu-stack.md) | Return a sourced candidate for the target board with exact versions and any unresolved requirements |
 | Feasibility only | Inspect config, stack, layout and memory on CPU | Report gaps, a capacity estimate or its missing inputs, and the next test |
 | New checkpoint format | [Map and verify the bridge](references/new-architecture-pitfalls.md#audit-the-bridge-independently) | Check strict loading and independent parity for the claimed scope |
@@ -30,7 +38,40 @@ Reuse evidence only while its inputs still match. After a change, repeat the
 affected checks and their dependents. Do not restart a successful download or
 conversion just to debug a launcher.
 
-## 1. Find a compatible PPU stack before porting
+## 1. Test each change on the PPU
+
+1. **Check the job.** Recover the allowed devices, execution environment,
+   time or cost limit and target. Ask once for any missing permission
+   needed to run. Inspect the customer's approved launcher
+   and [check prerequisites for this run](#3-check-prerequisites-for-the-next-run).
+   [Check placement and runtime](references/runtime-triage.md#preflight-the-environment)
+   in the actual worker. A visible device alone grants no permission.
+2. **Get a first result.** If the stack is untested, run the relevant
+   [small probes](references/runtime-triage.md#probe-the-ppu-stack). Then run
+   the smallest case that exercises the change on the PPU. Reproduce the
+   old failure first when possible. If the model cannot build yet, test the
+   risky operation in isolation while implementing the missing path.
+   If no test reaches it, add a focused regression test to the customer's
+   project and run it in the job. Confirm the intended backend executed.
+3. **Edit and replay.** Find the [first failing phase and rank](references/runtime-triage.md#isolate-the-failure).
+   Save the case, make one targeted change, verify the worker loaded it,
+   and rerun with the same inputs, seed, precision, layout and tolerances.
+   Inspect actual outputs, gradients or load coverage as applicable.
+   A new failure later in the run leaves that later phase open.
+4. **Advance on evidence.** After a pass, integrate the change into the
+   real entry point and [increase coverage](#4-verify-the-requested-workload).
+   Continue through the requested endpoint without pausing for approval
+   between in-scope tests. A successful probe or CPU test alone cannot
+   complete a device port.
+
+Use sections 2 and 3 as needed for the **next** test. Run independent CPU
+checks while a job runs, keeping its code and inputs fixed. If the same
+failure recurs, isolate a smaller case or test a different hypothesis.
+Avoid unchanged retries. When time runs short, leave room to stop workers
+and release resources as required by the scheduler. On lost access, preserve
+the last result and continue offline. Resume from the first unverified case.
+
+## 2. Resolve the stack when needed
 
 Recover the model revision, workload, reference implementation, data shape,
 precision, trainable subset, PPU type/count and runtime versions from the
@@ -60,7 +101,7 @@ gaps. Stop there. Do not install, pull or launch.
   [architecture and checkpoint checks](references/new-architecture-pitfalls.md).
   Keep an eager reference for new fused paths.
 
-## 2. Reject expensive failures offline
+## 3. Check prerequisites for the next run
 
 1. Inspect the launcher before running it. A preview flag is safe only if the
    selected path exits before starting workers, services or downloads. Otherwise
@@ -92,14 +133,16 @@ gaps. Stop there. Do not install, pull or launch.
    skipped tests. Without weights, continue local implementation and synthetic
    tests. With no device authorization, stop at offline evidence.
 
-## 3. Prove one thing per run
+## 4. Verify the requested workload
 
-Use an authorized, idle allocation. Check the image, mounts and available
-space. Run the relevant [PPU probes](references/runtime-triage.md#probe-the-ppu-stack)
-before loading weights or starting a distributed conversion.
+Use the smallest legal device count for each test. Exercise distributed
+features on the required ranks. Check communication before distributed
+conversion or scale-out. After a reduced reproducer passes, replay the
+original failing case within the allocation.
 
 | Test | What to run | Evidence to keep |
 | --- | --- | --- |
+| Changed path | One representative layer or data path on the intended backend, using synthetic inputs if necessary | Actual kernel, device, dtype, shape and independent output and gradient checks |
 | Execution | Smallest legal topology, representative layers and data, typically two updates without saves | Forward, backward, optimizer update, native logging and clean exit on every worker |
 | Loading, when required | Strictly load the requested checkpoint on the target layout, reject missing weights and random fallback | Source coverage, per-rank key counts, transforms, mismatches and serialization checks |
 | Semantics | Compare a fixed batch with an independent implementation or trusted golden outputs | Input alignment, logits or task outputs, loss and relevant gradients against predeclared tolerances |
@@ -117,10 +160,13 @@ A real subset covers only the layers tested. Full weights with frozen experts
 are partial-parameter training. A strict load and a finite loss can both pass
 with swapped layers. Without an independent comparison, mark parity pending.
 
-## 4. Deliver the result
+## 5. Deliver the result
 
-Give the user a reproducible entry point, prerequisites, exact changes and
-their removal conditions. Include measured time spent by phase if available,
+Report the first failing device test, the change it motivated and the
+measured result of its replay when applicable. Separate CPU, synthetic PPU,
+real-weight and full-workload results. Give a reproducible entry point,
+prerequisites, exact changes and their removal conditions.
+Include measured time spent by phase if available,
 the tested scope, failed or skipped checks and the highest-priority remaining
 blocker. For each reported limitation, give a symptom, a discriminating test
 and the next action. A partial result might read as follows.

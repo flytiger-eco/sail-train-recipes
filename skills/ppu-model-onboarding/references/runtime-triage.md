@@ -2,8 +2,14 @@
 
 Start with the **earliest failure**, then check its peers. A collective timeout
 can be the last symptom of a different rank's import error, compilation stall,
-missing file or out-of-memory failure. Keep one local record per attempt with
-phase, step, rank, first error, exit status, change and outcome.
+missing file or out-of-memory failure. Keep one local record per attempt.
+Use the previous result to pick the next test.
+
+| Record | What to capture |
+| --- | --- |
+| Reproduce | Code and image revisions, launch command, assigned topology, seed, input shape, dtype, backend and acceptance criteria |
+| Observe | Earliest failing rank, phase and step, first error or numerical mismatch, peak memory, completed updates and worker exits |
+| Act | One hypothesis, the change tested, the result on the same case and the next decision |
 
 ## Estimate before loading
 
@@ -69,6 +75,24 @@ with its normal runtime and device visibility. Stop at the first failed layer.
 | Compute | On the bound device multiply two 2 × 2 matrices of ones in the requested dtype, sum the output and run backward. Synchronize. Each output and each input gradient should be 2. | Device allocation, basic math and autograd work. This does not test model-specific kernels. |
 | Framework | For a Megatron-LM-for-sail path, verify the actual `megatron.core` and `transformer_engine.pytorch` imports where used. Run one representative attention or expert block including backward. Confirm which kernel executed. | The chosen backend handles that shape, dtype and mask. Import success alone misses dispatch failures. |
 | Communication | In a small job using the deployment's backend, sum one FP32 scalar of value 1 per rank. Every participant must see the group size. Repeat across the intended nodes before scale-out. For expert routing also test the relevant all-to-all with known destinations. | The tested process groups and operations work. On stacks using a PCCL compatibility layer, check the loaded library even when the API reports NCCL. |
+
+For the compute row on a PPU build exposing `torch.cuda`, run the
+[PyTorch probe](../scripts/probe_torch.py) inside one assigned worker.
+Use its verified **logical** index and the requested `bf16`, `fp16` or
+`fp32` dtype. Keep the scheduler's visibility settings intact. For another
+API or precision, use the corresponding native test in that environment.
+
+```sh
+python3 "$SKILL_DIR/scripts/probe_torch.py" \
+  --device-index "${DEVICE_INDEX:?Set the assigned logical index}" \
+  --dtype "${PROBE_DTYPE:?Set the requested dtype}"
+```
+
+On a nonzero exit, inspect the failure before running the model. On success,
+check the reported device name and build against the allocation. The API
+name alone cannot identify the hardware. Continue immediately to a changed
+layer using the actual model code. This probe checks only a tiny matrix
+product and both gradients. It loads no model, optimizer or process group.
 
 If the eager block passes but a fused implementation fails, record the
 smallest failing dimensions, dtype, strides, layout, selected backend and

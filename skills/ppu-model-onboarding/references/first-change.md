@@ -1,4 +1,4 @@
-# Make the first local change
+# Make the first model change
 
 For an implementation request, make and test the smallest change in the
 customer's checkout. A model with no matching recipe can still reuse
@@ -25,8 +25,8 @@ generated or happen only when its module is imported.
 | Source keys → transforms → loader | Global block and expert IDs, axes, quantization, sharing and expected destination keys | Start with one distinct fixture per tensor role. Verify an intentional swap fails using [independent bridge checks](new-architecture-pitfalls.md#audit-the-bridge-independently). |
 | Forward → backward → optimizer | New operations, parameters receiving gradients, update and skipped steps | Compare one changed block with the reference, then verify that intended parameters update and frozen ones stay fixed. |
 
-For each discrepancy write **expected behavior and source → observed behavior
-and location → edit → failing test → result after edit**. Fix the first
+For each discrepancy write **expected behavior and source → failing test and
+location → edit → result on the same test**. Fix the first
 divergence. Keep the original variant as a regression test. If configuration
 cannot express the behavior, [choose a backend or port the missing component](new-architecture-pitfalls.md#find-the-smallest-implementation-change).
 Do not make an unsupported layer silently behave like the nearest one.
@@ -91,6 +91,13 @@ Check future-token masking at an earlier query and compare outputs and
 gradients with a separately built reference mask. Short sequences alone
 would miss the fallback. Use this example only for that window convention.
 
+With assigned PPUs, run this six-token case on the intended backend as soon
+as the block can be constructed. If only the fused backward fails, keep the
+same weights, input and upstream gradient. Compare with the eager backward
+to isolate the failing operation. After the fix, rerun the fused case and
+then the three-layer model through the training launcher. Record which
+backend actually executed. A passing eager run leaves fused support open.
+
 ## 3. Pick a test that can fail for this workload
 
 | Path in scope | Fixture and failure to catch |
@@ -101,8 +108,8 @@ would miss the fallback. Use this example only for that window convention.
 | Video or diffusion | Fix the sample, timestep and noise. Compare the transformed input and prediction target to the scheduler's reference before testing a training step. |
 | RL with a separate rollout engine | Check one known prompt through formatting, generation and reward parsing. Verify a controlled policy update reaches the rollout worker before scaling. |
 
-With only a config or index, record the unverified behaviors and missing
-source or shards. Continue any independent local tests. If a decision changes
-model semantics and no reference resolves it, ask for that specific choice.
-Return to [offline checks and authorized runs](../SKILL.md#2-reject-expensive-failures-offline)
-with the exact test command, result and remaining gap for each change.
+With only a config or index, record the missing source or shards. Test any
+constructible blocks with synthetic weights on the assigned device. If a
+decision changes model semantics and no reference resolves it, ask for that
+specific choice. Return to the [device loop](../SKILL.md#1-test-each-change-on-the-ppu)
+when authorized. Otherwise keep the exact pending command and prerequisites.
