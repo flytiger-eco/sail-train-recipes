@@ -4,6 +4,7 @@ import argparse
 from decimal import Decimal
 import json
 from pathlib import Path
+import re
 import sys
 
 from compare_config import compare, parse_config, read_config
@@ -62,6 +63,10 @@ def reference_gaps(target, parity):
     reference = target.get("reference")
     if not reference or reference["id"] != parity.get("reference"):
         return ["use the reference pinned before comparison"]
+    if reference["kind"] == "upstream":
+        if not reference.get("sha256") or reference["sha256"] != parity.get("loaded_sha256"):
+            return ["verify the loaded upstream implementation against the pinned reference.sha256"]
+        return []
     if reference["kind"] != "custom":
         return []
     control = parity.get("control")
@@ -119,9 +124,13 @@ def parse_target(raw):
         raise ValueError("invalid target, check the required fields in the example")
     if "reference" in target:
         ref = target["reference"]
-        if (not isinstance(ref, dict) or set(ref) != {"kind", "id"} or not label(ref["id"])
-                or ref["kind"] not in ("upstream", "golden", "custom")):
+        if (not isinstance(ref, dict) or not label(ref.get("id"))
+                or ref.get("kind") not in ("upstream", "golden", "custom")
+                or set(ref) - {"kind", "id", "sha256"}):
             raise ValueError("pin a reference id and kind (upstream, golden or custom)")
+        if "sha256" in ref and (ref["kind"] != "upstream" or not isinstance(ref["sha256"], str)
+                                or not re.fullmatch("[0-9a-f]{64}", ref["sha256"])):
+            raise ValueError("expected a lowercase SHA-256 digest for an upstream reference")
     shape = requested.get("input_shape")
     if "input_shape" in requested and not (isinstance(shape, list) and shape and all(map(positive, shape))):
         raise ValueError("input_shape must be a nonempty list of positive integers")

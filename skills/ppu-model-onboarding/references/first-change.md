@@ -76,6 +76,10 @@ Transformers implementation, add `--reference "$MODELING_FILE"` with that
 local Python file. This compares its bytes to the source of the loaded
 built-in class. A match covers only that file. Record the package revisions,
 patches and executed symbols separately.
+For an upstream comparison, pin `source.reference_sha256` from the trusted
+checkout as `reference.sha256` in the target. Record `parity.loaded_sha256`
+from the actual reference worker. A matching revision label can still
+resolve to a different file on the import path.
 
 Check for imports deferred until loader construction. For a trusted,
 installed dependency, add `--require-import package.submodule` with the

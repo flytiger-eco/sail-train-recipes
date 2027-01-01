@@ -1,5 +1,6 @@
 """Exercise the step observer with local stand-ins. No framework or device required."""
 
+import hashlib
 import importlib.util
 from pathlib import Path
 import sys
@@ -19,6 +20,24 @@ def train_step():
 
 
 class TrainingPathTests(unittest.TestCase):
+    def test_fingerprint_comes_from_the_definition_file(self):
+        self.assertEqual(observer.source_sha256(train_step), hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
+        with self.assertRaises(TypeError):
+            observer.source_sha256(len)
+
+    def test_probe_sparse_lookups_by_owned_rows_not_flat_offsets(self):
+        probe = observer.embedding_probe_rows
+        # The untreated uniform sample misses both changed rows.
+        rows = [0, 101, 101, 50000, 20000000]
+        self.assertTrue(set(observer.sample_indices(20000000, 8192)).isdisjoint({1, 49900}))
+        self.assertEqual(probe(rows, 100, 20000000, 5), ([1, 49900], 0))
+        self.assertEqual(probe([4, 6, 4, 5], 4, 7, 2), ([0, 2], None))
+        self.assertEqual(probe([8], 4, 7, 2), ([], 0))
+        self.assertEqual(probe([8], 4, 4, 2), ([], None))
+        for args in (([False], 1, 2, 1), ([-1], 1, 2, 1), ([], 2, 1, 1), ([], 0, 1, 0)):
+            with self.assertRaises(ValueError):
+                probe(*args)
+
     def test_preflight_stops_peers_and_preserves_the_original_failure(self):
         class Status:
             def __init__(self, values, **kwargs):

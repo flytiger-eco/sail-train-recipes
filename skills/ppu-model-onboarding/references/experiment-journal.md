@@ -110,6 +110,26 @@ and artifact digest that identify the actual code, data and precision.
 Changing the reference starts a new experiment. Existing journals remain
 readable. Results without a pinned reference remain incomplete.
 
+For `upstream`, also pin `reference.sha256` to the lowercase SHA-256 of
+the trusted implementation file at that revision. On each reference
+worker, hash the file that defines the actual class or function before
+loading weights. For Python, use the following with the skill's `scripts`
+on the import path and the real imported symbol as `reference_class`.
+
+```python
+from training_checks import source_sha256
+
+parity["loaded_sha256"] = source_sha256(reference_class)
+if parity["loaded_sha256"] != target["reference"]["sha256"]:
+    raise ValueError("upstream implementation differs from the pinned file")
+```
+
+For a native reference, hash the loaded library and compare it with the
+trusted build artifact. Check all ranks before proceeding. Keep any
+additional dependencies, local patches and executed symbols in the run
+record. A file match cannot establish independence or verify an entire
+package. An older upstream target with no digest needs a new experiment.
+
 Set `limits` from project requirements or an independent calibration
 performed before testing the candidate. The example numbers are illustrative.
 Give each metric one numeric `min` or `max`. Include at least one `output.`
@@ -192,6 +212,7 @@ into observed fields to make a report pass.
 | `finite`, `parameters_updated`, `logging_ok`, `strict_load` | Boolean checks from finite loss and gradients, intended changes and frozen controls, native metrics through shutdown and strict checkpoint coverage for real weights. |
 | `parity` | Tested revision and actual config, independent reference name and boolean checks for independence, outputs and gradients. Test the effective chunk size and short tail. |
 | `parity.reference` | Actual reference ID, checked against the frozen target. Verify the identity from the worker artifacts. |
+| `parity.loaded_sha256` | For upstream, the worker's observed digest. Never copy the expected value from the target. |
 | `parity.after_updates` | Completed updates when comparing. Use 0 for the initial weights. A single comparison establishes one point, even if training ran many steps. |
 | `parity.control` | For a custom reference, the candidate-only change, pinned metric name and measured value from a failing negative control. |
 | `parity.metrics` | Measured numbers keyed exactly as in `limits`. The helper evaluates the pinned bounds even when a worker reports a pass. |
@@ -218,6 +239,17 @@ For parameter updates, compare representative values or master weights
 before and after a real optimizer step. Include active experts, sparse
 rows and expected frozen controls where relevant. A nonzero gradient or
 a processed row count alone cannot prove the parameters changed.
+
+Uniform sampling can miss every lookup in a large embedding. When changing
+a row-sharded lookup, collect the reference's global row IDs for the fixed
+batch across all ranks, including hashing and offsets. Give this small list
+of integers to `embedding_probe_rows(ids, start, stop, count)` in
+`training_checks.py`. It returns distinct local indices for touched rows
+and one unused local index when available. Use the same rows on both sides
+and verify repeated IDs accumulate correctly. A shard may have no lookups.
+Require coverage and nonzero reference gradients across the tested shards.
+Pin a separate metric such as `gradient.embedding.relative_l2` for these rows
+and check the unused control when the table has no other gradient source.
 
 ```sh
 python3 "$JOURNAL" "$RUN" report --result "$RUN/result.json"

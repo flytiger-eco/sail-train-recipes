@@ -235,7 +235,9 @@ with swapped layers. [Check for shared logic](references/new-architecture-pitfal
 before accepting parity. Without an independent comparison, mark parity pending.
 
 For a training goal, [pin the target, reference and numeric limits](references/experiment-journal.md#check-the-training-result)
-**before the first comparison**. Use `check-parity` on the pending attempt
+**before the first comparison**. For upstream references, pin the trusted
+file digest and compare it with the implementation loaded by the worker.
+Use `check-parity` on the pending attempt
 to catch misses before training. With separate workers, [check the result
 file](references/experiment-journal.md#check-the-training-result) in the
 worker and return it even on success. Keep the original limits after a

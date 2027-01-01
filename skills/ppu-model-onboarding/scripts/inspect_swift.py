@@ -4,13 +4,13 @@ import argparse
 from collections.abc import Mapping
 import hashlib
 import importlib
-import inspect
 import json
 import os
 from pathlib import Path
 import sys
 
 from find_transformers_provider import candidates
+from training_checks import source_sha256
 
 
 def symbol(obj):
@@ -78,10 +78,7 @@ def inspect_runtime(config, model_id, reference):
         if len(names) != 1:
             raise ValueError("source comparison needs one matching built-in architecture")
         cls = getattr(transformers, names[0])
-        source = inspect.getsourcefile(cls)
-        if not source:
-            raise ValueError("built-in architecture has no inspectable Python source")
-        actual = hashlib.sha256(Path(source).read_bytes()).hexdigest()
+        actual = source_sha256(cls)
         expected = hashlib.sha256(reference.read_bytes()).hexdigest()
         report["source"] = dict(symbol=symbol(cls), loaded_sha256=actual,
                                 reference_sha256=expected, matches=actual == expected)

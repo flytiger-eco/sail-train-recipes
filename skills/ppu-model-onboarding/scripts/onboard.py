@@ -179,6 +179,9 @@ def update(state, args):
                 raise ValueError("pin output.* and gradient.* limits before the run, see assets/target.json")
             if not state.get("target") and "reference" not in target:
                 raise ValueError("pin the reference before the run, see assets/target.json")
+            if (not state.get("target") and target["reference"]["kind"] == "upstream"
+                    and "sha256" not in target["reference"]):
+                raise ValueError("pin reference.sha256 from the trusted upstream file before the run")
             if state.get("target") and any(compare(target, parse_target(state["target"]), [])):
                 raise ValueError("target changed, use a separate directory for the new goal")
             state.setdefault("target", raw)

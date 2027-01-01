@@ -1,6 +1,9 @@
 """Helpers for instrumenting training and parity runs, without framework imports."""
 
 from contextlib import contextmanager
+import hashlib
+import inspect
+from pathlib import Path
 import sys
 
 
@@ -12,6 +15,31 @@ def sample_indices(numel, count):
     if count == 1:
         return [0]
     return [i * (numel - 1) // (count - 1) for i in range(count)]
+
+
+def source_sha256(symbol):
+    """Fingerprint the file defining an imported reference class or function."""
+    source = inspect.getsourcefile(symbol)
+    if not source:
+        raise ValueError("reference has no inspectable Python source")
+    return hashlib.sha256(Path(source).read_bytes()).hexdigest()
+
+
+def embedding_probe_rows(row_ids, start, stop, count):
+    """Choose touched rows and one untouched control, local to [start, stop)."""
+    if (any(type(x) is not int for x in (start, stop, count))
+            or not 0 <= start <= stop or count <= 0):
+        raise ValueError("expected nonnegative shard bounds and a positive sample count")
+    active = set()
+    for row in row_ids:
+        if type(row) is not int or row < 0:
+            raise ValueError("expected nonnegative global row IDs")
+        if start <= row < stop:
+            active.add(row - start)
+    ordered = sorted(active)
+    indices = sample_indices(len(ordered), count) if ordered else []
+    control = next((i for i in range(stop - start) if i not in active), None)
+    return [ordered[i] for i in indices], control
 
 
 @contextmanager

@@ -245,6 +245,28 @@ class JournalTests(unittest.TestCase):
                              ("reference", "different-version")]:
             self.report(dict(result, parity=dict(result["parity"], **{field: value})))
 
+    def test_upstream_id_alone_cannot_hide_another_implementation(self):
+        self.init()
+        target = json.loads(TARGET.read_text())
+        ref = target["reference"] = {"kind": "upstream", "id": "provider-r1"}
+        for digest in (None, 99, "a" * 63, "g" * 64, "a" * 64):
+            if digest is not None:
+                ref["sha256"] = digest
+            (self.root / "target.json").write_text(json.dumps(target))
+            self.start("parity", "--target", "target.json", code=0 if digest == "a" * 64 else 2)
+        parity = dict(config=target["config"], reference=ref["id"], revision="r1",
+                      after_updates=0, shape=[2, 1024], output_dtype="bf16", gradient_dtype="bf16",
+                      metrics={"output.relative_l2": 0.001, "gradient.cosine": 1.0},
+                      independent=True, outputs_ok=True, gradients_ok=True)
+        for digest, code in [(None, 1), ("b" * 64, 1), (ref["sha256"], 0)]:
+            if digest:
+                parity["loaded_sha256"] = digest
+            (self.root / "out.json").write_text(json.dumps(dict(attempt=1, parity=parity)))
+            result = self.cli("check-parity", "--result", "out.json", code=code)
+            self.assertEqual(result["independent_parity"], not code)
+            if code:
+                self.assertIn("reference.sha256", " ".join(result["gaps"]))
+
     def test_custom_reference_control_must_actually_miss_a_pinned_limit(self):
         self.init()
         target = json.loads(TARGET.read_text())
