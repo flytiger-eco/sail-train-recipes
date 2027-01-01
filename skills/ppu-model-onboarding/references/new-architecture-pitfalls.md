@@ -152,6 +152,21 @@ batches and other frameworks.
 
 ## Audit the bridge independently
 
+For a trusted local safetensors snapshot, set `SNAPSHOT` to a directory,
+index or single file. A directory selects the default safetensors index
+or `model.safetensors`. For other formats use the pinned reader's
+metadata API.
+
+```sh
+python3 "$SKILL_DIR/scripts/inspect_checkpoint.py" "${SNAPSHOT:?}" --tensors
+```
+
+Use `--index-only` instead of `--tensors` when only the index is staged.
+Exit 1 lists missing shards. A clean index check establishes presence
+only. Inspect headers once staged, resolve any `unchecked_dtypes` and
+[verify pinned contents](#verify-a-cached-hf-snapshot). Header checks
+cannot validate values or predict training memory.
+
 1. Inventory the source. The safetensors index contains filenames for keys.
    Read dtype and shape from each shard header using the
    [offline inventory](../scripts/inspect_checkpoint.py). Its index mode

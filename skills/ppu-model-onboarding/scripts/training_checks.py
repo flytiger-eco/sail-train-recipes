@@ -1,7 +1,7 @@
 """Helpers for instrumenting training and parity runs, without framework imports."""
 
 import ast
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import hashlib
 import inspect
 from pathlib import Path
@@ -206,3 +206,37 @@ def observe_step(framework):
         yield calls
     finally:
         sys.setprofile(None)
+
+
+@contextmanager
+def observe_swift_step(trainer):
+    """Trace the first complete step of an initialized Transformers-based Swift trainer."""
+    from transformers import TrainerCallback
+
+    calls = []
+    with ExitStack() as trace:
+        class FirstStep(TrainerCallback):
+            current = None
+            complete = False
+
+            def on_step_begin(self, args, state, control, **kwargs):
+                if self.current is None:
+                    self.current = trace.enter_context(observe_step("swift"))
+
+            def on_step_end(self, args, state, control, **kwargs):
+                if self.current is not None and not self.complete:
+                    trace.close()
+                    self.complete = True
+                    calls.extend(self.current)
+                    if not observed_path("swift", calls):
+                        control.should_training_stop = True
+                return control
+
+        callback = FirstStep()
+        trainer.add_callback(callback)
+        try:
+            yield calls
+        finally:
+            trainer.remove_callback(callback)
+    if not observed_path("swift", calls):
+        raise RuntimeError("no complete Swift trainer step observed, inspect the first step and callbacks")

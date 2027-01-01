@@ -102,3 +102,55 @@ class SnapshotTests(unittest.TestCase):
         self.assertIn(INDEX, self.verify(1)["discrepancies"])
         del self.entries[-1]["lfs"]
         self.assertIn("digest", self.verify(2))
+
+    def test_manifest_names_must_be_canonical_relative_paths(self):
+        self.add("model.safetensors", b"abc")
+        for name in ("/absolute", "../parent", "x/../b", "./a", ".", "..",
+                     "a//b", "trailing/", "dir\\file", "a:b", "bad\nname", "bad\x01name",
+                     "bad\x7fname", "bad\x85name"):
+            self.entries.append({"rfilename": name, "size": 1,
+                                 "lfs": {"size": 1, "sha256": "0" * 64}})
+            with self.subTest(name=name):
+                self.verify(2)
+            self.entries.pop()
+
+    def test_empty_auxiliary_files_can_be_included(self):
+        self.add("model.safetensors", b"abc")
+        self.add("empty.py", b"")
+        self.add("empty.model", b"")
+        report = self.verify(0, include=["empty.py", "empty.model"])
+        self.assertTrue({"empty.py", "empty.model"}.issubset(report["verified"]))
+        self.assertFalse(report["discrepancies"])
+
+    def test_empty_main_files_and_bad_sizes_are_rejected(self):
+        self.entries.clear()
+        self.add("config.json", b"")
+        self.add("model.safetensors", b"abc")
+        self.verify(2)
+        self.entries.clear()
+        self.add("config.json", b"{}")
+        self.add("model.safetensors", b"")
+        self.verify(2)
+
+    def test_bad_sizes_on_an_otherwise_valid_snapshot(self):
+        self.add("model.safetensors", b"abc")
+        self.add("aux.json", b"abc")
+        self.verify(0, include=["aux.json"])
+        for bad in (None, True, "3", 3.0, -1):
+            self.entries[-1]["size"] = bad
+            with self.subTest(size=bad):
+                self.verify(2, include=["aux.json"])
+
+    def test_cached_blob_file_links_remain_supported(self):
+        self.add("model.safetensors", b"abc")
+        blobs = self.folder / "blobs"
+        blobs.mkdir()
+        payload = b"vocab"
+        (blobs / "digest").write_bytes(payload)
+        (self.folder / "vocab.model").symlink_to(Path("blobs") / "digest")
+        self.entries.append({"rfilename": "vocab.model", "size": len(payload),
+                             "lfs": {"size": len(payload),
+                                     "sha256": hashlib.sha256(payload).hexdigest()}})
+        report = self.verify(0, include=["vocab.model"])
+        self.assertIn("vocab.model", report["verified"])
+        self.assertFalse(report["discrepancies"])

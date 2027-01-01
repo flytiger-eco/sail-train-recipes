@@ -202,3 +202,37 @@ class TrainingPathTests(unittest.TestCase):
                 with observer.observe_step("megatron"):
                     pass
             install.assert_not_called()
+
+    def test_swift_callback_closes_the_first_step_and_restores_on_failure(self):
+        if sys.getprofile() is not None:
+            self.skipTest("requires a free Python profiler slot")
+        from unittest.mock import Mock
+
+        trainer = Mock()
+        control = types.SimpleNamespace(should_training_stop=False)
+        module = types.SimpleNamespace(TrainerCallback=object)
+        step = types.FunctionType(train_step.__code__, {"__name__": "swift.trainers.trainer"})
+        with patch.dict(sys.modules, transformers=module):
+            with observer.observe_swift_step(trainer) as calls:
+                cb = trainer.add_callback.call_args.args[0]
+                cb.on_step_begin(None, None, control)
+                step()
+                cb.on_step_end(None, None, control)
+                self.assertIsNone(sys.getprofile())
+                cb.on_step_begin(None, None, control)
+                self.assertIsNone(sys.getprofile())
+            self.assertEqual(calls, ["swift.trainers.trainer.train_step"])
+            self.assertFalse(control.should_training_stop)
+            trainer.remove_callback.assert_called_once_with(cb)
+            with self.assertRaisesRegex(RuntimeError, "no complete"):
+                with observer.observe_swift_step(trainer):
+                    cb = trainer.add_callback.call_args.args[0]
+                    cb.on_step_begin(None, None, control)
+                    cb.on_step_end(None, None, control)
+            self.assertTrue(control.should_training_stop)
+            with self.assertRaisesRegex(ValueError, "forward"):
+                with observer.observe_swift_step(trainer):
+                    trainer.add_callback.call_args.args[0].on_step_begin(None, None, control)
+                    raise ValueError("forward")
+            self.assertIsNone(sys.getprofile())
+            self.assertEqual(trainer.remove_callback.call_count, 3)

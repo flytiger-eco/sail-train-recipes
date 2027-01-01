@@ -15,6 +15,14 @@ def metadata(path):
         return read_object(stream, path.stat().st_size, index=True)
 
 
+def relative_parts(name):
+    parts = name.split("/")
+    if (not name or any(part in ("", ".", "..") for part in parts)
+            or "\\" in name or ":" in name or any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in name)):
+        return None
+    return parts
+
+
 def expected_files(info, model, revision):
     if (not re.fullmatch("[0-9a-f]{40}", revision) or info.get("sha") != revision
             or info.get("id") != model or not model.strip()):
@@ -27,13 +35,15 @@ def expected_files(info, model, revision):
         name = entry.get("rfilename") if isinstance(entry, dict) else None
         if not isinstance(name, str) or not name or name in files:
             raise ValueError("missing or duplicate filename in Hub metadata")
+        if relative_parts(name) is None:
+            raise ValueError("expected relative filenames in Hub metadata")
         files[name] = entry
     return files
 
 
-def digest_spec(name, entry):
+def digest_spec(name, entry, allow_empty=False):
     size = entry.get("size")
-    if type(size) is not int or size <= 0:
+    if type(size) is not int or size < 0 or (size == 0 and not allow_empty):
         raise ValueError(f"missing size for {name}, request metadata with blobs=true")
     if "lfs" in entry:
         lfs = entry["lfs"]
@@ -49,10 +59,10 @@ def digest_spec(name, entry):
     return size, digest, entry["blobId"]
 
 
-def check_file(folder, name, files):
+def check_file(folder, name, files, allow_empty=False):
     if name not in files:
         raise ValueError(f"no trusted metadata for {name}")
-    size, digest, expected = digest_spec(name, files[name])
+    size, digest, expected = digest_spec(name, files[name], allow_empty=allow_empty)
     path = folder / name
     if not path.is_file():
         return "missing"
@@ -74,17 +84,16 @@ def verify(folder, info, model, revision, include=()):
     discrepancies = {}
     checked = []
 
-    def check(name):
-        reason = check_file(folder, name, files)
+    def check(name, allow_empty=False):
+        reason = check_file(folder, name, files, allow_empty=allow_empty)
         if reason:
             discrepancies[name] = reason
         else:
             checked.append(name)
 
     for name in sorted(set(include)):
-        parts = name.split("/")
-        if (any(part in ("", ".", "..") for part in parts) or "\\" in name or ":" in name
-                or any(ord(c) < 32 for c in name)):
+        parts = relative_parts(name)
+        if parts is None:
             raise ValueError("expected a relative Hub filename for --include")
         if name in ("config.json", "model.safetensors.index.json") or name.endswith(".safetensors"):
             raise ValueError("--include is for auxiliary files only")
@@ -94,7 +103,7 @@ def verify(folder, info, model, revision, include=()):
             parent /= part
             if parent.is_symlink():
                 raise ValueError("unexpected directory link in --include")
-        check(name)
+        check(name, allow_empty=True)
     check("config.json")
     index = "model.safetensors.index.json"
     if index in files:

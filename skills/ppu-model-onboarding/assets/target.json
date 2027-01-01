@@ -1,5 +1,7 @@
 {
   "updates": 20,
+  "verify_after_updates": 0,
+  "gradient_coverage": "full",
   "reference": {"kind": "golden", "id": "sample-golden-batch-v1"},
   "limits": {
     "output.relative_l2": {"max": 0.01},

@@ -1,9 +1,11 @@
 # Run and resume a model port
 
 Use [onboard.py](../scripts/onboard.py) from the controller with Python
-3.9+ and SQLite. Follow the [initialization example](../SKILL.md#bring-a-training-workload-to-ppu)
+3.9+ and SQLite. Follow the [initialization example](../SKILL.md#start-or-resume)
 to set `JOURNAL` and `RUN`. Choose a persistent private local directory per
-model and goal. Keep this database, commands, logs and JSON files out of
+model and goal. Let `init` create it, or use a directory you own with
+mode 0700 and a private journal file (0600). Do not change the permissions
+of a shared project directory. Keep this database, commands, logs and JSON files out of
 source control and shared reports. Never store credentials.
 
 ## Find a baseline
@@ -33,7 +35,8 @@ python3 "$JOURNAL" "$RUN" baseline --pin "${PIN:?}" --closest "${MATCH:?}" \
 1. Pick the earliest unverified step. Use `cpu` for offline checks, `probe`
    for [runtime checks](runtime-triage.md#probe-the-ppu-stack), `block`
    for the first runnable model change, `load` for checkpoint loading,
-   `parity` for a reference comparison and `train` for optimizer updates.
+   `smoke` for exploratory updates, `parity` for a reference comparison
+   and `train` for the requested training workload.
    Prefer a real model test over more setup once the stack works.
 2. Set `REV` to the tested revision including local patch identity, `TEST`
    to the reviewed reproduction command without secrets and `CHANGE` to
@@ -82,39 +85,40 @@ python3 "$JOURNAL" "$RUN" baseline --pin "${PIN:?}" --closest "${MATCH:?}" \
    the same test. On a pass, advance to the next unverified case.
 
 After interruption run `python3 "$JOURNAL" "$RUN" resume --history`.
+A successful `resume` means the journal was read. Only `report` assesses a run.
 Match the last attempt to the scheduler and original logs, even if the
 ID was lost before `bind`. Resolve that attempt before another `start`.
 Reuse passes only for unchanged inputs and code. `first_model_launch_seconds`
 measures elapsed time from initialization to the recorded start of the
-first confirmed device block, parity or training attempt, including wait
+first confirmed device block, smoke, parity or training attempt, including wait
 before submission. A probe, load or blocked launch does not count.
 
 ## Check the training result
 
-Before the first parity or training run, adapt [target.json](../assets/target.json) in `RUN`.
-Pin the minimum completed updates and a small comparable `config`. Keep
-model revision, weights (`real`, `synthetic` or `random`), data (`real` or
-`synthetic`), trainable scope, depth in blocks, workers, layout, dtype and
-backend. Include relevant settings such as checkpoint revision, chunk size,
-sequence length, packing, global batch, sharding and recomputation. With
-mixed precision include the autocast policy, master weights and precision
-overrides for sensitive layers such as the output head. Record these
-settings in both observed configs as well. An FP32 head and a BF16 head
-are different experiments even when both launchers advertise BF16.
+### 1. Freeze the target
 
-Pin `reference.kind` and `reference.id` before the first test. Use
-`upstream` for the original implementation at a verified revision,
-`golden` for independently produced frozen results or `custom` for a
-separately written reference. Replace the example ID with the revision
-and artifact digest that identify the actual code, data and precision.
-Changing the reference starts a new experiment. Existing journals remain
-readable. Results without a pinned reference remain incomplete.
+Before `parity` or `train` adapt [target.json](../assets/target.json) to the
+customer's actual goal. You can pin it earlier at `start load`. Use `smoke`
+for exploratory updates without a target. Keep the measured configuration
+separate. A new target, changed reference or relaxed tolerance needs a new
+experiment. Preserve the original failures and replay criteria.
 
-For `upstream`, also pin `reference.sha256` to the lowercase SHA-256 of
-the trusted implementation file at that revision. On each reference
-worker, hash the file that defines the actual class or function before
-loading weights. For Python, use the following with the skill's `scripts`
-on the import path and the real imported symbol as `reference_class`.
+| Target field | What to decide before seeing a result |
+| --- | --- |
+| `updates`, `config` | Count effective optimizer updates. Pin model, trainable subset, blocks, data, weights, dtype, backend, workers and layout. For real weights include a specific `config.checkpoint` revision or digest. Include the input shape, relevant batch, packing, chunk, sharding, recomputation and precision policies. |
+| `reference.kind`, `reference.id` | Use `upstream` for the original implementation, `golden` for independently produced frozen outputs and gradients, or `custom` for separately written math. Identify the exact artifact and revision. |
+| `reference.sha256` | Required for `upstream`. Pin the lowercase SHA-256 of the trusted implementation file before import. |
+| `limits` | Use independent calibration or project requirements. Include `output.*` and `gradient.*`. Use one numeric bound per metric, `min` for cosine, `max` for relative L2 and absolute loss error. Include loss and sensitive components when relevant. Example bounds are illustrative. |
+| `gradient_coverage` | Default `full`. Only choose `sampled` for an agreed sampled comparison. Fix the sampling rule in advance. Set `min_gradient_samples` to enforce an agreed minimum number of gradient elements at each comparison. |
+| `verify_after_updates` | Default 0 covers initial weights only. For a requested later comparison, set the exact completed update number, e.g. 1 or the final step. Always check update zero first. |
+
+```sh
+python3 "$SKILL_DIR/scripts/evidence.py" --stage target --target "$RUN/target.json"
+```
+
+Fix invalid inputs before requesting a large run. For upstream references,
+hash the actual class or function on each reference worker before loading
+weights. With the skill's `scripts` on the Python import path, use
 
 ```python
 from training_checks import source_sha256
@@ -124,80 +128,86 @@ if parity["loaded_sha256"] != target["reference"]["sha256"]:
     raise ValueError("upstream implementation differs from the pinned file")
 ```
 
-For a native reference, hash the loaded library and compare it with the
-trusted build artifact. Check all ranks before proceeding. Keep any
-additional dependencies, local patches and executed symbols in the run
-record. A file match cannot establish independence or verify an entire
-package. An older upstream target with no digest needs a new experiment.
+For native code compare the loaded library with the trusted build artifact.
+Use the [preflight guard](#coordinate-preflight-checks) for local checks.
+A file match covers only that file. Record additional patches, dependencies
+and executed symbols. Check [shared logic](new-architecture-pitfalls.md#review-shared-logic).
 
-Set `limits` from project requirements or an independent calibration
-performed before testing the candidate. The example numbers are illustrative.
-Give each metric one numeric `min` or `max`. Include at least one `output.`
-and one `gradient.` metric, for example relative L2 error and cosine
-similarity. Add loss error or another task-specific check when relevant.
-Record the formula, reference precision and fixed input with the evidence.
-For a separate comparison start with the following command. Set `REV` to
-the code revision and `TEST` to the approved command for the actual test.
+### 2. Check the initial weights
 
-```sh
-python3 "$JOURNAL" "$RUN" start parity --target "$RUN/target.json" \
-  --revision "${REV:?}" --command "${TEST:?}"
-```
+Choose **one** launch pattern. Use `REV` for the actual code including local
+patches, `TEST` for the reviewed command. Get `N` from `last_attempt.id`
+after each `start`. Pass this ID and the frozen target to the worker.
 
-Run the comparison. While this attempt is still pending, write its `attempt`
-number and `parity` section to a private copy of [result.json](../assets/result.json).
-Check the numbers immediately, before spending the allocation on training.
-
-If the worker cannot access the controller's journal, give it the frozen
-target and expected code revision. Write a fresh result for this attempt,
-including top-level `revision`. Run the following read-only check from
-the worker before the first optimizer update.
-
-```sh
-python3 "$SKILL_DIR/scripts/evidence.py" --target "$RUN/target.json" \
-  --revision "${REV:?}" --result "$RUN/result.json"
-```
-
-Exit 1 reports discrepancies and exit 2 reports unusable input. In a
-distributed worker, have one rank check the result and broadcast the
-decision to all peers. On error, save the metrics and stop the update on
-every rank. Keep a separate diagnostic run if needed. Return the small
-result file alongside the logs. A launcher can exit successfully after
-printing a failed comparison, and long logs can lose the first metrics.
-This check only evaluates the reported comparison. The controller still
-checks attempt identity and its original target using the journal.
-
-```sh
-python3 "$JOURNAL" "$RUN" check-parity --result "$RUN/result.json"
-```
-
-Exit 1 lists gaps. Save the failing metrics, finish the attempt as failed
-and isolate the first divergence. Exit 2 indicates an input or state error.
-Exit 0 means the reported comparison matches the pinned requirements.
-The check leaves the attempt pending. Verify the logs and worker shutdown
-and use `finish` before starting another job. For training, including
-a combined training and parity job, use the appropriate `REV` and `TEST`.
+- **One job** starts with `start train`. Check the initial comparison on
+  all relevant ranks before the first optimizer update. Keep that record
+  separate from the final result.
+- **Two jobs** start with `start parity`. After a passing check, collect
+  the comparison workers' exits and [finish that job](#3-check-the-requested-run).
+  Start `train` immediately on the same revision, target and inputs.
+  Recheck after any intervening attempt, failure or revision change.
 
 ```sh
 python3 "$JOURNAL" "$RUN" start train --target "$RUN/target.json" \
-  --revision "${REV:?}" --command "${TEST:?}" --change "${CHANGE:?}"
+  --revision "${REV:?}" --command "${TEST:?}"
 ```
 
-Run the job and collect exit codes from the launcher **after shutdown**.
-For a successful two-worker training run with confirmed exits `0` and `0`
-the controller would record
+For the two-job pattern replace `train` with `parity` in the first
+command. Write `initial.json` with `attempt`, `revision`, `updates: 0` and
+the observed `parity` object from [result.json](../assets/result.json).
+Never use the end-of-training result as the initial record.
+
+An isolated worker runs this read-only check on its actual initial record.
+For a shared comparison, reduce the metrics across ranks, check once and
+broadcast the decision before any rank updates weights. Stop all ranks on
+failure. Return the initial file even if the check fails.
+
+```sh
+python3 "$SKILL_DIR/scripts/evidence.py" --stage parity --target "$RUN/target.json" \
+  --revision "$REV" --result "$RUN/initial.json"
+```
+
+The controller checks and records the returned file **on the pending
+attempt**. Do this before training whenever possible. If the operator
+receives results only after exit, verify the worker ran the check before
+updating, then record its original file before closing the attempt.
+
+```sh
+python3 "$JOURNAL" "$RUN" check-parity --result "$RUN/initial.json"
+```
+
+Exit 1 means a comparison gap. Save the original metrics and record a
+failed attempt after shutdown. Exit 2 means input or state needs repair.
+Exit 0 only covers the comparison. Check the worker evidence and the
+first native step next. A failed comparison cannot qualify a training run.
+
+### 3. Check the requested run
+
+[Observe the training step](#verify-the-training-path). Collect the
+[worker results](#collect-distributed-results). For a later comparison,
+replay the same batch after the pinned number of completed updates. Use
+corresponding reference weights and state at that point. Document how the
+reference state was produced. Reusing initial outputs or copying candidate
+weights cannot validate the optimizer trajectory.
+
+After shutdown, verify individual exits from the launcher. Each separate
+parity or training job needs its own exits. For a successful two-worker
+job with two observed zero exits use
 
 ```sh
 python3 "$JOURNAL" "$RUN" finish "${N:?}" passed --device \
   --evidence "${OBS:?}" --next "${NEXT:?}" --worker-exits 0 0
 ```
 
-Supply one observed code per worker. A worker cannot supply its own final
-exit in a result file. Mark failed runs as failed and use `resume` for a
-pending job. The first target is pinned across retries. You cannot add it
-after an unpinned parity or training attempt. Keep exploratory parity and
-training runs in their own directory. If the customer changes the goal,
-use a new directory and carry forward applicable failure and retest criteria.
+Never infer per-rank exits from a single zero or worker self-report.
+For a stopped training job, you can [preview the report](#collect-distributed-results)
+before `finish`. This leaves the attempt pending and cannot pass it.
+If the initial comparison never happened, do not reconstruct it from the
+final record. Record the failed check and retest from the initial weights.
+Leave running jobs pending. A new run must replay through the latest
+failed optimizer update. Run the final report after `finish`.
+
+### Record observed values
 
 Fill a private copy of [result.json](../assets/result.json) from the
 **observed** run. Leave unknown checks unset. Never copy the desired values
@@ -214,6 +224,8 @@ into observed fields to make a report pass.
 | `parity.reference` | Actual reference ID, checked against the frozen target. Verify the identity from the worker artifacts. |
 | `parity.loaded_sha256` | For upstream, the worker's observed digest. Never copy the expected value from the target. |
 | `parity.after_updates` | Completed updates when comparing. Use 0 for the initial weights. A single comparison establishes one point, even if training ran many steps. |
+| `parity.shared_model_code` | List shared computations, e.g. `["decoder blocks"]`. Use `[]` only after excluding shared model math. Leave it unknown if unverified. Matching I/O formats or common tensor primitives alone do not imply shared model logic. |
+| `parity.gradient_coverage` | Record `full` or `sampled`. For sampling supply a positive `parity.sample_count`, the actual total of compared gradient elements. Leave it null or absent for full gradients. Keep the observed sampling rule with the evidence. |
 | `parity.control` | For a custom reference, the candidate-only change, pinned metric name and measured value from a failing negative control. |
 | `parity.metrics` | Measured numbers keyed exactly as in `limits`. The helper evaluates the pinned bounds even when a worker reports a pass. |
 | `parity.output_dtype`, `parity.gradient_dtype` | Candidate compute precision used in the forward comparison and in the pass that produced the compared gradients. A higher precision reference, loss cast or optimizer master copy can have a different dtype. |
@@ -251,13 +263,66 @@ Require coverage and nonzero reference gradients across the tested shards.
 Pin a separate metric such as `gradient.embedding.relative_l2` for these rows
 and check the unused control when the table has no other gradient source.
 
+## Collect distributed results
+
+Give each job a fresh private output directory. Do not have all ranks
+write `result.json`. Either use an existing single global writer after
+collecting all rank observations or save one record per global rank with
+[rank_results.py](../scripts/rank_results.py). The latter works with a
+shared directory or files collected after the job. Set `rank_dir` to the
+same logical output set, outside the repository.
+
+```python
+from rank_results import write_rank_result
+
+record = dict(attempt=attempt_id, revision=revision, updates=completed,
+              skipped=skipped, finite=finite)
+if rank == 0:
+    # Add observed config, shape, verified load, step trace, reduced checks
+    # and the actual comparison at the requested point.
+    record.update(global_summary)
+write_rank_result(rank_dir, record, rank=rank, world_size=world_size)
+```
+
+Use global ranks. Preserve local failures in the summary. Each nonzero rank
+only needs `attempt`, `revision`, `updates`, `skipped` and `finite` in its payload.
+The writer adds rank and world size. A peer can omit `parameters_updated`,
+`logging_ok` and all other global checks. Copies of global fields must
+match rank zero. Save per-stage traces separately. Reduce comparable
+quantities over the correct groups before computing global errors or
+cosine. A single shard cannot speak for a pipeline. The helper refuses to overwrite
+an existing file. After shutdown, collect `rank-0.json` through the last
+rank and check the set with
+
+```sh
+python3 "$JOURNAL" "$RUN" report --rank-dir "$RUN/ranks-$N"
+```
+
+Use the directory passed to the writer. The collector checks identities,
+worker count, completed and skipped updates and finiteness. Quote each
+worker's values from `rank_checks`. For nonzero ranks, report missing fields
+only from `missing_required_fields`. An empty list means the required fields
+are present. A recorded zero differs from a missing field. Resolve every
+item in `rank_gaps` against the original logs. In a disputed set the metric
+table describes rank zero's claim only.
+
+A framework with its own **single global summary** can instead use
+
 ```sh
 python3 "$JOURNAL" "$RUN" report --result "$RUN/result.json"
 ```
 
+Read `limits_met`, `independent_parity` and `native_step_observed` separately.
+A true `limits_met` with shared model logic supports a component check only.
+`initial_check_attempt` identifies the recorded pre-update comparison.
+Read `initial_metric_checks` for that point and `metric_checks` for the
+requested point. Copy each row's `display` for the measurement and its
+actual bound. The values are decimal strings to preserve precision. Keep cosine similarity
+separate from error metrics. Equal gradients can have cosine 1 and error 0.
 Exit 0 means the supplied records agree. The helper cannot verify provenance,
 numerical accuracy or real execution on its own. Inspect the evidence.
-Exit 1 lists gaps to resolve. Exit 2 indicates invalid input or state.
+Exit 1 lists gaps to resolve, including disagreements among workers.
+Exit 2 indicates invalid input or state, such as missing or mixed jobs.
 Run `report` without `--result` for a partial summary, including for
 non-training tasks. Its training assessment stays incomplete by design.
 
@@ -265,8 +330,8 @@ non-training tasks. Its training assessment stays incomplete by design.
 
 Pin the target as early as `start load --target "$RUN/target.json"` when
 the scope is known. Keep that same target for parity and training. A load
-attempt cannot prove either. Use `start train` for a job that performs
-optimizer updates. Run the journal on the controller when possible. Check
+attempt cannot prove either. Use `start smoke` for tiny exploratory updates and
+`start train` for the real workload. Run the journal on the controller when possible. Check
 changed files with `check_python.py` before allocating workers, including
 the exception handlers.
 
@@ -299,7 +364,43 @@ For a Megatron or Swift goal, collect fully qualified calls from the
 worker's step trace. Include the framework revision and the relevant
 rank, step and caller in the private log.
 
-If you have no trace, add the skill's `scripts` directory to the worker's
+For a Transformers-based Swift trainer, prefer the framework's normal
+factory and training entry point. To trace an already initialized trainer,
+wrap its existing call once with [training_checks.py](../scripts/training_checks.py)
+on the import path.
+
+```python
+from training_checks import observe_swift_step
+
+with observe_swift_step(trainer) as calls:
+    output = trainer.train()
+result["framework_calls"] = calls
+```
+
+Keep the original training arguments. If the pipeline owns this call,
+wrap the existing delegate at the point it receives the trainer. Never
+start a second training loop for tracing. The helper installs a temporary
+callback, traces the first step from begin through end and removes the
+callback on exit. Try one short `smoke` first. For other trainer APIs use
+the step trace below. Constructing an object with `__new__` and calling
+its loss method bypasses the trainer.
+
+At the first completed update, save `step.json` with the actual revision,
+config, shape, framework calls, update counts and observed training checks.
+Verify loss, gradients, parameters, logging and load. Use the target
+configuration for this first-step check. In a smaller diagnostic run
+use a separate matching target. Before spending the rest of the run, check
+
+```sh
+python3 "$SKILL_DIR/scripts/evidence.py" --stage step --framework "$FRAMEWORK" \
+  --target "$RUN/target.json" --revision "$REV" --result "$RUN/step.json"
+```
+
+An exit of 0 covers one observed step only. The test cannot establish
+independent parity, later updates or process exits. For a failing step,
+stop together, inspect the first divergence and replay the short test.
+
+For a native step trace, add the skill's `scripts` directory to the worker's
 Python search path and wrap one real update in the training process.
 Adapt `run_update` to the project's existing step. Keep the original
 arguments, return value and gradient handling.
@@ -364,9 +465,9 @@ again with the same result if available. Treat all output as private.
    issues and contribution rules. Recipes can go to
    [sail-train-recipes](https://github.com/flytiger-eco/sail-train-recipes),
    Megatron integration fixes to [Megatron-LM-for-sail](https://github.com/flytiger-eco/Megatron-LM-for-sail).
-   For other PPU components follow the vendor's public package metadata
-   or release documentation to its issue tracker. Verify the organization
-   and repository against the affected component and pass that exact slug
+   For other PPU components follow the hardware vendor's public package
+   metadata or release documentation to its issue tracker. Verify the
+   organization and repository against the affected component and pass that exact slug
    to `issue --repo`. Leave unknown owners unresolved. Never route a report
    solely by framework or hardware name.
 3. Show a sanitized draft in the customer's language. **Ask the customer**
