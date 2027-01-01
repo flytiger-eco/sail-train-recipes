@@ -238,10 +238,17 @@ class JournalTests(unittest.TestCase):
                       after_updates=0, shape=[2, 1024], output_dtype="bf16", gradient_dtype="bf16",
                       metrics={"output.relative_l2": 0.001, "gradient.cosine": 1.0},
                       independent=True, outputs_ok=True, gradients_ok=True)
-        for value, code in [(None, 1), ("0.7", 1), (0.01, 1), (0.7, 0)]:
+        for value, code in [(None, 1), ("0.7", 1), (-1, 1), (0.01, 1), (0.7, 0)]:
             parity["control"] = dict(change="swap two channels", metric="output.relative_l2", value=value)
             (self.root / "out.json").write_text(json.dumps(dict(attempt=1, parity=parity)))
             self.cli("check-parity", "--result", "out.json", code=code)
+
+    def test_bad_individual_metrics_cannot_hide_behind_passing_aggregates(self):
+        result = self.training()
+        for key, value in [("gradient.cosine", 1.04), ("gradient.layer.weight.cosine", 1.0003),
+                           ("output.relative_l2", -0.3)]:
+            result["parity"]["metrics"][key] = value
+            self.assertIn("invalid metric value for " + key, " ".join(self.report(result)["gaps"]))
 
     def test_actual_scope_and_independent_parity_must_match(self):
         result = self.training()

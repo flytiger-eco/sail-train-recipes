@@ -22,11 +22,25 @@ def number(value):
     return type(value) is int or (isinstance(value, Decimal) and value.is_finite())
 
 
+def valid_metric(key, value):
+    if not number(value):
+        return False
+    if key.endswith(".cosine"):
+        return -1 <= value <= 1
+    if key.endswith((".relative_l2", ".loss_abs_error")):
+        return value >= 0
+    return True
+
+
 def check_limits(limits, measured):
     """Evaluate observed metrics against the original, predeclared bounds."""
     if not limits:
         return ["pin output and gradient limits before the comparison"]
     gaps = []
+    if isinstance(measured, dict):
+        for key, value in measured.items():
+            if key.endswith((".cosine", ".relative_l2", ".loss_abs_error")) and not valid_metric(key, value):
+                gaps.append(f"invalid metric value for {key}, verify the reduction before comparison")
     for key, rule in limits.items():
         value = measured.get(key) if isinstance(measured, dict) else None
         if not number(value):
@@ -54,7 +68,7 @@ def reference_gaps(target, parity):
     if isinstance(control, dict) and label(control.get("change")):
         key, value = control.get("metric"), control.get("value")
         rule = target.get("limits", {}).get(key) if label(key) else None
-        if rule and number(value) and check_limits({key: rule}, {key: value}):
+        if rule and valid_metric(key, value) and check_limits({key: rule}, {key: value}):
             return []
     return ["show that a deliberate candidate change fails a pinned metric against the custom reference"]
 
@@ -119,7 +133,7 @@ def parse_target(raw):
             raise ValueError("include output.* and gradient.* metric bounds")
         for key, rule in limits.items():
             if (not label(key) or not isinstance(rule, dict) or set(rule) not in ({"min"}, {"max"})
-                    or not number(next(iter(rule.values())))):
+                    or not valid_metric(key, next(iter(rule.values())))):
                 raise ValueError("each metric needs one numeric min or max bound")
     return target
 

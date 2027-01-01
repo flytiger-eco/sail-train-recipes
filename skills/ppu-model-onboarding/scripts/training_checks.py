@@ -14,6 +14,15 @@ def sample_indices(numel, count):
     return [i * (numel - 1) // (count - 1) for i in range(count)]
 
 
+def check_mask_shape(scores, mask):
+    """Require a mask to broadcast into the scores without growing the result."""
+    scores, mask = tuple(scores), tuple(mask)
+    if (any(type(d) is not int or d < 0 for d in scores + mask)
+            or len(mask) > len(scores)
+            or any(m != 1 and m != s for s, m in zip(reversed(scores), reversed(mask)))):
+        raise ValueError(f"mask {mask} cannot broadcast into scores {scores}")
+
+
 def check_routes(topk_ids, expert, tokens, slots):
     """Compare one expert's pre-capacity dispatch with a small CPU routing table."""
     if (type(expert) is not int or expert < 0 or not topk_ids or not topk_ids[0]

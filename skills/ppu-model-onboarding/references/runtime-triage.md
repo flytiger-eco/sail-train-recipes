@@ -197,6 +197,22 @@ Report the sample size and coverage. Choose extra probes for sparse rows
 and experts that actually participated. A sample alone cannot establish
 agreement for the remaining elements.
 
+### Validate the comparison itself
+
+Record individual metrics alongside aggregates, for example
+`gradient.block0.gate.cosine`. The checker rejects reported `.cosine`
+values outside [−1, 1] and negative `.relative_l2` values. A minimum
+cosine can hide an invalid value on another tensor. Preserve the raw
+measurements. Recompute dot products and both norms on the same vectors
+using a higher-precision CPU reduction before attributing the discrepancy
+to the model. Never clamp an impossible score into the passing range.
+
+If gradients point in the same direction but differ in magnitude, compare
+norm ratios with the parallel group sizes. Trace whether each operand
+is already complete, replicated or a local contribution. Reducing an
+already complete gradient across replicas can multiply it by the group
+size. Verify the intended sum or mean on a small fixture.
+
 ### When a numerical check fails
 
 1. Preserve the failing inputs, checkpoint, masks, labels, loss reduction,

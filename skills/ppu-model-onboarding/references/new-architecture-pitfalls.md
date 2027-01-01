@@ -43,6 +43,18 @@ encoding, normalization or quantization scheme.
   layers from a metric that counts pattern symbols. Recheck layer counts,
   loss normalization and native logging through the last step after a refactor.
 
+### Check attention mask axes
+
+Use unequal batch, query, head and group sizes. For scores laid out
+as `[B, Q, H, G]`, a group mask shared across heads has shape
+`[B, Q, 1, G]`. Check the shape again after reducing a score axis.
+With the skill's `scripts` directory on the Python path, call
+`training_checks.check_mask_shape(scores.shape, mask.shape)` after
+importing `training_checks`. The check accepts broadcasting into the
+existing score shape. Test actual visible positions separately, including
+token zero, the first partial group and the last token. Keep padding
+writes away from valid scatter destinations.
+
 ### Verify expert dispatch before indexing
 
 Use a small asymmetric routing table with more tokens than slots. Capture

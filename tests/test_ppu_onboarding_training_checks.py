@@ -19,6 +19,14 @@ def train_step():
 
 
 class TrainingPathTests(unittest.TestCase):
+    def test_attention_mask_cannot_swap_or_expand_score_axes(self):
+        shape = (2, 37, 4, 512)
+        observer.check_mask_shape(shape, (1, 37, 1, 512))
+        observer.check_mask_shape(shape, (1, 512))
+        for wrong in [(1, 37, 512, 1), (1, *shape), (2, 37, 4, 513)]:
+            with self.assertRaisesRegex(ValueError, "cannot broadcast"):
+                observer.check_mask_shape(shape, wrong)
+
     def test_pre_capacity_routing_pairs_include_token_and_slot(self):
         ids = [[3, 1], [2, 1], [2, 3]]
         observer.check_routes(ids, 3, [2, 0], [1, 0])
