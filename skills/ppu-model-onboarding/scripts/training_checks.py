@@ -14,6 +14,57 @@ def sample_indices(numel, count):
     return [i * (numel - 1) // (count - 1) for i in range(count)]
 
 
+@contextmanager
+def distributed_preflight(device):
+    """Have all ranks reject a failed local check before any enters model code."""
+    import torch
+    import torch.distributed as dist
+
+    if not dist.is_initialized():
+        raise RuntimeError("initialize the process group before distributed_preflight")
+    world = dist.get_world_size()
+    status = torch.tensor([world], dtype=torch.int32, device=device)
+    error = None
+    try:
+        yield
+    except (Exception, SystemExit) as exc:
+        error = exc
+        status.fill_(dist.get_rank())
+    dist.all_reduce(status, op=dist.ReduceOp.MIN)
+    failed = status.item()
+    if failed != world:
+        raise RuntimeError(f"preflight failed on rank {failed}, inspect local exceptions") from error
+
+
+def direct_parameter_keys(root, prefix=""):
+    """Resolve direct parameter names for an FSDP init callback before wrapping."""
+    if not isinstance(prefix, str) or (prefix and not all(prefix.split("."))):
+        raise ValueError("expected a module path without empty components")
+    owners = {}
+    seen = {}
+    for path, module in root.named_modules(remove_duplicate=False):
+        base = ".".join(part for part in (prefix, path) if part)
+        keys = {}
+        for name, param in module.named_parameters(recurse=False, remove_duplicate=False):
+            full = f"{base}.{name}" if base else name
+            if id(param) in seen:
+                raise ValueError(f"shared parameter {seen[id(param)]} and {full}, map aliases explicitly")
+            seen[id(param)] = full
+            keys[name] = full
+        owners[id(module)] = (module, keys)
+
+    def resolve(module):
+        if id(module) not in owners:
+            raise ValueError("module outside the original unwrapped tree")
+        _, keys = owners[id(module)]
+        current = dict(module.named_parameters(recurse=False, remove_duplicate=False))
+        if current.keys() != keys.keys():
+            raise ValueError("direct parameter names changed after indexing")
+        return [(full, name, current[name]) for name, full in keys.items()]
+
+    return resolve
+
+
 def check_mask_shape(scores, mask):
     """Require a mask to broadcast into the scores without growing the result."""
     scores, mask = tuple(scores), tuple(mask)
@@ -60,7 +111,7 @@ def training_call(framework, symbol):
     if framework == "swift":
         return (module.startswith(("swift.trainers.", "swift.llm.train.", "swift.pipelines.train.",
                                    "swift.megatron.trainers."))
-                and function in ("train", "training_step", "train_step", "compute_loss", "run"))
+                and function in ("training_step", "train_step"))
     return False
 
 
@@ -91,6 +142,13 @@ def observe_step(framework):
     def observe(frame, event, arg):
         if event == "call":
             symbol = f"{frame.f_globals.get('__name__', '')}.{frame.f_code.co_name}"
+            # Some Swift trainers inherit the entire step from Transformers.
+            # Attribute it to the receiver only when its MRO proves that path.
+            if framework == "swift" and symbol == "transformers.trainer.training_step":
+                for cls in type(frame.f_locals.get("self")).__mro__:
+                    if cls.__module__.startswith("swift.trainers."):
+                        symbol = f"{cls.__module__}.{cls.__qualname__}.training_step"
+                        break
             if training_call(framework, symbol) and symbol not in calls:
                 calls.append(symbol)
 

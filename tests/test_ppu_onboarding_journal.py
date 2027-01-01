@@ -84,6 +84,18 @@ class JournalTests(unittest.TestCase):
             self.assertIn(b"unresolved attempt", b"".join(errors))
         self.assertEqual(len(self.cli("resume", "--history")["history"]), 1)
 
+    def test_load_can_pin_the_target_but_cannot_certify_training(self):
+        self.init()
+        self.start("load", "--target", TARGET)
+        self.finish(1, "passed", "--device")
+        self.assertIn("training", " ".join(self.report({})["gaps"]))
+        target = json.loads(TARGET.read_text())
+        self.assertEqual(self.cli("resume")["target"], target)
+        target["updates"] += 1
+        (self.root / "changed.json").write_text(json.dumps(target))
+        self.assertIn("target changed", self.start("train", "--target", "changed.json", code=2))
+        self.start("train", "--target", TARGET)
+
     def test_target_preserves_numeric_types(self):
         self.init()
         target = json.loads(TARGET.read_text())
@@ -153,8 +165,8 @@ class JournalTests(unittest.TestCase):
         prompt = self.cli("report", code=1)["ask_customer"]
         self.assertIn("sample-org/extension, sample-org/runtime", prompt)
 
-    def training(self):
-        self.init()
+    def training(self, framework="megatron"):
+        self.cli("init", "--framework", framework, "--goal", "train sample")
         self.start("train", "--target", TARGET)
         self.finish(1, "failed", "--device", "--failed-step", "23")
         self.start("train")
@@ -215,6 +227,15 @@ class JournalTests(unittest.TestCase):
             result["framework_calls"] = calls
             self.assertIn("megatron", " ".join(self.report(result)["gaps"]))
         result["framework_calls"] = ["megatron.core.pipeline_parallel.schedules.forward_backward_no_pipelining"]
+        self.assertEqual(self.report(result, code=0)["gaps"], [])
+
+    def test_swift_loss_in_a_custom_loop_does_not_prove_a_trainer_step(self):
+        result = self.training(framework="swift")
+        calls = ["swift.pipelines.train.sft.run", "swift.trainers.mixin.train",
+                 "swift.trainers.seq2seq_trainer.compute_loss", "torch.optim.adamw.step"]
+        result["framework_calls"] = calls
+        self.assertIn("compute_loss alone", " ".join(self.report(result)["gaps"]))
+        calls.append("swift.trainers.seq2seq_trainer.training_step")
         self.assertEqual(self.report(result, code=0)["gaps"], [])
 
     def test_one_comparison_identifies_its_point_and_reference(self):

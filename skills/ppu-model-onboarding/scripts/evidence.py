@@ -155,7 +155,11 @@ def assess(target, result_path, attempt, failure_step, framework):
 
     calls = actual.get("framework_calls")
     if framework in ("megatron", "swift") and not observed_path(framework, calls):
-        gaps.append(f"record the {framework} model, schedule or trainer invoked during an update")
+        if framework == "swift":
+            gaps.append("record a Swift trainer training_step or train_step during an update, "
+                        "calling compute_loss alone does not verify the Swift training path")
+        else:
+            gaps.append("record the megatron model, schedule or trainer invoked during an update")
 
     exits = attempt.get("worker_exits")
     if (not isinstance(exits, list) or len(exits) != requested["workers"]
@@ -188,7 +192,8 @@ def assess(target, result_path, attempt, failure_step, framework):
 OOM_TESTS = {
     "load": "Isolate one shard, dequantization and distributed wrapping. Measure transient copies.",
     "forward": "Measure live scores, masks and gathers. Check the largest allocation against its shape.",
-    "backward": "Separate saved activations, gradient buckets and recomputation temporaries.",
+    "backward": ("Compare the failed allocation with full gathered parameters and dense gradients "
+                 "before reduce-scatter. Separate saved activations, buckets and recomputation temporaries."),
     "optimizer": "Check lazy moments, master copies and sharding at the first update.",
 }
 

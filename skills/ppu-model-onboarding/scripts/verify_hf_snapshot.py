@@ -1,4 +1,4 @@
-"""Offline byte check for a local HF config and its default safetensors weights."""
+"""Check local HF config, default safetensors and selected auxiliary files offline."""
 
 import argparse
 import hashlib
@@ -43,7 +43,7 @@ def digest_spec(name, entry):
         return size, hashlib.sha256(), lfs["sha256"]
     if name.endswith(".safetensors") or not re.fullmatch("[0-9a-f]{40}", str(entry.get("blobId", ""))):
         raise ValueError(f"missing digest for {name}, request metadata with blobs=true")
-    # Git identifies ordinary JSON files by their blob object, including the header.
+    # Git identifies ordinary files by their blob object, including the header.
     digest = hashlib.sha1(usedforsecurity=False)
     digest.update(f"blob {size}\0".encode("ascii"))
     return size, digest, entry["blobId"]
@@ -69,7 +69,7 @@ def check_file(folder, name, files):
     return None if digest.hexdigest() == expected else "digest"
 
 
-def verify(folder, info, model, revision):
+def verify(folder, info, model, revision, include=()):
     files = expected_files(info, model, revision)
     discrepancies = {}
     checked = []
@@ -81,6 +81,20 @@ def verify(folder, info, model, revision):
         else:
             checked.append(name)
 
+    for name in sorted(set(include)):
+        parts = name.split("/")
+        if (any(part in ("", ".", "..") for part in parts) or "\\" in name or ":" in name
+                or any(ord(c) < 32 for c in name)):
+            raise ValueError("expected a relative Hub filename for --include")
+        if name in ("config.json", "model.safetensors.index.json") or name.endswith(".safetensors"):
+            raise ValueError("--include is for auxiliary files only")
+        # HF caches use links to individual blobs. Reject directory links.
+        parent = folder
+        for part in parts[:-1]:
+            parent /= part
+            if parent.is_symlink():
+                raise ValueError("unexpected directory link in --include")
+        check(name)
     check("config.json")
     index = "model.safetensors.index.json"
     if index in files:
@@ -102,7 +116,8 @@ def verify(folder, info, model, revision):
         if (folder / index).exists():
             discrepancies[index] = "unexpected index could redirect loading"
         check("model.safetensors")
-    return dict(scope="config_and_default_safetensors", model=model, revision=revision,
+    scope = "config_and_default_safetensors" + ("_and_selected_files" if include else "")
+    return dict(scope=scope, model=model, revision=revision,
                 verified=checked, discrepancies=discrepancies)
 
 
@@ -112,9 +127,11 @@ def main():
     parser.add_argument("--metadata", type=Path, required=True, help="trusted Hub response with blobs=true")
     parser.add_argument("--model", required=True)
     parser.add_argument("--revision", required=True, help="full commit ID")
+    parser.add_argument("--include", action="append", default=[], metavar="FILE",
+                        help="also check a relative auxiliary file, repeat for each input")
     args = parser.parse_args()
     try:
-        report = verify(args.snapshot, metadata(args.metadata), args.model, args.revision)
+        report = verify(args.snapshot, metadata(args.metadata), args.model, args.revision, args.include)
     except (OSError, ValueError, RecursionError) as error:
         print(f"Cannot verify snapshot: {error}", file=sys.stderr)
         return 2

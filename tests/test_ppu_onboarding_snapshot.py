@@ -26,17 +26,18 @@ class SnapshotTests(unittest.TestCase):
         (self.folder / name).write_bytes(payload)
         size = len(payload)
         item = dict(rfilename=name, size=size)
-        if name.endswith(".json"):
+        if name.endswith((".json", ".py")):
             item["blobId"] = hashlib.sha1(f"blob {size}\0".encode() + payload, usedforsecurity=False).hexdigest()
         else:
             item["lfs"] = dict(size=size, sha256=hashlib.sha256(payload).hexdigest())
         self.entries.append(item)
 
-    def verify(self, code, revision=REVISION):
+    def verify(self, code, revision=REVISION, include=()):
         info = dict(id="org/model", sha=revision, siblings=self.entries)
         (self.folder / "hub.json").write_text(json.dumps(info))
         result = subprocess.run([sys.executable, "-B", CLI, ".", "--metadata", "hub.json",
-                                 "--model", "org/model", "--revision", REVISION],
+                                 "--model", "org/model", "--revision", REVISION,
+                                 *(arg for name in include for arg in ("--include", name))],
                                 cwd=self.folder, capture_output=True, text=True)
         self.assertEqual(result.returncode, code, result.stderr or result.stdout)
         self.assertNotIn("Traceback", result.stderr)
@@ -51,6 +52,30 @@ class SnapshotTests(unittest.TestCase):
         (self.folder / "y.safetensors").unlink()
         self.assertEqual(self.verify(1)["discrepancies"],
                          {"x.safetensors": "digest", "y.safetensors": "missing"})
+
+    def test_tokenizer_and_source_can_drift_independently_of_weights(self):
+        self.add("model.safetensors", b"abc")
+        (self.folder / "tokenizer").mkdir()
+        self.add("tokenizer/config.json", b'{"v":1}')
+        self.add("modeling.py", b"raise RuntimeError")
+        self.add("vocab.model", b"vocab")
+        inputs = ["tokenizer/config.json", "modeling.py", "vocab.model"]
+        verified = self.verify(0, include=inputs)
+        self.assertTrue(set(inputs).issubset(verified["verified"]))
+        (self.folder / inputs[0]).write_bytes(b'{"v":2}')
+        (self.folder / inputs[1]).write_bytes(b"")
+        (self.folder / inputs[2]).unlink()
+        self.assertFalse(self.verify(0)["discrepancies"])
+        self.assertEqual(self.verify(1, include=inputs)["discrepancies"],
+                         {inputs[0]: "digest", inputs[1]: "size", inputs[2]: "missing"})
+
+    def test_only_explicit_auxiliary_paths_with_metadata(self):
+        self.add("model.safetensors", b"abc")
+        (self.folder / "link").symlink_to(self.folder, target_is_directory=True)
+        for name in ("/absolute", "x/../b", "dir\\file", "a//b", "config.json",
+                     "foo.safetensors", "link/config.json", "unknown"):
+            with self.subTest(name=name):
+                self.verify(2, include=[name])
 
     def test_single_file_cannot_shadow_verified_shards(self):
         self.add(INDEX, b'{"weight_map":{"a":"x.safetensors"}}')

@@ -229,6 +229,35 @@ Exit 1 lists gaps to resolve. Exit 2 indicates invalid input or state.
 Run `report` without `--result` for a partial summary, including for
 non-training tasks. Its training assessment stays incomplete by design.
 
+## Coordinate preflight checks
+
+Pin the target as early as `start load --target "$RUN/target.json"` when
+the scope is known. Keep that same target for parity and training. A load
+attempt cannot prove either. Use `start train` for a job that performs
+optimizer updates. Run the journal on the controller when possible. Check
+changed files with `check_python.py` before allocating workers, including
+the exception handlers.
+
+If checks must run after distributed initialization, have every rank enter
+the same guard on its assigned device. Put **only local checks** inside it.
+Raise on a nonzero return code. Do not start model construction or any
+other collective inside the guard.
+
+```python
+from training_checks import distributed_preflight
+
+with distributed_preflight(device):
+    check_worker_imports()
+    if rank == 0:
+        check_shared_inputs()
+```
+
+Replace the check functions with the project's local checks. The guard
+reduces a failure indicator across the default process group. All workers
+stop on a reported failure. It cannot recover a crashed process or a hung
+check. Keep launcher timeouts and inspect the first rank exception before
+attributing a later collective timeout to the communication backend.
+
 ## Verify the training path
 
 Check the source and installed revision of the framework the worker
@@ -256,6 +285,15 @@ thread only. It leaves an active profiler alone. Collect evidence on the
 relevant workers, including pipeline stages. Exclude this diagnostic
 iteration from timing. When using compilation, a different thread or
 another profiler, inspect the existing trace for the target step instead.
+
+For Swift, construct the trainer through its normal initialization path.
+Observe a `training_step` or `train_step` on the trainer. Start the trace
+before entering the step, for example in the step-begin callback. Close
+it after the optimizer update. For an inherited Transformers step the
+helper records the Swift trainer class in the receiver's method resolution
+order. Inspect the actual base implementation too. A call to `run`,
+`train` or `compute_loss` alone can occur without a Swift training step.
+Keep a custom loop using only the loss function as a component test.
 
 The report checks for a recognized model, schedule or trainer symbol.
 For a custom Megatron Core decoder outside the model registry, it also

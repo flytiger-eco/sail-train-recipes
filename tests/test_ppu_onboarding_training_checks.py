@@ -19,6 +19,67 @@ def train_step():
 
 
 class TrainingPathTests(unittest.TestCase):
+    def test_preflight_stops_peers_and_preserves_the_original_failure(self):
+        class Status:
+            def __init__(self, values, **kwargs):
+                self.value = values[0]
+
+            def fill_(self, rank):
+                self.value = rank
+
+            def item(self):
+                return self.value
+
+        reduced = []
+
+        def reduce(status, op):
+            reduced.append(status.item())
+            status.fill_(min(reduced))
+
+        dist = types.SimpleNamespace(is_initialized=lambda: True, get_rank=lambda: 0,
+                                     get_world_size=lambda: 2, all_reduce=reduce,
+                                     ReduceOp=types.SimpleNamespace(MIN="min"))
+        torch = types.SimpleNamespace(tensor=Status, int32="int32", distributed=dist)
+        with patch.dict(sys.modules, {"torch": torch, "torch.distributed": dist}):
+            with observer.distributed_preflight("cpu"):
+                pass
+            with self.assertRaisesRegex(RuntimeError, "rank 0") as error:
+                with observer.distributed_preflight("cpu"):
+                    raise SystemExit(2)
+            self.assertIsInstance(error.exception.__cause__, SystemExit)
+            with self.assertRaisesRegex(RuntimeError, "rank 0"):
+                with observer.distributed_preflight("cpu"):
+                    pass
+        self.assertEqual(reduced, [2, 0, 2])
+
+    def test_init_callback_uses_the_current_child_and_only_direct_parameters(self):
+        class Module:
+            def __init__(self, **params):
+                self.params = params
+
+            def named_parameters(self, *, recurse, remove_duplicate):
+                if recurse or remove_duplicate:
+                    raise AssertionError("unexpected traversal")
+                return self.params.items()
+
+        left, right = Module(bias=object()), Module(bias=object())
+        root = Module()
+        root.named_modules = lambda remove_duplicate: [
+            ("", root), ("attention.left", left), ("attention.right", right)]
+        resolve = observer.direct_parameter_keys(root, "layers.1")
+        self.assertEqual(resolve(root), [])
+        for side, module in (("left", left), ("right", right)):
+            self.assertEqual(resolve(module),
+                             [(f"layers.1.attention.{side}.bias", "bias", module.params["bias"])])
+        with self.assertRaisesRegex(ValueError, "outside"):
+            resolve(Module())
+        right.params["bias"] = left.params["bias"]
+        with self.assertRaisesRegex(ValueError, "shared"):
+            observer.direct_parameter_keys(root)
+        left.params.clear()
+        with self.assertRaisesRegex(ValueError, "names changed"):
+            resolve(left)
+
     def test_attention_mask_cannot_swap_or_expand_score_axes(self):
         shape = (2, 37, 4, 512)
         observer.check_mask_shape(shape, (1, 37, 1, 512))
@@ -76,6 +137,23 @@ class TrainingPathTests(unittest.TestCase):
                 raise ValueError("worker")
         self.assertEqual(calls, ["swift.megatron.trainers.base.train_step"])
         self.assertIs(sys.getprofile(), old)
+
+    def test_only_a_swift_receiver_can_claim_an_inherited_transformers_step(self):
+        if sys.getprofile() is not None:
+            self.skipTest("requires a free Python profiler slot")
+
+        def training_step(self):
+            return 1
+
+        inherited = types.FunctionType(training_step.__code__, {"__name__": "transformers.trainer"})
+        base = type("Base", (), {"training_step": inherited})
+        trainer = type("Trainer", (base,), {"__module__": "swift.trainers.trainer"})
+        with observer.observe_step("swift") as calls:
+            base().training_step()
+            self.assertFalse(calls)
+            trainer().training_step()
+        self.assertEqual(calls, ["swift.trainers.trainer.Trainer.training_step"])
+        self.assertTrue(observer.observed_path("swift", calls))
 
     def test_never_replace_an_active_profiler(self):
         with patch.object(sys, "getprofile", return_value=object()), patch.object(sys, "setprofile") as install:

@@ -56,6 +56,43 @@ divergence. Keep the original variant as a regression test. If configuration
 cannot express the behavior, [choose a backend or port the missing component](new-architecture-pitfalls.md#find-the-smallest-implementation-change).
 Do not make an unsupported layer silently behave like the nearest one.
 
+### Inspect the Swift worker
+
+Run [inspect_swift.py](../scripts/inspect_swift.py) once in the approved
+offline worker with its own Python, import paths and official ms-swift
+checkout or installation. The script imports the training libraries and
+reads the local config. It does not load weights or invoke the model factory.
+A source checkout may import successfully without an installed distribution.
+
+```sh
+python3 "$SKILL_DIR/scripts/inspect_swift.py" "$SNAPSHOT" \
+  --model-id "${MODEL_ID:?Exact public model ID}"
+```
+
+The exact ID selects group-specific templates and dependency checks. Without
+it, inspect every architecture match and verify the group yourself. Do not
+infer a public ID from the directory name. If a reference is pinned to a
+Transformers implementation, add `--reference "$MODELING_FILE"` with that
+local Python file. This compares its bytes to the source of the loaded
+built-in class. A match covers only that file. Record the package revisions,
+patches and executed symbols separately.
+
+Check for imports deferred until loader construction. For a trusted,
+installed dependency, add `--require-import package.submodule` with the
+actual import path from that loader. A package version alone does not
+establish that a particular submodule ships in the installed build.
+This runs the module's initialization code. Never copy import arguments
+from untrusted checkpoint metadata. Test the loader separately after this.
+
+* Exit 0 identifies one candidate with no reported requirement or source
+  mismatch. Exercise its loader and observe a real Swift update next.
+* Exit 1 means no unique usable match, unmet declared requirements or
+  different source. Inspect the selected loader before changing packages.
+  A multimodal registration can include dependencies outside a text-only
+  run. Prove which path is active with a small test.
+* Exit 2 means the check could not run. Keep the earliest import error,
+  confirm the worker environment and retry before launching all ranks.
+
 ### Check changed Python files
 
 Use the project's approved undefined-name check or run this offline

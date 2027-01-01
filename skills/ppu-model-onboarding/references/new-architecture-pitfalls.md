@@ -262,8 +262,14 @@ python3 "$SKILL_DIR/scripts/verify_hf_snapshot.py" "$SNAPSHOT" \
 This offline check reads every byte. Run it once per immutable input,
 preferably before taking devices. It compares the config and default
 safetensors files with the trusted Git blob IDs or LFS SHA-256 digests.
-It checks the index before following shard names. It does not verify
-tokenizers, optional files, the conversion or model behavior.
+It checks the index before following shard names. A verified weight set
+can still be paired with a different tokenizer, processor or model source.
+Append `--include tokenizer_config.json --include tokenizer.json` if those
+are the actual inputs. Repeat `--include` for each template, nested asset
+or Python file the loader uses, with its exact relative path from the Hub.
+Only named auxiliary files are checked. The script reads bytes without
+importing checkpoint code. A matching digest does not authorize execution
+or validate the conversion or model behavior.
 
 Exit 1 lists discrepancies. Keep shared caches intact. With authorization
 stage only the differing files in a private snapshot, reuse verified data
@@ -272,6 +278,28 @@ missing metadata or an input error. For other stores use their trusted
 checksums. If unavailable, label the revision unverified.
 
 ## Account for every source tensor
+
+For a PyTorch FSDP `param_init_fn` the argument can be a nested child.
+Combining the outer block prefix with the child's local name loses the
+intermediate path. Before wrapping, index one unwrapped unit with
+[training_checks.py](../scripts/training_checks.py). Exercise the callback
+on a nested fixture with repeated leaf names first.
+
+```python
+from training_checks import direct_parameter_keys
+
+resolve = direct_parameter_keys(block, prefix=block_path)
+
+def param_init_fn(module):
+    for full_name, local_name, parameter in resolve(module):
+        materialize_parameter(module, local_name, parameter, expected[full_name])
+```
+
+Use the unwrapped model's parameter map for `expected`. Supply your own
+materializer and verify shape, dtype and source mapping before copying.
+Initialize direct buffers separately. Do not recursively initialize children
+again. Shared parameters require an explicit alias plan. Check for missing
+and duplicate loads across the whole model after wrapping.
 
 When a strict load reports extra keys, compare the checkpoint inventory
 with the source module's parameters and buffers at the pinned revision.

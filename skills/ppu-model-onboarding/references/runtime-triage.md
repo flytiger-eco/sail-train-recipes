@@ -30,6 +30,27 @@ For RL, account for any colocated actor, reference, critic and rollout
 workers. Include the generation cache and temporary weight synchronization
 buffers. Sum allocations that overlap in time on the same device.
 
+For FSDP, inspect the largest logical parameters **before wrapping**.
+The checkpoint may split one embedding across many files. Its dense
+gradient can still materialize in full on each worker before reduction.
+Run this on the unwrapped model, including a meta-device model if available.
+
+```python
+from heapq import nlargest
+
+sizes = ((p.numel() * p.element_size(), name, tuple(p.shape))
+         for name, p in model.named_parameters() if p.requires_grad)
+for size, name, shape in nlargest(5, sizes):
+    print(name, shape, size / 2**30, "GiB at parameter dtype")
+```
+
+Recalculate at the actual gradient dtype. Compare with the failed allocation
+and a phase trace. An equal size suggests a tensor to investigate. It cannot
+identify the allocation by itself. Reserved but unused memory may be split
+across blocks. For a sharded embedding, check repeated token IDs across
+ranks, partitions with no hits and data-parallel scaling against an
+independent dense result before crediting the memory change.
+
 For a dense attention reference with batch 1, 32 local heads
 and 4096 queries and keys, one FP32 score tensor takes
 `1 × 32 × 4096 × 4096 × 4 / 2^30 = 2 GiB`. Probabilities or masks can coexist

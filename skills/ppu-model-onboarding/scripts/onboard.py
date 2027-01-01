@@ -52,7 +52,7 @@ def arguments():
     start.add_argument("--command", type=text, required=True, help="reproduction command without secrets")
     start.add_argument("--job", type=text, help="job reference for polling")
     start.add_argument("--change", type=text, help="one difference from the previous attempt")
-    start.add_argument("--target", type=Path, help="pin scope and limits before parity or training")
+    start.add_argument("--target", type=Path, help="pin scope and limits at load, parity or train")
     bind = commands.add_parser("bind", help="attach the scheduler ID returned after launch")
     bind.add_argument("attempt", type=number)
     bind.add_argument("--job", type=text, required=True)
@@ -169,8 +169,8 @@ def update(state, args):
         if pending:
             raise ValueError("unresolved attempt, use resume and check the original job")
         if args.target:
-            if args.phase not in ("parity", "train"):
-                raise ValueError("--target is for parity or training")
+            if args.phase not in ("load", "parity", "train"):
+                raise ValueError("--target is for load, parity or train")
             if not state.get("target") and any(a["phase"] in ("parity", "train") for a in attempts):
                 raise ValueError("cannot pin a target after parity or training, start a separate run")
             raw = args.target.read_text(encoding="utf-8")

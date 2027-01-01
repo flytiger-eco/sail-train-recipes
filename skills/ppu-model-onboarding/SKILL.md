@@ -18,6 +18,13 @@ If the execution environment returns logs only after exit, send a small
 first test, then use the result to choose the next one. A single script
 can expose separate probe, load, parity and training modes.
 
+When an operator runs your patch, stay within the available tools. Submit
+one runnable change using the requested entry point and exact patch format.
+Keep prose in a separate permitted file. Print a compact result with the
+phase, rank, checks and first error before exit. Read the returned log
+before changing the next stage. If a source file is missing, request its
+public name and revision through the agreed channel.
+
 When the user names a framework, start with its native model factory or
 training schedule. Port one missing block inside that path. Keep a standalone
 PyTorch implementation as a reference or reproducer. Before scaling up,
@@ -145,6 +152,9 @@ gaps. Stop there. Do not install, pull or launch.
   use the [provider lookup](references/first-change.md#1-trace-the-actual-path)
   in the worker before implementing a substitute. A registry match is a
   candidate for a small load and execution test.
+- For Swift, run [the Swift inspection](references/first-change.md#inspect-the-swift-worker)
+  once inside the training environment. Check the loader, group requirements
+  and the actual implementation used for the reference before scaling out.
 - Search the pinned providers, tests and upstream implementations. For each
   gap record **reuse, configure, port or implement**, the reason and the
   cheapest test. A working spec or config translation can eliminate a port.
