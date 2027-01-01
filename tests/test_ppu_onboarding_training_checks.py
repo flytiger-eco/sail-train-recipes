@@ -25,6 +25,28 @@ class TrainingPathTests(unittest.TestCase):
         with self.assertRaises(TypeError):
             observer.source_sha256(len)
 
+    def test_parent_reads_weight_before_the_replacement_is_called(self):
+        class Parent:
+            lookup = None
+
+            def forward(self, ids):
+                dst = self.lookup.weight.device
+                return self.other(self.lookup(ids.to(dst)), self.other.bias)
+
+        class Wrapper:
+            @property
+            def weight(self):
+                raise AssertionError("inspection must not materialize the table")
+
+        check = observer.check_child_reads
+        with self.assertRaisesRegex(ValueError, "weight"):
+            check(Parent(), "lookup", object())
+        self.assertEqual(check(Parent(), "lookup", Wrapper()), ["weight"])
+        with self.assertRaisesRegex(ValueError, "direct child"):
+            check(Parent(), "model.lookup", Wrapper())
+        with self.assertRaisesRegex(ValueError, "direct child"):
+            check(Parent(), "typo", Wrapper())
+
     def test_probe_sparse_lookups_by_owned_rows_not_flat_offsets(self):
         probe = observer.embedding_probe_rows
         # The untreated uniform sample misses both changed rows.

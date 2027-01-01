@@ -134,6 +134,24 @@ consumer and verify the resulting behavior. Never drop unknown options
 automatically. If a wrapper accepts arbitrary keywords, follow the inner
 call. Binding cannot check runtime constraints or construct the model.
 
+When replacing a submodule, run the **parent** on a tiny fixture before
+loading full weights. Repeat this on the reference path. A parent can
+read `self.lookup.weight.device` before it calls `self.lookup(ids)`.
+With the skill's `scripts` on the import path, check the unwrapped parent
+and the proposed replacement first. Substitute the direct child name.
+
+```python
+from training_checks import check_child_reads
+
+print(check_child_reads(parent, "lookup", replacement))
+```
+
+This compares direct `self.child.attr` reads in the Python `forward` source
+with names exposed by `dir(replacement)`. It does not fetch parameter values.
+Review conditional reads, aliases, dynamic attributes and compiled paths
+manually. Verify device placement, shape and parameter ownership in the
+parent test. Avoid registering the same parameter twice to expose a property.
+
 For a custom Megatron Core entry point, trace the installed training
 initializer through device binding, process groups, parallel groups and
 random-number trackers. Follow its seed policy for tensor, expert and

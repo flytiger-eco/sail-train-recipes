@@ -1,10 +1,12 @@
 """Helpers for instrumenting training and parity runs, without framework imports."""
 
+import ast
 from contextlib import contextmanager
 import hashlib
 import inspect
 from pathlib import Path
 import sys
+import textwrap
 
 
 def sample_indices(numel, count):
@@ -23,6 +25,25 @@ def source_sha256(symbol):
     if not source:
         raise ValueError("reference has no inspectable Python source")
     return hashlib.sha256(Path(source).read_bytes()).hexdigest()
+
+
+def check_child_reads(parent, name, replacement):
+    """Flag direct self.child.attr reads before swapping a submodule."""
+    if not isinstance(name, str) or not name.isidentifier() or name not in dir(parent):
+        raise ValueError("expected an existing direct child name")
+    source = textwrap.dedent(inspect.getsource(type(parent).forward))
+    reads = set()
+    for node in ast.walk(ast.parse(source)):
+        if not isinstance(node, ast.Attribute) or not isinstance(node.ctx, ast.Load):
+            continue
+        child = node.value
+        if (isinstance(child, ast.Attribute) and child.attr == name
+                and isinstance(child.value, ast.Name) and child.value.id == "self"):
+            reads.add(node.attr)
+    missing = sorted(reads.difference(dir(replacement)))
+    if missing:
+        raise ValueError(f"parent reads attributes missing from {name}: {missing}")
+    return sorted(reads)
 
 
 def embedding_probe_rows(row_ids, start, stop, count):
