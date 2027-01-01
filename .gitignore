@@ -23,3 +23,7 @@ outputs/
 .vscode/
 .DS_Store
 dynamic_cp/
+
+# Local references and planning notes
+refs/
+plan/

@@ -1,0 +1,31 @@
+{
+  "attempt": null,
+  "revision": null,
+  "config": {},
+  "shape": [],
+  "framework_calls": [],
+  "updates": null,
+  "skipped": null,
+  "finite": null,
+  "parameters_updated": null,
+  "logging_ok": null,
+  "strict_load": null,
+  "parity": {
+    "revision": null,
+    "config": {},
+    "shape": [],
+    "output_dtype": null,
+    "gradient_dtype": null,
+    "reference": null,
+    "loaded_sha256": null,
+    "shared_model_code": null,
+    "gradient_coverage": null,
+    "sample_count": null,
+    "after_updates": null,
+    "control": null,
+    "metrics": {"output.relative_l2": null, "gradient.cosine": null},
+    "independent": null,
+    "outputs_ok": null,
+    "gradients_ok": null
+  }
+}

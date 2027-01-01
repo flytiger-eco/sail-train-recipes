@@ -1,0 +1,25 @@
+{
+  "updates": 20,
+  "verify_after_updates": 0,
+  "gradient_coverage": "full",
+  "reference": {"kind": "golden", "id": "sample-golden-batch-v1"},
+  "limits": {
+    "output.relative_l2": {"max": 0.01},
+    "gradient.cosine": {"min": 0.999}
+  },
+  "config": {
+    "model": "sample-decoder-r1",
+    "weights": "real",
+    "checkpoint": "sample-r1",
+    "data": "synthetic",
+    "trainable": "all",
+    "blocks": 8,
+    "workers": 2,
+    "layout": "TP1 PP2 CP1",
+    "dtype": "bf16",
+    "backend": "eager",
+    "input_shape": [2, 1024],
+    "global_batch": 8,
+    "chunk": 512
+  }
+}

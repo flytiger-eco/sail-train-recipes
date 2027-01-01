@@ -17,6 +17,28 @@ Browse [benchmarks](benchmark/) by framework or [best practices](best_practice/)
 | Qwen3.5-35B-A3B | [GoLongRL](docs/qwen3.5/README.md) | 8 M890 | [slime](best_practice/rl/qwen3.5_golongrl_slime/README.md) · [verl](best_practice/rl/qwen3.5_golongrl_verl/README.md) |
 | [Wan 2.2](docs/wan2.2/README.md) | Text and image to video, 5B | 8 M890 | [Setup](benchmark/videox_fun/wan2.2/README.md#build-the-image) · [Results](benchmark/videox_fun/wan2.2/README.md#measured-results) |
 
+## Skills
+
+| Skill | What it helps you do |
+|---|---|
+| [ppu-model-onboarding](skills/ppu-model-onboarding/SKILL.md) | Find a compatible PPU software stack, adapt a model and verify training. |
+
+The [skills directory](skills/README.md) is shared by `.agents/skills` and
+`.claude/skills`. The [experiment journal](skills/ppu-model-onboarding/references/experiment-journal.md)
+can resume an interrupted port. With an approved PPU allocation, try this request.
+
+> Use ppu-model-onboarding to adapt the [Qwen3.5 SFT case](best_practice/sft/qwen3.5/README.md)
+> to the model in the local snapshot. Use the PPUs assigned to this job within
+> its time limit. Keep the framework and precision. Test the changed layer
+> on the PPU as you port it, fix the first failure and rerun the same test.
+> Continue through a verified load and two updates on the target workload.
+> Report which tests actually ran, summarize PPU issues and ask me before
+> submitting an issue or a PR.
+
+Without device access, ask for offline changes, CPU tests and the first PPU
+command to run later. To preview a launch without training, follow the
+[MCore benchmark example](skills/ppu-model-onboarding/references/recipe-delivery.md#inspect-before-previewing).
+
 ## Contribute
 
 [Report an issue](https://github.com/flytiger-eco/sail-train-recipes/issues) · [Submit a recipe](CONTRIBUTING.md#submitting-pull-requests) · [Agent skills](skills/README.md) · [MIT license](LICENSE)
